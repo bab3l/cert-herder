@@ -7,11 +7,16 @@ run:
 linters:
   default: none
   enable:
+    - bodyclose
     - errcheck
+    - errorlint
     - govet
+    - gocritic
     - ineffassign
     - misspell
     - revive
+    - rowserrcheck
+    - sqlclosecheck
     - staticcheck
     - unused
   settings:
@@ -19,3 +24,7 @@ linters:
       rules:
         - name: exported
           disabled: true
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true

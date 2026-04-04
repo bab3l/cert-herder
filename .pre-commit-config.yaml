@@ -4,6 +4,10 @@
 #   make setup-dev
 #   # or: bash scripts/setup-dev.sh  /  powershell -File scripts/setup-dev.ps1
 #
+# Commit a refreshed baseline when needed: detect-secrets scan > .secrets.baseline
+# (then audit / trim). go.sum is excluded via baseline filters.
+# Keep .secrets.baseline UTF-8 without BOM (see .gitattributes).
+#
 # Also install tools on PATH: golangci-lint, gosec, goimports
 #   go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
 #   go install github.com/securego/gosec/v2/cmd/gosec@latest
@@ -23,11 +27,20 @@ repos:
       - id: check-added-large-files
         args: ["--maxkb=512"]
 
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: [--baseline, .secrets.baseline]
+        pass_filenames: false
+        always_run: true
+
   - repo: https://github.com/golangci/golangci-lint
     rev: v2.9.0
     hooks:
-      # Full-module run so linters like unused/staticcheck see the whole graph.
+      # Full-module run (--fix applies where linters support it).
       - id: golangci-lint-full
+        args: [--fix]
 
   - repo: local
     hooks:

@@ -2,6 +2,8 @@
 
 Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other CAs), manual upload and CSR workflows, DNS-01 / HTTP-01 challenges, and distribution to secrets stores (AWS, Vault, Azure). This document tracks intent and sequencing; it is not a commitment calendar.
 
+**Source:** [github.com/bab3l/cert-herder](https://github.com/bab3l/cert-herder) (private until ~1.0). Remote: `https://github.com/bab3l/cert-herder.git`. The Go `module` path in `go.mod` is still `github.com/cert-herder/cert-herder`; aligning it with this org/repo is a separate rename when you want `go install github.com/bab3l/cert-herder/...` to match reality.
+
 ## Current state (snapshot)
 
 - **Core**: Domain models, port interfaces, SQLite/PostgreSQL store (`database/sql` + dialect rebind), migrations (goose), Chi JSON API, HTMX UI, basic/LDAP auth, audit logging, OpenTelemetry export.
@@ -22,7 +24,7 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 ### Phase 1 — Reliability and contributor experience (near term)
 
 - [x] **Local dev environment**: Python `.venv` with `pre-commit` (`make setup-dev`), commit + push hooks; `.venv/` gitignored.
-- [ ] **CI pipeline** (e.g. GitHub Actions): `go test ./... -race`, `golangci-lint`, `gosec`, optional integration job with compose.
+- [x] **CI pipeline** (GitHub Actions): `.github/workflows/ci.yml` runs pre-commit (lint, format, gosec, detect-secrets) and pre-push tests with `-race`; `.github/workflows/govulncheck.yml` runs weekly; `.github/workflows/container.yml` builds multi-arch images to GHCR; Dependabot in `.github/dependabot.yml`.
 - [ ] **Release hygiene**: Versioned changelog, tagged releases, container image build recipe if operators want it.
 - [ ] **Configuration reference**: Single doc listing env vars and safe defaults (no new prose in code beyond what exists).
 - [ ] Harden integration tests: stable waits, clearer failure messages, optional narrower compose profile for fast subsets.

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,33 +22,33 @@ import (
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	if err := run(); err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
 
+func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		slog.Error("config", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("config: %w", err)
 	}
 
 	ctx := context.Background()
 	shutdownOTel, err := telemetry.Setup(ctx, cfg.ServiceName, cfg.OTLPEndpoint)
 	if err != nil {
-		slog.Error("telemetry", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("telemetry: %w", err)
 	}
-	defer func() {
-		_ = shutdownOTel(context.Background())
-	}()
+	defer func() { _ = shutdownOTel(context.Background()) }()
 
 	db, err := sqlstore.Open(cfg.DBDriver, cfg.DatabaseURL)
 	if err != nil {
-		slog.Error("db open", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("db open: %w", err)
 	}
 	defer func() { _ = db.Close() }()
 
 	if err := sqlstore.Migrate(ctx, db, cfg.DBDriver); err != nil {
-		slog.Error("migrate", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("migrate: %w", err)
 	}
 
 	st := sqlstore.New(db, cfg.DBDriver)
@@ -61,18 +63,31 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "addr", cfg.ListenAddr)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("server", "err", err)
-			os.Exit(1)
-		}
+		errCh <- srv.ListenAndServe()
 	}()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
+
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("server: %w", err)
+		}
+		return nil
+	case <-sig:
+	}
+
 	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(sctx)
+	if err := srv.Shutdown(sctx); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("server: %w", err)
+	}
+	return nil
 }

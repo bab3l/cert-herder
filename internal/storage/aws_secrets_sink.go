@@ -48,7 +48,7 @@ func (s *AWSSecretsSink) Write(ctx context.Context, requestID uuid.UUID, cert po
 			SecretString: aws.String(payload),
 		})
 		if uerr != nil {
-			return fmt.Errorf("create: %v, put: %w", err, uerr)
+			return fmt.Errorf("create: %w; put: %w", err, uerr)
 		}
 	}
 	return nil
