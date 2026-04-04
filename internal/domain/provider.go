@@ -1,0 +1,44 @@
+package domain
+
+// ProviderKind separates ACME automation from manual (upload / external CA) workflows.
+type ProviderKind string
+
+const (
+	ProviderKindACME   ProviderKind = "acme"
+	ProviderKindManual ProviderKind = "manual"
+)
+
+// ACMEProviderName identifies a built-in or custom ACME directory configuration.
+type ACMEProviderName string
+
+const (
+	ACMELetsEncrypt        ACMEProviderName = "letsencrypt"
+	ACMELetsEncryptStaging ACMEProviderName = "letsencrypt_staging"
+	ACMEZeroSSL            ACMEProviderName = "zerossl"
+	ACMEGoogleTrust        ACMEProviderName = "google_trust_services"
+	ACMESectigoDV          ACMEProviderName = "sectigo_dv"
+	ACMEBuypass            ACMEProviderName = "buypass"
+	ACMESSLcomDV_RSA       ACMEProviderName = "sslcom_dv_rsa"
+	ACMEDigiCert           ACMEProviderName = "digicert"
+	ACMECustom             ACMEProviderName = "custom"
+)
+
+// ChallengeType is used for ACME domain validation.
+type ChallengeType string
+
+const (
+	ChallengeDNS01  ChallengeType = "dns-01"
+	ChallengeHTTP01 ChallengeType = "http-01"
+)
+
+// CertRequestStatus is the lifecycle state of a managed certificate request.
+type CertRequestStatus string
+
+const (
+	StatusDraft    CertRequestStatus = "draft"
+	StatusPending  CertRequestStatus = "pending_validation"
+	StatusIssued   CertRequestStatus = "issued"
+	StatusFailed   CertRequestStatus = "failed"
+	StatusRenewing CertRequestStatus = "renewing"
+	StatusRevoked  CertRequestStatus = "revoked"
+)

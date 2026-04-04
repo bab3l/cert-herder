@@ -1,0 +1,53 @@
+package config
+
+import (
+	"testing"
+)
+
+func TestLoad_Defaults(t *testing.T) {
+	t.Setenv("CERT_HERDER_DB_DRIVER", "")
+	t.Setenv("CERT_HERDER_AUTH_MODE", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DBDriver != "sqlite" || c.Auth.Mode != "disabled" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestLoad_InvalidDBDriver(t *testing.T) {
+	t.Setenv("CERT_HERDER_DB_DRIVER", "mysql")
+	t.Cleanup(func() { t.Setenv("CERT_HERDER_DB_DRIVER", "") })
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestLoad_InvalidAuthMode(t *testing.T) {
+	t.Setenv("CERT_HERDER_AUTH_MODE", "oauth")
+	t.Cleanup(func() { t.Setenv("CERT_HERDER_AUTH_MODE", "") })
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestLoad_PublicURLTrimSlash(t *testing.T) {
+	t.Setenv("CERT_HERDER_PUBLIC_URL", "https://x.example/")
+	t.Cleanup(func() { t.Setenv("CERT_HERDER_PUBLIC_URL", "") })
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.PublicURL != "https://x.example" {
+		t.Fatal(c.PublicURL)
+	}
+}
+
+func TestRenewalLead(t *testing.T) {
+	if RenewalLead() <= 0 {
+		t.Fatal(RenewalLead())
+	}
+}

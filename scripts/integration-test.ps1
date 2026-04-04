@@ -1,0 +1,3 @@
+$ErrorActionPreference = "Stop"
+$env:CERT_HERDER_INTEGRATION = "1"
+go test -tags=integration -count=1 -timeout=5m ./...

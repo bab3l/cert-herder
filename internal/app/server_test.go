@@ -1,0 +1,98 @@
+package app
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/cert-herder/cert-herder/internal/audit"
+	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/httpchallenge"
+	"github.com/cert-herder/cert-herder/internal/service/manual"
+	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+)
+
+func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {
+	t.Helper()
+	t.Setenv("CERT_HERDER_AUTH_MODE", "disabled")
+	t.Cleanup(func() { t.Setenv("CERT_HERDER_AUTH_MODE", "") })
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.ReplaceAll(t.Name(), "/", "_")
+	db, err := sqlstore.Open("sqlite", "file:"+name+"?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	st := sqlstore.New(db, "sqlite")
+	cleanup := func() { _ = db.Close() }
+	return cfg, st, cleanup
+}
+
+func TestNewHandler_health(t *testing.T) {
+	cfg, st, cleanup := testAppDeps(t)
+	defer cleanup()
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	res, err := http.Get(srv.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusNoContent {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestNewHandler_acmeChallenge(t *testing.T) {
+	cfg, st, cleanup := testAppDeps(t)
+	defer cleanup()
+	tokens := httpchallenge.NewMemoryStore()
+	_ = tokens.Put(t.Context(), "tok123", "keyauth-value")
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), tokens, &audit.Logger{Repo: st})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	res, err := http.Get(srv.URL + "/.well-known/acme-challenge/tok123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	b, _ := io.ReadAll(res.Body)
+	if string(b) != "keyauth-value" {
+		t.Fatalf("body %q", b)
+	}
+	res2, err := http.Get(srv.URL + "/.well-known/acme-challenge/missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res2.Body.Close() }()
+	if res2.StatusCode != http.StatusNotFound {
+		t.Fatalf("status %d", res2.StatusCode)
+	}
+}
+
+func TestNewHandler_apiUnderAuth(t *testing.T) {
+	cfg, st, cleanup := testAppDeps(t)
+	defer cleanup()
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	res, err := http.Get(srv.URL + "/api/v1/cert-requests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}

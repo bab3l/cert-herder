@@ -1,0 +1,2 @@
+# Dev tooling (Python venv). Install with: pip install -r requirements-dev.txt
+pre-commit>=4.0,<5

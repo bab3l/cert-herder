@@ -1,0 +1,61 @@
+# Quality gates before commit / push.
+#
+# Install (once): create venv and register git hooks
+#   make setup-dev
+#   # or: bash scripts/setup-dev.sh  /  powershell -File scripts/setup-dev.ps1
+#
+# Also install tools on PATH: golangci-lint, gosec, goimports
+#   go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+#   go install github.com/securego/gosec/v2/cmd/gosec@latest
+#   go install golang.org/x/tools/cmd/goimports@latest
+#
+# Run manually: pre-commit run --all-files
+# Integration tests (Docker): make integration-up && make integration-test
+default_install_hook_types: [pre-commit, pre-push]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ["--maxkb=512"]
+
+  - repo: https://github.com/golangci/golangci-lint
+    rev: v2.9.0
+    hooks:
+      # Full-module run so linters like unused/staticcheck see the whole graph.
+      - id: golangci-lint-full
+
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: gofmt
+        entry: go
+        args: [fmt, ./...]
+        language: system
+        pass_filenames: false
+
+      - id: goimports
+        name: goimports (local module)
+        entry: goimports
+        args: [-local, github.com/cert-herder/cert-herder, -w, .]
+        language: system
+        pass_filenames: false
+
+      - id: gosec
+        name: gosec
+        entry: gosec
+        args: [-exclude-dir=internal/integrationtests, -tests=false, ./...]
+        language: system
+        pass_filenames: false
+
+      - id: go-test-push
+        name: go test (unit, race)
+        entry: go
+        args: [test, ./..., -race, -count=1]
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
