@@ -55,11 +55,33 @@ func TestIntegration_AWSACMSink_ImportCertificate(t *testing.T) {
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 
 	sink := &AWSACMSink{Client: client}
-	if err := sink.Write(ctx, uuid.New(), port.StoredCertificate{
+	id := uuid.New()
+	stored := port.StoredCertificate{
 		CertificatePEM: certPEM,
 		ChainPEM:       nil,
 		PrivateKeyPEM:  keyPEM,
-	}); err != nil {
+	}
+	var certARN string
+	t.Cleanup(func() {
+		if certARN == "" {
+			return
+		}
+		cctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		_, delErr := client.DeleteCertificate(cctx, &acm.DeleteCertificateInput{
+			CertificateArn: aws.String(certARN),
+		})
+		if delErr != nil {
+			t.Errorf("cleanup DeleteCertificate %q: %v", certARN, delErr)
+		}
+	})
+	// Same import path as [AWSACMSink.Write]; we need the ARN for teardown.
+	arn, err := sink.importCertificate(ctx, id, stored)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if arn == "" {
+		t.Fatal("empty certificate ARN")
+	}
+	certARN = arn
 }

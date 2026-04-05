@@ -1,0 +1,59 @@
+package apikey
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"strings"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+const prefix = "ch_"
+
+// Generate creates a new random API key: ch_<keyID>.<secret> (secret is verified with bcrypt).
+func Generate() (fullKey string, keyID string, secret string, err error) {
+	var kid [6]byte
+	if _, err = rand.Read(kid[:]); err != nil {
+		return "", "", "", err
+	}
+	keyID = hex.EncodeToString(kid[:])
+	var sec [32]byte
+	if _, err = rand.Read(sec[:]); err != nil {
+		return "", "", "", err
+	}
+	secret = base64.RawURLEncoding.EncodeToString(sec[:])
+	return prefix + keyID + "." + secret, keyID, secret, nil
+}
+
+// Parse splits a full key into keyID and secret. ok is false if malformed.
+func Parse(fullKey string) (keyID, secret string, ok bool) {
+	fullKey = strings.TrimSpace(fullKey)
+	if !strings.HasPrefix(fullKey, prefix) {
+		return "", "", false
+	}
+	rest := fullKey[len(prefix):]
+	dot := strings.IndexByte(rest, '.')
+	if dot <= 0 || dot >= len(rest)-1 {
+		return "", "", false
+	}
+	keyID, secret = rest[:dot], rest[dot+1:]
+	if keyID == "" || secret == "" {
+		return "", "", false
+	}
+	return keyID, secret, true
+}
+
+// HashSecret returns a bcrypt hash of the secret portion.
+func HashSecret(secret string) (string, error) {
+	b, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// SecretMatches compares the secret to a bcrypt hash.
+func SecretMatches(hash, secret string) bool {
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(secret)) == nil
+}

@@ -1,26 +1,29 @@
 package web
 
+//go:generate go run github.com/a-h/templ/cmd/templ@latest generate .
+
 import (
-	"embed"
-	"html/template"
 	"net/http"
 	"strings"
 
+	"github.com/alexedwards/scs/v2"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
+	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 )
 
-//go:embed templates/*.gohtml
-var tmplFS embed.FS
-
 // Handlers serves HTMX-friendly HTML for interactive management.
 type Handlers struct {
-	Repo  port.CertRequestRepository
-	Audit *audit.Logger
+	Repo     port.CertRequestRepository
+	Keys     port.APIKeyRepository
+	Audit    *audit.Logger
+	Session  *scs.SessionManager
+	AuthCfg  config.AuthConfig
+	AuthOpts []auth.MiddlewareOption
 }
 
 func (h *Handlers) Routes() chi.Router {
@@ -38,13 +41,12 @@ func (h *Handlers) Index(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	t, err := template.ParseFS(tmplFS, "templates/*.gohtml")
-	if err != nil {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	sessionAuth := h.AuthCfg.Mode != "disabled"
+	if err := IndexPage(list, auth.Actor(ctx), sessionAuth).Render(ctx, w); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = t.ExecuteTemplate(w, "index.gohtml", map[string]any{"Requests": list})
 }
 
 // CreateCertRequest handles HTMX and plain form posts for new requests.
@@ -96,13 +98,10 @@ func (h *Handlers) CreateCertRequest(w http.ResponseWriter, r *http.Request) {
 		Details:      map[string]string{"name": req.Name, "source": "web"},
 	})
 	if r.Header.Get("HX-Request") != "" {
-		t, err := template.ParseFS(tmplFS, "templates/*.gohtml")
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = t.ExecuteTemplate(w, "rows_partial", map[string]any{"Requests": []domain.CertRequest{req}})
+		if err := CertRowsPartial([]domain.CertRequest{req}).Render(ctx, w); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)

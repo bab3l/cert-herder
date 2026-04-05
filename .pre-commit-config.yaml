@@ -14,7 +14,7 @@
 #   go install golang.org/x/tools/cmd/goimports@latest
 #
 # Run manually: pre-commit run --all-files
-# Integration tests (Docker): make integration-up && make integration-test
+# Integration tests (Docker): make integration-up && make integration-test (see .env.integration.example)
 default_install_hook_types: [pre-commit, pre-push]
 
 repos:
@@ -61,7 +61,7 @@ repos:
       - id: gosec
         name: gosec
         entry: gosec
-        args: [-exclude-dir=internal/integrationtests, -tests=false, ./...]
+        args: [-exclude-dir=internal/integrationtests, -exclude-dir=internal/store/sql/sqlcgen, -tests=false, ./...]
         language: system
         pass_filenames: false
 

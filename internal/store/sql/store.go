@@ -9,109 +9,95 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen/pgc"
+	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen/sqlitec"
 )
 
-// Store implements repositories on top of database/sql.
+// Store implements repositories using sqlx + sqlc-generated queries.
 type Store struct {
-	db      *sql.DB
+	db      *sqlx.DB
 	dialect string
+	qs      *sqlitec.Queries
+	qp      *pgc.Queries
 }
 
-func New(db *sql.DB, dialect string) *Store {
-	return &Store{db: db, dialect: dialect}
-}
-
-func parseTime(s string) (time.Time, error) {
-	if s == "" {
-		return time.Time{}, fmt.Errorf("empty time")
+// New wraps a sqlx DB with the appropriate sqlc querier for the driver name.
+func New(db *sqlx.DB, dialect string) *Store {
+	s := &Store{db: db, dialect: dialect}
+	switch dialect {
+	case dialectSQLite:
+		s.qs = sqlitec.New(db)
+	case dialectPostgres:
+		s.qp = pgc.New(db)
 	}
-	t, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		return time.Parse(time.RFC3339, s)
-	}
-	return t, nil
+	return s
 }
 
 func (s *Store) ListCertRequests(ctx context.Context) ([]domain.CertRequest, error) {
-	q := s.rebind(`
-		SELECT id, name, provider_kind, acme_provider, custom_acme_url, challenge_type,
-		       status, domains_json, metadata_json, created_at, updated_at
-		FROM cert_requests ORDER BY created_at DESC`)
-	rows, err := s.db.QueryContext(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []domain.CertRequest
-	for rows.Next() {
-		r, err := s.scanCertRequest(rows.Scan)
+	switch s.dialect {
+	case dialectSQLite:
+		rows, err := s.qs.ListCertRequests(ctx)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-type scanner func(dest ...any) error
-
-func (s *Store) scanCertRequest(scan scanner) (domain.CertRequest, error) {
-	var r domain.CertRequest
-	var idStr, domainsJSON string
-	var metaJSON, acmeProv, customURL, chal sql.NullString
-	var createdStr, updatedStr string
-	if err := scan(&idStr, &r.Name, &r.ProviderKind, &acmeProv, &customURL, &chal,
-		&r.Status, &domainsJSON, &metaJSON, &createdStr, &updatedStr); err != nil {
-		return r, err
-	}
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		return r, err
-	}
-	r.ID = id
-	if acmeProv.Valid {
-		r.ACMEProvider = domain.ACMEProviderName(acmeProv.String)
-	}
-	if customURL.Valid {
-		r.CustomACMEURL = customURL.String
-	}
-	if chal.Valid {
-		r.ChallengeType = domain.ChallengeType(chal.String)
-	}
-	if err := json.Unmarshal([]byte(domainsJSON), &r.Domains); err != nil {
-		return r, err
-	}
-	if metaJSON.Valid && metaJSON.String != "" {
-		r.Metadata = map[string]string{}
-		if err := json.Unmarshal([]byte(metaJSON.String), &r.Metadata); err != nil {
-			return r, err
+		out := make([]domain.CertRequest, 0, len(rows))
+		for _, r := range rows {
+			d, err := certFromSQLite(r)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, d)
 		}
+		return out, nil
+	default:
+		rows, err := s.qp.ListCertRequests(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]domain.CertRequest, 0, len(rows))
+		for _, r := range rows {
+			d, err := certFromPG(r)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, d)
+		}
+		return out, nil
 	}
-	r.CreatedAt, err = parseTime(createdStr)
-	if err != nil {
-		return r, err
-	}
-	r.UpdatedAt, err = parseTime(updatedStr)
-	return r, err
 }
 
 func (s *Store) GetCertRequest(ctx context.Context, id uuid.UUID) (*domain.CertRequest, error) {
-	q := s.rebind(`
-		SELECT id, name, provider_kind, acme_provider, custom_acme_url, challenge_type,
-		       status, domains_json, metadata_json, created_at, updated_at
-		FROM cert_requests WHERE id = ?`)
-	row := s.db.QueryRowContext(ctx, q, id.String())
-	r, err := s.scanCertRequest(row.Scan)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	switch s.dialect {
+	case dialectSQLite:
+		r, err := s.qs.GetCertRequest(ctx, id.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
 		}
-		return nil, err
+		d, err := certFromSQLite(r)
+		if err != nil {
+			return nil, err
+		}
+		return &d, nil
+	default:
+		r, err := s.qp.GetCertRequest(ctx, id.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		d, err := certFromPG(r)
+		if err != nil {
+			return nil, err
+		}
+		return &d, nil
 	}
-	return &r, nil
 }
 
 func (s *Store) CreateCertRequest(ctx context.Context, req *domain.CertRequest) error {
@@ -128,34 +114,51 @@ func (s *Store) CreateCertRequest(ctx context.Context, req *domain.CertRequest) 
 	if err != nil {
 		return err
 	}
-	var metaJSON []byte
+	var meta []byte
 	if len(req.Metadata) > 0 {
-		metaJSON, err = json.Marshal(req.Metadata)
+		meta, err = json.Marshal(req.Metadata)
 		if err != nil {
 			return err
 		}
 	}
+	p := sqlitec.CreateCertRequestParams{
+		ID:            req.ID.String(),
+		Name:          req.Name,
+		ProviderKind:  string(req.ProviderKind),
+		AcmeProvider:  nullString(string(req.ACMEProvider)),
+		CustomAcmeUrl: nullString(req.CustomACMEURL),
+		ChallengeType: nullString(string(req.ChallengeType)),
+		Status:        string(req.Status),
+		DomainsJson:   string(domainsJSON),
+		MetadataJson:  metaNull(meta),
+		CreatedAt:     req.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:     req.UpdatedAt.Format(time.RFC3339Nano),
+	}
+	switch s.dialect {
+	case dialectSQLite:
+		return s.qs.CreateCertRequest(ctx, p)
+	default:
+		return s.qp.CreateCertRequest(ctx, pgc.CreateCertRequestParams{
+			ID:            p.ID,
+			Name:          p.Name,
+			ProviderKind:  p.ProviderKind,
+			AcmeProvider:  p.AcmeProvider,
+			CustomAcmeUrl: p.CustomAcmeUrl,
+			ChallengeType: p.ChallengeType,
+			Status:        p.Status,
+			DomainsJson:   p.DomainsJson,
+			MetadataJson:  p.MetadataJson,
+			CreatedAt:     p.CreatedAt,
+			UpdatedAt:     p.UpdatedAt,
+		})
+	}
+}
 
-	var acme, custom, chal any
-	if req.ACMEProvider != "" {
-		acme = string(req.ACMEProvider)
+func metaNull(b []byte) sql.NullString {
+	if len(b) == 0 {
+		return sql.NullString{}
 	}
-	if req.CustomACMEURL != "" {
-		custom = req.CustomACMEURL
-	}
-	if req.ChallengeType != "" {
-		chal = string(req.ChallengeType)
-	}
-
-	q := s.rebind(`
-		INSERT INTO cert_requests (id, name, provider_kind, acme_provider, custom_acme_url, challenge_type,
-			status, domains_json, metadata_json, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-	_, err = s.db.ExecContext(ctx, q,
-		req.ID.String(), req.Name, string(req.ProviderKind), acme, custom, chal,
-		string(req.Status), string(domainsJSON), nullableString(metaJSON),
-		req.CreatedAt.Format(time.RFC3339Nano), req.UpdatedAt.Format(time.RFC3339Nano))
-	return err
+	return sql.NullString{String: string(b), Valid: true}
 }
 
 func (s *Store) UpdateCertRequest(ctx context.Context, req *domain.CertRequest) error {
@@ -164,36 +167,36 @@ func (s *Store) UpdateCertRequest(ctx context.Context, req *domain.CertRequest) 
 	if err != nil {
 		return err
 	}
-	var metaJSON []byte
+	var meta []byte
 	if len(req.Metadata) > 0 {
-		metaJSON, err = json.Marshal(req.Metadata)
+		meta, err = json.Marshal(req.Metadata)
 		if err != nil {
 			return err
 		}
 	}
-	var acme, custom, chal any
-	if req.ACMEProvider != "" {
-		acme = string(req.ACMEProvider)
+	up := sqlitec.UpdateCertRequestParams{
+		Name:          req.Name,
+		ProviderKind:  string(req.ProviderKind),
+		AcmeProvider:  nullString(string(req.ACMEProvider)),
+		CustomAcmeUrl: nullString(req.CustomACMEURL),
+		ChallengeType: nullString(string(req.ChallengeType)),
+		Status:        string(req.Status),
+		DomainsJson:   string(domainsJSON),
+		MetadataJson:  metaNull(meta),
+		UpdatedAt:     req.UpdatedAt.Format(time.RFC3339Nano),
+		ID:            req.ID.String(),
 	}
-	if req.CustomACMEURL != "" {
-		custom = req.CustomACMEURL
+	var n int64
+	switch s.dialect {
+	case dialectSQLite:
+		n, err = s.qs.UpdateCertRequest(ctx, up)
+	default:
+		n, err = s.qp.UpdateCertRequest(ctx, pgc.UpdateCertRequestParams{
+			Name: up.Name, ProviderKind: up.ProviderKind, AcmeProvider: up.AcmeProvider,
+			CustomAcmeUrl: up.CustomAcmeUrl, ChallengeType: up.ChallengeType, Status: up.Status,
+			DomainsJson: up.DomainsJson, MetadataJson: up.MetadataJson, UpdatedAt: up.UpdatedAt, ID: up.ID,
+		})
 	}
-	if req.ChallengeType != "" {
-		chal = string(req.ChallengeType)
-	}
-	q := s.rebind(`
-		UPDATE cert_requests SET
-			name=?, provider_kind=?, acme_provider=?, custom_acme_url=?, challenge_type=?,
-			status=?, domains_json=?, metadata_json=?, updated_at=?
-		WHERE id=?`)
-	res, err := s.db.ExecContext(ctx, q,
-		req.Name, string(req.ProviderKind), acme, custom, chal,
-		string(req.Status), string(domainsJSON), nullableString(metaJSON),
-		req.UpdatedAt.Format(time.RFC3339Nano), req.ID.String())
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}
@@ -218,134 +221,229 @@ func (s *Store) Append(ctx context.Context, ev *domain.AuditEvent) error {
 			return err
 		}
 	}
-	q := s.rebind(`
-		INSERT INTO audit_events (id, actor, action, resource_type, resource_id, details_json, created_at)
-		VALUES (?,?,?,?,?,?,?)`)
-	_, err = s.db.ExecContext(ctx, q,
-		ev.ID.String(), ev.Actor, string(ev.Action), ev.ResourceType, ev.ResourceID,
-		nullableString(details), ev.CreatedAt.Format(time.RFC3339Nano))
-	return err
+	p := sqlitec.InsertAuditEventParams{
+		ID:           ev.ID.String(),
+		Actor:        ev.Actor,
+		Action:       string(ev.Action),
+		ResourceType: ev.ResourceType,
+		ResourceID:   ev.ResourceID,
+		DetailsJson:  metaNull(details),
+		CreatedAt:    ev.CreatedAt.Format(time.RFC3339Nano),
+	}
+	switch s.dialect {
+	case dialectSQLite:
+		return s.qs.InsertAuditEvent(ctx, p)
+	default:
+		return s.qp.InsertAuditEvent(ctx, pgc.InsertAuditEventParams{
+			ID: p.ID, Actor: p.Actor, Action: p.Action, ResourceType: p.ResourceType,
+			ResourceID: p.ResourceID, DetailsJson: p.DetailsJson, CreatedAt: p.CreatedAt,
+		})
+	}
 }
 
 func (s *Store) ListRecent(ctx context.Context, limit int) ([]domain.AuditEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	q := s.rebind(`
-		SELECT id, actor, action, resource_type, resource_id, details_json, created_at
-		FROM audit_events ORDER BY created_at DESC LIMIT ?`)
-	rows, err := s.db.QueryContext(ctx, q, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []domain.AuditEvent
-	for rows.Next() {
-		var ev domain.AuditEvent
-		var idStr, act, createdStr string
-		var details sql.NullString
-		if err := rows.Scan(&idStr, &ev.Actor, &act, &ev.ResourceType, &ev.ResourceID, &details, &createdStr); err != nil {
-			return nil, err
-		}
-		parsed, err := uuid.Parse(idStr)
+	switch s.dialect {
+	case dialectSQLite:
+		rows, err := s.qs.ListRecentAuditEvents(ctx, int64(limit))
 		if err != nil {
 			return nil, err
 		}
-		ev.ID = parsed
-		ev.Action = domain.AuditAction(act)
-		if details.Valid && details.String != "" {
-			ev.Details = map[string]string{}
-			if err := json.Unmarshal([]byte(details.String), &ev.Details); err != nil {
+		out := make([]domain.AuditEvent, 0, len(rows))
+		for _, e := range rows {
+			ev, err := auditFromSQLite(e)
+			if err != nil {
 				return nil, err
 			}
+			out = append(out, ev)
 		}
-		ev.CreatedAt, err = parseTime(createdStr)
+		return out, nil
+	default:
+		// limit is clamped to ≤500 above; safe for PostgreSQL int32 parameter.
+		rows, err := s.qp.ListRecentAuditEvents(ctx, int32(limit)) // #nosec G115
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, ev)
+		out := make([]domain.AuditEvent, 0, len(rows))
+		for _, e := range rows {
+			ev, err := auditFromPG(e)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, ev)
+		}
+		return out, nil
 	}
-	return out, rows.Err()
 }
 
-// SaveCSR persists CSR and generated private key for manual renewal flows.
 func (s *Store) SaveCSR(ctx context.Context, requestID uuid.UUID, csrPEM, keyPEM []byte) error {
-	q := s.rebind(`
-		INSERT INTO manual_csrs (request_id, csr_pem, private_key_pem, updated_at)
-		VALUES (?,?,?,?)
-		ON CONFLICT(request_id) DO UPDATE SET
-			csr_pem=excluded.csr_pem,
-			private_key_pem=excluded.private_key_pem,
-			updated_at=excluded.updated_at`)
-	_, err := s.db.ExecContext(ctx, q,
-		requestID.String(), string(csrPEM), string(keyPEM), time.Now().UTC().Format(time.RFC3339Nano))
-	return err
+	p := sqlitec.UpsertManualCSRParams{
+		RequestID:     requestID.String(),
+		CsrPem:        string(csrPEM),
+		PrivateKeyPem: string(keyPEM),
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	switch s.dialect {
+	case dialectSQLite:
+		return s.qs.UpsertManualCSR(ctx, p)
+	default:
+		return s.qp.UpsertManualCSR(ctx, pgc.UpsertManualCSRParams{
+			RequestID: p.RequestID, CsrPem: p.CsrPem, PrivateKeyPem: p.PrivateKeyPem, UpdatedAt: p.UpdatedAt,
+		})
+	}
 }
 
 func (s *Store) GetCSR(ctx context.Context, requestID uuid.UUID) ([]byte, error) {
-	q := s.rebind(`SELECT csr_pem FROM manual_csrs WHERE request_id = ?`)
-	row := s.db.QueryRowContext(ctx, q, requestID.String())
-	var pemStr string
-	if err := row.Scan(&pemStr); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	switch s.dialect {
+	case dialectSQLite:
+		pemStr, err := s.qs.GetCSRPEM(ctx, requestID.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
 		}
-		return nil, err
+		return []byte(pemStr), nil
+	default:
+		pemStr, err := s.qp.GetCSRPEM(ctx, requestID.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return []byte(pemStr), nil
 	}
-	return []byte(pemStr), nil
 }
 
-// GetCSRKey returns CSR PEM and private key PEM if stored.
 func (s *Store) GetCSRKey(ctx context.Context, requestID uuid.UUID) (csrPEM, keyPEM []byte, err error) {
-	q := s.rebind(`SELECT csr_pem, private_key_pem FROM manual_csrs WHERE request_id = ?`)
-	row := s.db.QueryRowContext(ctx, q, requestID.String())
-	var c, k string
-	if err := row.Scan(&c, &k); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, nil
+	switch s.dialect {
+	case dialectSQLite:
+		row, err := s.qs.GetCSRKeyPEM(ctx, requestID.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil, nil
+			}
+			return nil, nil, err
 		}
-		return nil, nil, err
+		return []byte(row.CsrPem), []byte(row.PrivateKeyPem), nil
+	default:
+		row, err := s.qp.GetCSRKeyPEM(ctx, requestID.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil, nil
+			}
+			return nil, nil, err
+		}
+		return []byte(row.CsrPem), []byte(row.PrivateKeyPem), nil
 	}
-	return []byte(c), []byte(k), nil
 }
 
 func (s *Store) SaveManualCert(ctx context.Context, requestID uuid.UUID, art domain.ManualCertArtifacts) error {
-	q := s.rebind(`
-		INSERT INTO manual_certs (request_id, cert_pem, chain_pem, key_pem, updated_at)
-		VALUES (?,?,?,?,?)
-		ON CONFLICT(request_id) DO UPDATE SET
-			cert_pem=excluded.cert_pem,
-			chain_pem=excluded.chain_pem,
-			key_pem=excluded.key_pem,
-			updated_at=excluded.updated_at`)
-	_, err := s.db.ExecContext(ctx, q,
-		requestID.String(), string(art.CertificatePEM), string(art.ChainPEM), string(art.PrivateKeyPEM),
-		time.Now().UTC().Format(time.RFC3339Nano))
-	return err
+	p := sqlitec.UpsertManualCertParams{
+		RequestID: requestID.String(),
+		CertPem:   string(art.CertificatePEM),
+		ChainPem:  string(art.ChainPEM),
+		KeyPem:    string(art.PrivateKeyPEM),
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	switch s.dialect {
+	case dialectSQLite:
+		return s.qs.UpsertManualCert(ctx, p)
+	default:
+		return s.qp.UpsertManualCert(ctx, pgc.UpsertManualCertParams{
+			RequestID: p.RequestID, CertPem: p.CertPem, ChainPem: p.ChainPem, KeyPem: p.KeyPem, UpdatedAt: p.UpdatedAt,
+		})
+	}
 }
 
 func (s *Store) GetManualCert(ctx context.Context, requestID uuid.UUID) (*domain.ManualCertArtifacts, error) {
-	q := s.rebind(`
-		SELECT cert_pem, chain_pem, key_pem FROM manual_certs WHERE request_id = ?`)
-	row := s.db.QueryRowContext(ctx, q, requestID.String())
-	var c, ch, k string
-	if err := row.Scan(&c, &ch, &k); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	switch s.dialect {
+	case dialectSQLite:
+		row, err := s.qs.GetManualCert(ctx, requestID.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
 		}
-		return nil, err
+		return &domain.ManualCertArtifacts{
+			CertificatePEM: []byte(row.CertPem),
+			ChainPEM:       []byte(row.ChainPem),
+			PrivateKeyPEM:  []byte(row.KeyPem),
+		}, nil
+	default:
+		row, err := s.qp.GetManualCert(ctx, requestID.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return &domain.ManualCertArtifacts{
+			CertificatePEM: []byte(row.CertPem),
+			ChainPEM:       []byte(row.ChainPem),
+			PrivateKeyPEM:  []byte(row.KeyPem),
+		}, nil
 	}
-	return &domain.ManualCertArtifacts{
-		CertificatePEM: []byte(c),
-		ChainPEM:       []byte(ch),
-		PrivateKeyPEM:  []byte(k),
+}
+
+// CertRequestStats returns aggregated cert request counts for monitoring.
+func (s *Store) CertRequestStats(ctx context.Context) (domain.CertRequestStatsSnapshot, error) {
+	switch s.dialect {
+	case dialectSQLite:
+		rows, err := s.qs.CertRequestStats(ctx)
+		if err != nil {
+			return domain.CertRequestStatsSnapshot{}, err
+		}
+		return statsFromRows(rows)
+	default:
+		rows, err := s.qp.CertRequestStats(ctx)
+		if err != nil {
+			return domain.CertRequestStatsSnapshot{}, err
+		}
+		return statsFromRowsPG(rows)
+	}
+}
+
+func statsFromRows(rows []sqlitec.CertRequestStatsRow) (domain.CertRequestStatsSnapshot, error) {
+	var total int64
+	out := make([]domain.CertRequestStatsBreakdown, 0, len(rows))
+	for _, r := range rows {
+		total += r.Cnt
+		out = append(out, domain.CertRequestStatsBreakdown{
+			ProviderKind:  r.ProviderKind,
+			Status:        r.Status,
+			ACMEProvider:  r.AcmeProvider,
+			ChallengeType: r.ChallengeType,
+			Count:         r.Cnt,
+		})
+	}
+	return domain.CertRequestStatsSnapshot{
+		GeneratedAt: time.Now().UTC(),
+		Total:       total,
+		Breakdowns:  out,
 	}, nil
 }
 
-func nullableString(b []byte) any {
-	if len(b) == 0 {
-		return nil
+func statsFromRowsPG(rows []pgc.CertRequestStatsRow) (domain.CertRequestStatsSnapshot, error) {
+	var total int64
+	out := make([]domain.CertRequestStatsBreakdown, 0, len(rows))
+	for _, r := range rows {
+		total += r.Cnt
+		out = append(out, domain.CertRequestStatsBreakdown{
+			ProviderKind:  r.ProviderKind,
+			Status:        r.Status,
+			ACMEProvider:  r.AcmeProvider,
+			ChallengeType: r.ChallengeType,
+			Count:         r.Cnt,
+		})
 	}
-	return string(b)
+	return domain.CertRequestStatsSnapshot{
+		GeneratedAt: time.Now().UTC(),
+		Total:       total,
+		Breakdowns:  out,
+	}, nil
 }

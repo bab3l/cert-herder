@@ -53,3 +53,36 @@ func TestAPI_CreateAndList(t *testing.T) {
 		t.Fatalf("list status %d", res2.StatusCode)
 	}
 }
+
+func TestAPI_Stats(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqlstore.Open("sqlite", "file:memapistats?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := sqlstore.Migrate(ctx, db, "sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	st := sqlstore.New(db, "sqlite")
+	man := manual.NewSQLBacked(st)
+	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: man}
+	srv := httptest.NewServer(h.Routes())
+	t.Cleanup(srv.Close)
+
+	res, err := http.Get(srv.URL + "/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	var body statsResponse
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Total != 0 || len(body.Breakdowns) != 0 {
+		t.Fatalf("empty db: total=%d breakdowns=%d", body.Total, len(body.Breakdowns))
+	}
+}

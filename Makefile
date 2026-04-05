@@ -1,12 +1,16 @@
-.PHONY: help setup-dev fmt vet lint gosec test test-integration integration-up integration-down integration-test hooks-help
+.PHONY: help setup-dev fmt vet lint gosec test test-integration openapi-check compose-up compose-down integration-up integration-down integration-test hooks-help templ
 
 help:
 	@echo "cert-herder Makefile"
+	@echo "  make templ             - regenerate internal/web HTML from .templ (commit *_templ.go)"
 	@echo "  make setup-dev         - Python .venv + pre-commit install (commit + push hooks)"
 	@echo "  make test              - unit tests (race)"
+	@echo "  make openapi-check     - validate api/openapi.yaml and match /api/v1 Chi routes"
+	@echo "  make compose-up        - docker compose: app + Postgres + Redis (docker-compose.yml)"
+	@echo "  make compose-down      - tear down compose stack + volumes"
 	@echo "  make integration-up    - docker compose integration stack"
 	@echo "  make integration-down  - tear down stack"
-	@echo "  make integration-test  - integration tests (after integration-up; sets CERT_HERDER_INTEGRATION)"
+	@echo "  make integration-test  - integration tests (after integration-up; loads .env if present; sets CERT_HERDER_INTEGRATION)"
 	@echo "  make lint              - golangci-lint"
 	@echo "  make hooks-help        - show pre-commit / Go tool hints"
 
@@ -16,6 +20,9 @@ ifeq ($(OS),Windows_NT)
 else
 	bash scripts/setup-dev.sh
 endif
+
+templ:
+	go run github.com/a-h/templ/cmd/templ@latest generate ./internal/web
 
 fmt:
 	go fmt ./...
@@ -30,10 +37,19 @@ lint:
 	golangci-lint run ./...
 
 gosec:
-	gosec -exclude-dir=internal/integrationtests -tests=false ./...
+	gosec -exclude-dir=internal/integrationtests -exclude-dir=internal/store/sql/sqlcgen -tests=false ./...
 
 test:
 	go test ./... -race -count=1
+
+openapi-check:
+	go test ./internal/openapi/... -count=1
+
+compose-up:
+	docker compose up -d --build
+
+compose-down:
+	docker compose down -v
 
 integration-up:
 	docker compose -f docker-compose.integration.yml up -d

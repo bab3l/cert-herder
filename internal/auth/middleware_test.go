@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -15,7 +16,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
-func TestLDAPMiddleware_DialFailure(t *testing.T) {
+func TestValidateCredentials_LDAPDialFailure(t *testing.T) {
 	cfg := config.AuthConfig{
 		Mode:             "ldap",
 		LDAPHost:         "127.0.0.1",
@@ -25,14 +26,9 @@ func TestLDAPMiddleware_DialFailure(t *testing.T) {
 		LDAPBaseDN:       "dc=test",
 		LDAPUserFilter:   "(uid=%s)",
 	}
-	mw := Middleware(cfg, nil, WithLDAPDialer(errLDAPDialer{}))
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.SetBasicAuth("u", "p")
-	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("next must not run") })).
-		ServeHTTP(rec, req)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("code %d", rec.Code)
+	err := ValidateCredentials(t.Context(), cfg, "u", "p", nil, WithLDAPDialer(errLDAPDialer{}))
+	if err == nil || !errors.Is(err, ErrLDAPDown) {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -42,7 +38,7 @@ func (errLDAPDialer) DialURL(string) (LDAPConnection, error) {
 	return nil, errors.New("ldap unavailable")
 }
 
-func TestLDAPMiddleware_NoCredentials(t *testing.T) {
+func TestValidateCredentials_LDAP_EmptyUser(t *testing.T) {
 	cfg := config.AuthConfig{
 		Mode:             "ldap",
 		LDAPHost:         "127.0.0.1",
@@ -52,17 +48,14 @@ func TestLDAPMiddleware_NoCredentials(t *testing.T) {
 		LDAPBaseDN:       "dc=test",
 		LDAPUserFilter:   "(uid=%s)",
 	}
-	mw := Middleware(cfg, nil)
-	rec := httptest.NewRecorder()
-	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("next must not run") })).
-		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("code %d", rec.Code)
+	err := ValidateCredentials(t.Context(), cfg, "", "p", nil)
+	if err == nil || !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("got %v", err)
 	}
 }
 
 func TestMiddleware_Disabled(t *testing.T) {
-	mw := Middleware(config.AuthConfig{Mode: "disabled"}, nil)
+	mw := WebSessionMiddleware(config.AuthConfig{Mode: "disabled"}, nil)
 	var saw string
 	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		saw = Actor(r.Context())
@@ -112,7 +105,7 @@ func TestLoadBcryptUsers_OK(t *testing.T) {
 	}
 }
 
-func TestBasicMiddleware_AcceptsValidPassword(t *testing.T) {
+func TestValidateCredentials_Basic_OK(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("goodpass"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
@@ -122,88 +115,91 @@ func TestBasicMiddleware_AcceptsValidPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: p}
-	mw := Middleware(cfg, nil)
-	var actor string
-	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		actor = Actor(r.Context())
-	}))
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.SetBasicAuth("u", "goodpass")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("code %d", rec.Code)
-	}
-	if actor != "u" {
-		t.Fatal(actor)
+	if err := ValidateCredentials(t.Context(), cfg, "u", "goodpass", nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestBasicMiddleware_RejectBadPassword(t *testing.T) {
+func TestValidateCredentials_Basic_BadPassword(t *testing.T) {
 	hash, _ := bcrypt.GenerateFromPassword([]byte("right"), bcrypt.MinCost)
 	p := filepath.Join(t.TempDir(), "u2.txt")
 	_ = os.WriteFile(p, []byte("u:"+string(hash)+"\n"), 0o600)
 
 	var auditCalls int
 	audit := &stubAudit{fn: func() { auditCalls++ }}
-	mw := Middleware(config.AuthConfig{Mode: "basic", BasicUsersFile: p}, audit)
-	h := mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("should not reach") }))
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.SetBasicAuth("u", "wrong")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("code %d", rec.Code)
+	err := ValidateCredentials(t.Context(), config.AuthConfig{Mode: "basic", BasicUsersFile: p}, "u", "wrong", audit)
+	if err == nil || !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("got %v", err)
 	}
 	if auditCalls < 1 {
 		t.Fatal("expected audit on failure")
 	}
 }
 
-func TestBasicMiddleware_MissingUsersFileReturns503(t *testing.T) {
+func TestValidateCredentials_Basic_MissingUsersFile(t *testing.T) {
 	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: "/nonexistent/cert-herder-users.txt"}
-	mw := Middleware(cfg, nil)
-	rec := httptest.NewRecorder()
-	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("next must not run") })).
-		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("code %d", rec.Code)
+	err := ValidateCredentials(t.Context(), cfg, "u", "p", nil)
+	if err == nil || !errors.Is(err, ErrAuthUnavailable) {
+		t.Fatalf("got %v", err)
 	}
 }
 
-func TestBasicMiddleware_UserLoaderErrorReturns503(t *testing.T) {
+func TestValidateCredentials_Basic_UserLoaderError(t *testing.T) {
 	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: "ignored"}
-	mw := Middleware(cfg, nil, WithBasicUserLoader(func(string) (map[string]string, error) {
+	err := ValidateCredentials(t.Context(), cfg, "u", "p", nil, WithBasicUserLoader(func(string) (map[string]string, error) {
 		return nil, errors.New("boom")
 	}))
-	rec := httptest.NewRecorder()
-	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("next must not run") })).
-		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("code %d", rec.Code)
+	if err == nil || !errors.Is(err, ErrAuthUnavailable) {
+		t.Fatalf("got %v", err)
 	}
 }
 
-func TestBasicMiddleware_WithBasicUsers(t *testing.T) {
+func TestValidateCredentials_Basic_WithBasicUsers(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: ""}
-	mw := Middleware(cfg, nil, WithBasicUsers(map[string]string{"alice": string(hash)}))
+	if err := ValidateCredentials(t.Context(), cfg, "alice", "pw", nil, WithBasicUsers(map[string]string{"alice": string(hash)})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWebSessionMiddleware_RedirectWithoutSession(t *testing.T) {
+	cfg := config.Config{PublicURL: "http://127.0.0.1:8080", Auth: config.AuthConfig{Mode: "basic", BasicUsersFile: "/x"}}
+	sm := NewSessionManager(cfg)
+	mw := WebSessionMiddleware(cfg.Auth, sm)
+	inner := mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("next must not run") }))
+	h := sm.LoadAndSave(inner)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/secret?x=1", nil))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("code %d", rec.Code)
+	}
+	loc := rec.Header().Get("Location")
+	if !strings.HasPrefix(loc, "/web/login?next=") {
+		t.Fatalf("location %q", loc)
+	}
+}
+
+func TestWebSessionMiddleware_WithSessionUser(t *testing.T) {
+	cfg := config.Config{PublicURL: "http://127.0.0.1:8080", Auth: config.AuthConfig{Mode: "basic", BasicUsersFile: "/x"}}
+	sm := NewSessionManager(cfg)
 	var actor string
-	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := WebSessionMiddleware(cfg.Auth, sm)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor = Actor(r.Context())
 	}))
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.SetBasicAuth("alice", "pw")
+	h := sm.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sm.Put(r.Context(), SessionUserKey, "bob")
+		inner.ServeHTTP(w, r)
+	}))
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code %d", rec.Code)
 	}
-	if actor != "alice" {
-		t.Fatal(actor)
+	if actor != "bob" {
+		t.Fatalf("actor %q", actor)
 	}
 }
 

@@ -21,6 +21,9 @@ const (
 	AuditCSRGenerate     AuditAction = "manual.csr_generate"
 	AuditLoginSuccess    AuditAction = "auth.login_success"
 	AuditLoginFailure    AuditAction = "auth.login_failure"
+	AuditAPIKeyCreate    AuditAction = "api_key.create"       // #nosec G101 -- audit action label, not a credential
+	AuditAPIKeyRevoke    AuditAction = "api_key.revoke"       // #nosec G101
+	AuditAPIKeyAuthFail  AuditAction = "api_key.auth_failure" // #nosec G101
 )
 
 // AuditEvent is an append-only record for compliance and operations.

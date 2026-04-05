@@ -2,7 +2,7 @@ package auth
 
 import "maps"
 
-// MiddlewareOption configures [Middleware] (LDAP dialer, basic user source, etc.).
+// MiddlewareOption configures web login credential checks (LDAP dialer, basic user source, etc.).
 type MiddlewareOption func(*middlewareOpts)
 
 type middlewareOpts struct {

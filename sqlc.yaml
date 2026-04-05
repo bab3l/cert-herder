@@ -1,0 +1,22 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "internal/store/sql/sql/schema.sql"
+    queries: "internal/store/sql/sql/queries"
+    gen:
+      go:
+        package: sqlitec
+        out: "internal/store/sql/sqlcgen/sqlitec"
+        emit_json_tags: true
+        emit_empty_slices: true
+        sql_package: "database/sql"
+  - engine: "postgresql"
+    schema: "internal/store/sql/sql/schema.sql"
+    queries: "internal/store/sql/sql/queries"
+    gen:
+      go:
+        package: pgc
+        out: "internal/store/sql/sqlcgen/pgc"
+        emit_json_tags: true
+        emit_empty_slices: true
+        sql_package: "database/sql"

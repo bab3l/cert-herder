@@ -1,0 +1,89 @@
+package web
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/cert-herder/cert-herder/internal/auth"
+	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
+)
+
+// LoginGET renders the sign-in form (only when auth is enabled).
+func (h *Handlers) LoginGET(w http.ResponseWriter, r *http.Request) {
+	if h.AuthCfg.Mode == "disabled" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	next := safeNext(r.URL.Query().Get("next"))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := LoginPage(next, "").Render(r.Context(), w); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+// LoginPOST validates credentials and establishes a session.
+func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
+	if h.Session == nil || h.AuthCfg.Mode == "disabled" {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	user := strings.TrimSpace(r.FormValue("username"))
+	pass := r.FormValue("password")
+	next := safeNext(r.FormValue("next"))
+	auditRepo := port.AuditRepository(nil)
+	if h.Audit != nil {
+		auditRepo = h.Audit.Repo
+	}
+	err := auth.ValidateCredentials(r.Context(), h.AuthCfg, user, pass, auditRepo, h.AuthOpts...)
+	if err != nil {
+		if errors.Is(err, auth.ErrAuthUnavailable) || errors.Is(err, auth.ErrLDAPDown) || errors.Is(err, auth.ErrLDAPMisconfigured) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		if err := LoginPage(next, "Invalid username or password.").Render(r.Context(), w); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	if err := h.Session.RenewToken(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	h.Session.Put(r.Context(), auth.SessionUserKey, user)
+	_ = h.Audit.Log(r.Context(), domain.AuditEvent{
+		Actor:        user,
+		Action:       domain.AuditLoginSuccess,
+		ResourceType: "http",
+		ResourceID:   "/web/login",
+	})
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// LogoutPOST clears the session cookie.
+func (h *Handlers) LogoutPOST(w http.ResponseWriter, r *http.Request) {
+	if h.Session == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := h.Session.Destroy(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/web/login", http.StatusSeeOther)
+}
+
+func safeNext(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
+		return "/"
+	}
+	return v
+}

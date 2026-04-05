@@ -1,0 +1,21 @@
+package web
+
+import "github.com/cert-herder/cert-herder/internal/domain"
+
+templ CertRowsPartial(requests []domain.CertRequest) {
+	for _, req := range requests {
+		<tr>
+			<td>{ req.Name }</td>
+			<td>{ string(req.ProviderKind) }</td>
+			<td>
+				for i, d := range req.Domains {
+					if i > 0 {
+						<span>, </span>
+					}
+					{ d }
+				}
+			</td>
+			<td>{ string(req.Status) }</td>
+		</tr>
+	}
+}

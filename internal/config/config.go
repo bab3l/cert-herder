@@ -11,7 +11,10 @@ import (
 type Config struct {
 	ListenAddr, PublicURL, DatabaseURL, DBDriver string
 	OTLPEndpoint, ServiceName                    string
-	Auth                                         AuthConfig
+	APIBootstrapJSON                             string
+	// SessionRedisAddr is a host:port TCP address for Redis (gomodule/redigo). Empty uses in-memory session store.
+	SessionRedisAddr string
+	Auth             AuthConfig
 }
 
 type AuthConfig struct {
@@ -21,12 +24,14 @@ type AuthConfig struct {
 
 func Load() (Config, error) {
 	c := Config{
-		ListenAddr:   getenv("CERT_HERDER_LISTEN", ":8080"),
-		PublicURL:    strings.TrimRight(getenv("CERT_HERDER_PUBLIC_URL", "http://127.0.0.1:8080"), "/"),
-		DatabaseURL:  getenv("CERT_HERDER_DATABASE_URL", "file:cert-herder.db?cache=shared&mode=rwc"),
-		DBDriver:     getenv("CERT_HERDER_DB_DRIVER", "sqlite"),
-		OTLPEndpoint: getenv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
-		ServiceName:  getenv("OTEL_SERVICE_NAME", "cert-herder"),
+		ListenAddr:       getenv("CERT_HERDER_LISTEN", ":8080"),
+		PublicURL:        strings.TrimRight(getenv("CERT_HERDER_PUBLIC_URL", "http://127.0.0.1:8080"), "/"),
+		DatabaseURL:      getenv("CERT_HERDER_DATABASE_URL", "file:cert-herder.db?cache=shared&mode=rwc"),
+		DBDriver:         getenv("CERT_HERDER_DB_DRIVER", "sqlite"),
+		OTLPEndpoint:     getenv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+		ServiceName:      getenv("OTEL_SERVICE_NAME", "cert-herder"),
+		APIBootstrapJSON: getenv("CERT_HERDER_API_BOOTSTRAP_JSON", ""),
+		SessionRedisAddr: strings.TrimSpace(getenv("CERT_HERDER_SESSION_REDIS_ADDR", "")),
 		Auth: AuthConfig{
 			Mode:             getenv("CERT_HERDER_AUTH_MODE", "disabled"),
 			BasicUsersFile:   getenv("CERT_HERDER_BASIC_USERS_FILE", ""),

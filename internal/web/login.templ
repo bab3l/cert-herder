@@ -1,0 +1,31 @@
+package web
+
+templ LoginPage(next string, errMsg string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>Sign in — cert-herder</title>
+			<style>
+				body { font-family: system-ui, sans-serif; max-width: 28rem; margin: 2rem auto; padding: 0 1rem; }
+				form { display: grid; gap: 0.5rem; margin-top: 1rem; }
+				label { font-weight: 600; }
+				input, button { padding: 0.4rem; }
+				.err { color: #a40; }
+			</style>
+		</head>
+		<body>
+			<h1>Sign in</h1>
+			if errMsg != "" {
+				<p class="err">{ errMsg }</p>
+			}
+			<form method="post" action="/web/login">
+				<input type="hidden" name="next" value={ next }/>
+				<label>Username <input name="username" required autocomplete="username"/></label>
+				<label>Password <input type="password" name="password" required autocomplete="current-password"/></label>
+				<button type="submit">Sign in</button>
+			</form>
+		</body>
+	</html>
+}

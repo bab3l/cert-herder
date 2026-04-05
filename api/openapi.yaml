@@ -1,0 +1,434 @@
+openapi: 3.0.3
+info:
+  title: cert-herder HTTP API
+  description: |
+    JSON API for certificate request automation (`/api/v1`). All `/api/v1/*` operations require an API key via
+    `X-API-Key` or `Authorization: Bearer <key>`.
+
+    Operational endpoints (`/health`, `/metrics`, ACME http-01 challenge) are unauthenticated.
+  version: 1.0.0
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+
+servers:
+  - url: /
+    description: Default (same origin as the server)
+
+tags:
+  - name: Operational
+    description: Health, metrics, and ACME HTTP-01 challenge token responses
+  - name: Stats
+    description: Inventory and monitoring aggregates
+  - name: CertificateRequests
+    description: Certificate request lifecycle (ACME or manual)
+
+paths:
+  /health:
+    get:
+      tags: [Operational]
+      summary: Liveness probe
+      operationId: getHealth
+      responses:
+        "204":
+          description: Service is running (no body)
+
+  /metrics:
+    get:
+      tags: [Operational]
+      summary: Prometheus metrics exposition
+      operationId: getMetrics
+      responses:
+        "200":
+          description: Prometheus text exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /.well-known/acme-challenge/{token}:
+    get:
+      tags: [Operational]
+      summary: ACME HTTP-01 challenge response
+      operationId: getAcmeChallenge
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Challenge token path segment
+      responses:
+        "200":
+          description: Key authorization string
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Unknown or expired token
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/v1/stats:
+    get:
+      tags: [Stats]
+      summary: Certificate request inventory snapshot
+      operationId: getCertRequestStats
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Aggregated counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatsResponse"
+        "401":
+          description: Missing or invalid API key
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: Server error
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/v1/cert-requests:
+    get:
+      tags: [CertificateRequests]
+      summary: List certificate requests
+      operationId: listCertRequests
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: All requests, newest first (implementation-defined order)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CertRequest"
+        "401":
+          description: Missing or invalid API key
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: Server error
+          content:
+            text/plain:
+              schema:
+                type: string
+    post:
+      tags: [CertificateRequests]
+      summary: Create certificate request
+      operationId: createCertRequest
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CertRequestCreate"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertRequest"
+        "400":
+          description: Invalid JSON or validation error
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Missing or invalid API key
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: Server error
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/v1/cert-requests/{id}:
+    get:
+      tags: [CertificateRequests]
+      summary: Get certificate request by ID
+      operationId: getCertRequest
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertRequest"
+        "400":
+          description: Invalid UUID
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Missing or invalid API key
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Not found
+        "500":
+          description: Server error
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/v1/cert-requests/{id}/csr:
+    post:
+      tags: [CertificateRequests]
+      summary: Generate CSR (manual provider only)
+      description: |
+        Returns PEM-encoded CSR. Request must have `provider_kind=manual`. Private key is stored server-side.
+        Empty or omitted `key_type` defaults to `ec256`.
+      operationId: postCertRequestCSR
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CSRGenerateBody"
+      responses:
+        "200":
+          description: PEM certificate signing request
+          content:
+            text/plain:
+              schema:
+                type: string
+        "400":
+          description: Invalid id, not manual, or unsupported key type
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Missing or invalid API key
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Request not found
+        "503":
+          description: Manual service unavailable
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: Server error
+          content:
+            text/plain:
+              schema:
+                type: string
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Raw API key value (same as X-API-Key), not a JWT.
+
+  schemas:
+    CertRequest:
+      type: object
+      description: Certificate request resource (RFC3339 nanosecond timestamps).
+      required:
+        - id
+        - name
+        - provider_kind
+        - domains
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        provider_kind:
+          $ref: "#/components/schemas/ProviderKind"
+        acme_provider:
+          type: string
+          description: Built-in ACME directory name when provider_kind is acme
+        custom_acme_url:
+          type: string
+          description: Directory URL when acme_provider is custom
+        challenge_type:
+          $ref: "#/components/schemas/ChallengeType"
+        domains:
+          type: array
+          items:
+            type: string
+        status:
+          $ref: "#/components/schemas/CertRequestStatus"
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CertRequestCreate:
+      type: object
+      required:
+        - name
+        - domains
+        - provider_kind
+      properties:
+        name:
+          type: string
+        provider_kind:
+          $ref: "#/components/schemas/ProviderKind"
+        acme_provider:
+          type: string
+        custom_acme_url:
+          type: string
+        challenge_type:
+          $ref: "#/components/schemas/ChallengeType"
+        domains:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        status:
+          $ref: "#/components/schemas/CertRequestStatus"
+          description: Defaults to draft when omitted
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+
+    ProviderKind:
+      type: string
+      enum:
+        - acme
+        - manual
+
+    ChallengeType:
+      type: string
+      enum:
+        - dns-01
+        - http-01
+
+    CertRequestStatus:
+      type: string
+      enum:
+        - draft
+        - pending_validation
+        - issued
+        - failed
+        - renewing
+        - revoked
+
+    CSRGenerateBody:
+      type: object
+      properties:
+        key_type:
+          type: string
+          description: One of ec256 (default), ec384, rsa2048
+          enum:
+            - ec256
+            - ec384
+            - rsa2048
+
+    CertRequestStatsBreakdown:
+      type: object
+      properties:
+        provider_kind:
+          type: string
+        status:
+          type: string
+        acme_provider:
+          type: string
+        challenge_type:
+          type: string
+        count:
+          type: integer
+          format: int64
+
+    StatsResponse:
+      type: object
+      required:
+        - generated_at
+        - total
+        - breakdowns
+        - by_status
+        - by_provider_kind
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        total:
+          type: integer
+          format: int64
+        breakdowns:
+          type: array
+          items:
+            $ref: "#/components/schemas/CertRequestStatsBreakdown"
+        by_status:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        by_provider_kind:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64

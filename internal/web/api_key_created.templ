@@ -1,0 +1,24 @@
+package web
+
+templ APIKeyCreatedPage(name string, keyHint string, plaintext string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>API key created — cert-herder</title>
+			<style>
+				body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
+				pre { background: #f4f4f4; padding: 1rem; overflow-x: auto; word-break: break-all; }
+				.warn { color: #a40; font-weight: 600; }
+			</style>
+		</head>
+		<body>
+			<h1>API key created</h1>
+			<p><strong>{ name }</strong> — public prefix <code>{ keyHint }</code></p>
+			<p class="warn">Copy the secret below now. It will not be shown again.</p>
+			<pre>{ plaintext }</pre>
+			<p><a href="/web/api-keys">Back to API keys</a></p>
+		</body>
+	</html>
+}

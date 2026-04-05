@@ -2,11 +2,12 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/config"
 
@@ -26,7 +27,7 @@ func TestRun_InvalidDBDriver(t *testing.T) {
 
 func TestRun_OpenDatabaseFails(t *testing.T) {
 	err := run(RunDeps{
-		OpenDatabase: func(_, _ string) (*sql.DB, error) { return nil, errors.New("db down") },
+		OpenDatabase: func(_, _ string) (*sqlx.DB, error) { return nil, errors.New("db down") },
 	})
 	if err == nil || !strings.Contains(err.Error(), "db open") {
 		t.Fatalf("got %v", err)
@@ -35,12 +36,25 @@ func TestRun_OpenDatabaseFails(t *testing.T) {
 
 func TestRun_MigrateFails(t *testing.T) {
 	err := run(RunDeps{
-		OpenDatabase: func(driver, dsn string) (*sql.DB, error) {
+		OpenDatabase: func(driver, dsn string) (*sqlx.DB, error) {
 			return sqlstore.Open("sqlite", "file:mem_migrate_fail?mode=memory&cache=shared")
 		},
-		Migrate: func(context.Context, *sql.DB, string) error { return errors.New("migrate down") },
+		Migrate: func(context.Context, *sqlx.DB, string) error { return errors.New("migrate down") },
 	})
 	if err == nil || !strings.Contains(err.Error(), "migrate") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRun_BootstrapFails(t *testing.T) {
+	t.Setenv("CERT_HERDER_API_BOOTSTRAP_JSON", "{")
+	t.Cleanup(func() { t.Setenv("CERT_HERDER_API_BOOTSTRAP_JSON", "") })
+	err := run(RunDeps{
+		OpenDatabase: func(driver, dsn string) (*sqlx.DB, error) {
+			return sqlstore.Open("sqlite", "file:mem_boot_fail?mode=memory&cache=shared")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "api key bootstrap") {
 		t.Fatalf("got %v", err)
 	}
 }

@@ -40,11 +40,42 @@ type certRequestDTO struct {
 
 func (h *Handlers) Routes() chi.Router {
 	r := chi.NewRouter()
+	r.Get("/stats", h.getStats)
 	r.Get("/cert-requests", h.listCertRequests)
 	r.Post("/cert-requests", h.createCertRequest)
 	r.Get("/cert-requests/{id}", h.getCertRequest)
 	r.Post("/cert-requests/{id}/csr", h.generateCSR)
 	return r
+}
+
+type statsResponse struct {
+	GeneratedAt    string                             `json:"generated_at"`
+	Total          int64                              `json:"total"`
+	Breakdowns     []domain.CertRequestStatsBreakdown `json:"breakdowns"`
+	ByStatus       map[string]int64                   `json:"by_status"`
+	ByProviderKind map[string]int64                   `json:"by_provider_kind"`
+}
+
+func (h *Handlers) getStats(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	snap, err := h.Repo.CertRequestStats(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	byStatus := make(map[string]int64)
+	byProv := make(map[string]int64)
+	for _, b := range snap.Breakdowns {
+		byStatus[b.Status] += b.Count
+		byProv[b.ProviderKind] += b.Count
+	}
+	writeJSON(w, http.StatusOK, statsResponse{
+		GeneratedAt:    snap.GeneratedAt.UTC().Format(time.RFC3339Nano),
+		Total:          snap.Total,
+		Breakdowns:     snap.Breakdowns,
+		ByStatus:       byStatus,
+		ByProviderKind: byProv,
+	})
 }
 
 func (h *Handlers) listCertRequests(w http.ResponseWriter, r *http.Request) {

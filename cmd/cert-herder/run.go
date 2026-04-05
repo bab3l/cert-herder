@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/app"
 	"github.com/cert-herder/cert-herder/internal/audit"
@@ -25,10 +26,10 @@ import (
 type RunDeps struct {
 	LoadConfig     func() (config.Config, error)
 	SetupTelemetry func(ctx context.Context, cfg config.Config) (shutdown func(context.Context) error, err error)
-	OpenDatabase   func(driver, dsn string) (*sql.DB, error)
-	Migrate        func(ctx context.Context, db *sql.DB, driver string) error
+	OpenDatabase   func(driver, dsn string) (*sqlx.DB, error)
+	Migrate        func(ctx context.Context, db *sqlx.DB, driver string) error
 	RunHTTPServer  func(cfg config.Config, h http.Handler) error
-	NewHandler     func(cfg config.Config, db *sql.DB) http.Handler
+	NewHandler     func(cfg config.Config, db *sqlx.DB) http.Handler
 }
 
 func run(deps RunDeps) error {
@@ -74,12 +75,16 @@ func run(deps RunDeps) error {
 	if err := deps.Migrate(ctx, db, cfg.DBDriver); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	bootSt := sqlstore.New(db, cfg.DBDriver)
+	if err := sqlstore.BootstrapAPIKeys(ctx, bootSt, cfg.APIBootstrapJSON); err != nil {
+		return fmt.Errorf("api key bootstrap: %w", err)
+	}
 
 	h := deps.NewHandler(cfg, db)
 	return deps.RunHTTPServer(cfg, h)
 }
 
-func defaultNewHandler(cfg config.Config, db *sql.DB) http.Handler {
+func defaultNewHandler(cfg config.Config, db *sqlx.DB) http.Handler {
 	st := sqlstore.New(db, cfg.DBDriver)
 	man := manual.NewSQLBacked(st)
 	tokens := httpchallenge.NewMemoryStore()

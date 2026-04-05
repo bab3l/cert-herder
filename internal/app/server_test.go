@@ -6,9 +6,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/httpchallenge"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
@@ -81,7 +83,7 @@ func TestNewHandler_acmeChallenge(t *testing.T) {
 	}
 }
 
-func TestNewHandler_apiUnderAuth(t *testing.T) {
+func TestNewHandler_apiRequiresKey(t *testing.T) {
 	cfg, st, cleanup := testAppDeps(t)
 	defer cleanup()
 	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
@@ -92,7 +94,64 @@ func TestNewHandler_apiUnderAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestNewHandler_apiWithValidKey(t *testing.T) {
+	cfg, st, cleanup := testAppDeps(t)
+	defer cleanup()
+	plain, _, err := st.CreateAPIKey(t.Context(), "test", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/cert-requests", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-API-Key", plain)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestNewHandler_metrics(t *testing.T) {
+	cfg, st, cleanup := testAppDeps(t)
+	defer cleanup()
+	req := &domain.CertRequest{
+		Name:         "m",
+		ProviderKind: domain.ProviderKindManual,
+		Domains:      []string{"metrics.test"},
+		Status:       domain.StatusDraft,
+	}
+	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	res, err := http.Get(srv.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "cert_herder_cert_requests") {
+		t.Fatalf("metrics body missing gauge name: %s", string(b))
 	}
 }

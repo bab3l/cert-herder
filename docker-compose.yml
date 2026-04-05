@@ -1,0 +1,62 @@
+# General local / demo stack: cert-herder + Postgres + Redis.
+#
+#   docker compose up -d --build
+#   http://127.0.0.1:8080
+#
+# Host ports: app 8080, Postgres 15432, Redis 16379 (avoids clashing with
+# docker-compose.integration.yml, which uses 5433 and 6379 on the host).
+#
+# Override settings: export vars before `docker compose up`, or add a `.env` file
+# in this directory (Compose loads it automatically). See `.env.example`.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cert
+      POSTGRES_PASSWORD: cert
+      POSTGRES_DB: certherder
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cert -d certherder"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    ports:
+      - "15432:5432"
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    ports:
+      - "16379:6379"
+
+  cert-herder:
+    build: .
+    image: cert-herder:local
+    ports:
+      - "8080:8080"
+    environment:
+      CERT_HERDER_LISTEN: ":8080"
+      CERT_HERDER_PUBLIC_URL: http://127.0.0.1:8080
+      CERT_HERDER_DB_DRIVER: postgres
+      CERT_HERDER_DATABASE_URL: postgres://cert:cert@postgres:5432/certherder?sslmode=disable
+      CERT_HERDER_SESSION_REDIS_ADDR: redis:6379
+      CERT_HERDER_AUTH_MODE: disabled
+      OTEL_SERVICE_NAME: cert-herder
+    volumes:
+      - cert-herder-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  cert-herder-data:

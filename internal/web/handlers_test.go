@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
+	"github.com/cert-herder/cert-herder/internal/config"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
@@ -26,7 +27,7 @@ func webTestStore(t *testing.T) *sqlstore.Store {
 
 func TestWeb_Index(t *testing.T) {
 	st := webTestStore(t)
-	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}}
+	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, AuthCfg: config.AuthConfig{Mode: "disabled"}}
 	rec := httptest.NewRecorder()
 	h.Index(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {
@@ -39,7 +40,7 @@ func TestWeb_Index(t *testing.T) {
 
 func TestWeb_CreateCertRequest_redirect(t *testing.T) {
 	st := webTestStore(t)
-	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}}
+	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, AuthCfg: config.AuthConfig{Mode: "disabled"}}
 	form := "name=t&domains=z.test&provider_kind=manual"
 	req := httptest.NewRequest(http.MethodPost, "/web/cert-requests", strings.NewReader(form))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -56,7 +57,7 @@ func TestWeb_CreateCertRequest_redirect(t *testing.T) {
 
 func TestWeb_CreateCertRequest_HTMX(t *testing.T) {
 	st := webTestStore(t)
-	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}}
+	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, AuthCfg: config.AuthConfig{Mode: "disabled"}}
 	form := "name=h&domains=h.test&provider_kind=manual"
 	req := httptest.NewRequest(http.MethodPost, "/web/cert-requests", strings.NewReader(form))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -73,7 +74,7 @@ func TestWeb_CreateCertRequest_HTMX(t *testing.T) {
 
 func TestWeb_CreateCertRequest_validation(t *testing.T) {
 	st := webTestStore(t)
-	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}}
+	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, AuthCfg: config.AuthConfig{Mode: "disabled"}}
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=&domains="))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
@@ -85,7 +86,7 @@ func TestWeb_CreateCertRequest_validation(t *testing.T) {
 
 func TestWeb_CreateCertRequest_badProvider(t *testing.T) {
 	st := webTestStore(t)
-	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}}
+	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, AuthCfg: config.AuthConfig{Mode: "disabled"}}
 	form := "name=x&domains=y.z&provider_kind=invalid"
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
