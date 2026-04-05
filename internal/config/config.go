@@ -15,6 +15,7 @@ type Config struct {
 	// SessionRedisAddr is a host:port TCP address for Redis (gomodule/redigo). Empty uses in-memory session store.
 	SessionRedisAddr string
 	Auth             AuthConfig
+	ACME             ACMEConfig
 }
 
 type AuthConfig struct {
@@ -49,6 +50,11 @@ func Load() (Config, error) {
 	if c.Auth.Mode != "basic" && c.Auth.Mode != "ldap" && c.Auth.Mode != "disabled" {
 		return Config{}, fmt.Errorf("CERT_HERDER_AUTH_MODE must be basic, ldap, or disabled")
 	}
+	ac, err := loadACMEConfig()
+	if err != nil {
+		return Config{}, err
+	}
+	c.ACME = ac
 	return c, nil
 }
 

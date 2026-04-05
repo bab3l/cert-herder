@@ -32,3 +32,8 @@ type ManualCertificateManager interface {
 type RenewalScheduler interface {
 	Schedule(ctx context.Context, requestID uuid.UUID) error
 }
+
+// ACMERenewRunner runs a full ACME renewal for one certificate request (scheduler / triggers).
+type ACMERenewRunner interface {
+	RenewACME(ctx context.Context, id uuid.UUID) error
+}

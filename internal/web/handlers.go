@@ -79,12 +79,13 @@ func (h *Handlers) CreateCertRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := domain.CertRequest{
-		Name:          name,
-		ProviderKind:  pk,
-		ACMEProvider:  domain.ACMEProviderName(strings.TrimSpace(r.FormValue("acme_provider"))),
-		ChallengeType: domain.ChallengeType(strings.TrimSpace(r.FormValue("challenge_type"))),
-		Domains:       domains,
-		Status:        domain.StatusDraft,
+		Name:           name,
+		ProviderKind:   pk,
+		ACMEProvider:   domain.ACMEProviderName(strings.TrimSpace(r.FormValue("acme_provider"))),
+		ChallengeType:  domain.ChallengeType(strings.TrimSpace(r.FormValue("challenge_type"))),
+		Domains:        domains,
+		Status:         domain.StatusDraft,
+		RenewalEnabled: true,
 	}
 	if err := h.Repo.CreateCertRequest(ctx, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

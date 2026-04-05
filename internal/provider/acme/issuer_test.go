@@ -9,7 +9,7 @@ import (
 )
 
 func TestIssuer_Issue_WrongKind(t *testing.T) {
-	i := NewIssuer()
+	i := &Issuer{}
 	_, err := i.Issue(context.Background(), &domain.CertRequest{ProviderKind: domain.ProviderKindManual})
 	if err == nil || errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("expected non-ErrNotConfigured error, got %v", err)
@@ -17,7 +17,7 @@ func TestIssuer_Issue_WrongKind(t *testing.T) {
 }
 
 func TestIssuer_Issue_NotConfigured(t *testing.T) {
-	i := NewIssuer()
+	i := &Issuer{}
 	_, err := i.Issue(context.Background(), &domain.CertRequest{
 		ProviderKind: domain.ProviderKindACME,
 		Domains:      []string{"x.com"},
@@ -28,7 +28,7 @@ func TestIssuer_Issue_NotConfigured(t *testing.T) {
 }
 
 func TestIssuer_Renew(t *testing.T) {
-	i := NewIssuer()
+	i := &Issuer{}
 	_, err := i.Renew(context.Background(), &domain.CertRequest{
 		ProviderKind: domain.ProviderKindACME,
 		Domains:      []string{"x.com"},

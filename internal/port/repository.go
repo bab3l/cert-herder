@@ -9,6 +9,11 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
+// LatestIssuanceReader loads the most recent issuance for a request (e.g. ACME renew key material).
+type LatestIssuanceReader interface {
+	GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*domain.CertificateIssuance, error)
+}
+
 // CertRequestRepository persists certificate requests and related metadata.
 type CertRequestRepository interface {
 	ListCertRequests(ctx context.Context) ([]domain.CertRequest, error)
@@ -16,6 +21,16 @@ type CertRequestRepository interface {
 	CreateCertRequest(ctx context.Context, req *domain.CertRequest) error
 	UpdateCertRequest(ctx context.Context, req *domain.CertRequest) error
 	CertRequestStats(ctx context.Context) (domain.CertRequestStatsSnapshot, error)
+	GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*domain.CertificateIssuance, error)
+	InsertCertificateIssuance(ctx context.Context, iss *domain.CertificateIssuance) error
+	ListACMERenewalScanRows(ctx context.Context) ([]domain.ACMERenewalScanRow, error)
+	SetRenewalStarted(ctx context.Context, requestID uuid.UUID, started *time.Time) error
+}
+
+// ACMEAccountRepository stores encrypted ACME account private keys per CA directory (+ optional EAB kid).
+type ACMEAccountRepository interface {
+	GetACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string) (id uuid.UUID, enc []byte, err error)
+	SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string, enc []byte) error
 }
 
 // AuditRepository records auditable events.

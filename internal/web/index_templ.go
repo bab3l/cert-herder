@@ -45,7 +45,7 @@ func IndexPage(requests []domain.CertRequest, actor string, sessionAuth bool) te
 			var templ_7745c5c3_Var2 string
 			templ_7745c5c3_Var2, templ_7745c5c3_Err = templ.JoinStringErrs(actor)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `index.templ`, Line: 26, Col: 25}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/index.templ`, Line: 26, Col: 25}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var2))
 			if templ_7745c5c3_Err != nil {
@@ -56,7 +56,7 @@ func IndexPage(requests []domain.CertRequest, actor string, sessionAuth bool) te
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<h1>Certificate requests</h1><p class=\"hint\">Management UI — use the JSON API at <code>/api/v1/</code> with an <a href=\"/web/api-keys\">API key</a> (Bearer or <code>X-API-Key</code>).</p><table><thead><tr><th>Name</th><th>Provider</th><th>Domains</th><th>Status</th></tr></thead> <tbody id=\"req-rows\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<h1>Certificate requests</h1><p class=\"hint\">Management UI — use the JSON API at <code>/api/v1/</code> with an <a href=\"/web/api-keys\">API key</a> (Bearer or <code>X-API-Key</code>).</p><table><thead><tr><th>Name</th><th>Provider</th><th>Domains</th><th>Status</th><th>Renew</th><th>Sunset (UTC)</th></tr></thead> <tbody id=\"req-rows\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

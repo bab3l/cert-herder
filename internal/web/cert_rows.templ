@@ -16,6 +16,20 @@ templ CertRowsPartial(requests []domain.CertRequest) {
 				}
 			</td>
 			<td>{ string(req.Status) }</td>
+			<td>
+				if req.RenewalEnabled {
+					yes
+				} else {
+					no
+				}
+			</td>
+			<td>
+				if req.SunsetAt != nil {
+					{ req.SunsetAt.UTC().Format("2006-01-02 15:04") }
+				} else {
+					—
+				}
+			</td>
 		</tr>
 	}
 }

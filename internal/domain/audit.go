@@ -13,6 +13,7 @@ const (
 	AuditAPIRequest      AuditAction = "api.request"
 	AuditCertCreate      AuditAction = "cert_request.create"
 	AuditCertUpdate      AuditAction = "cert_request.update"
+	AuditCertIssuance    AuditAction = "cert_request.issuance"
 	AuditRenewalStart    AuditAction = "renewal.start"
 	AuditRenewalComplete AuditAction = "renewal.complete"
 	AuditRenewalFail     AuditAction = "renewal.fail"
@@ -25,6 +26,9 @@ const (
 	AuditAPIKeyRevoke    AuditAction = "api_key.revoke"       // #nosec G101
 	AuditAPIKeyAuthFail  AuditAction = "api_key.auth_failure" // #nosec G101
 )
+
+// Well-known audit actor strings (not interactive users).
+const ActorRenewalScheduler = "renewal-scheduler"
 
 // AuditEvent is an append-only record for compliance and operations.
 type AuditEvent struct {

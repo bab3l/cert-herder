@@ -12,6 +12,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/httpchallenge"
+	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
@@ -40,7 +41,7 @@ func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {
 func TestNewHandler_health(t *testing.T) {
 	cfg, st, cleanup := testAppDeps(t)
 	defer cleanup()
-	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	res, err := http.Get(srv.URL + "/health")
@@ -58,7 +59,7 @@ func TestNewHandler_acmeChallenge(t *testing.T) {
 	defer cleanup()
 	tokens := httpchallenge.NewMemoryStore()
 	_ = tokens.Put(t.Context(), "tok123", "keyauth-value")
-	h := NewHandler(cfg, st, manual.NewSQLBacked(st), tokens, &audit.Logger{Repo: st})
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), tokens, &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	res, err := http.Get(srv.URL + "/.well-known/acme-challenge/tok123")
@@ -86,7 +87,7 @@ func TestNewHandler_acmeChallenge(t *testing.T) {
 func TestNewHandler_apiRequiresKey(t *testing.T) {
 	cfg, st, cleanup := testAppDeps(t)
 	defer cleanup()
-	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	res, err := http.Get(srv.URL + "/api/v1/cert-requests")
@@ -106,7 +107,7 @@ func TestNewHandler_apiWithValidKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/cert-requests", nil)
@@ -136,7 +137,7 @@ func TestNewHandler_metrics(t *testing.T) {
 	if err := st.CreateCertRequest(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st})
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	res, err := http.Get(srv.URL + "/metrics")
@@ -151,7 +152,11 @@ func TestNewHandler_metrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "cert_herder_cert_requests") {
-		t.Fatalf("metrics body missing gauge name: %s", string(b))
+	body := string(b)
+	if !strings.Contains(body, "cert_herder_cert_requests") {
+		t.Fatalf("metrics body missing gauge name: %s", body)
+	}
+	if !strings.Contains(body, "cert_herder_acme_in_renewal_window") {
+		t.Fatalf("metrics body missing renewal window gauge: %s", body)
 	}
 }

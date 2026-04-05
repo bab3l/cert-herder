@@ -7,7 +7,7 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 ## Current state (snapshot)
 
 - **Core**: Domain models, port interfaces, SQLite/PostgreSQL store (`database/sql` + dialect rebind), migrations (goose), Chi JSON API, HTMX UI, basic/LDAP auth, audit logging, OpenTelemetry export.
-- **ACME**: Catalog of directory URLs and a stub issuer path—production issuance still needs a full ACME client integration and account/key handling.
+- **ACME**: Catalog of directory URLs; issuance and renewal via [go-acme/lego](https://github.com/go-acme/lego) with DNS-01 / HTTP-01 adapters to existing solvers; encrypted ACME account keys in DB (`acme_accounts`); per-request renewal policy (`renewal_enabled`, `sunset_at`, optional `renewal_lead_seconds`); issuance history (`cert_request_issuances`); background renewal scheduler; JSON API (`POST /issue`, `POST /renew`, `PATCH` updates).
 - **DNS**: Route 53 and Azure DNS solvers (interfaces in place for DNS-01).
 - **HTTP-01**: Central token store and challenge route.
 - **Sinks**: AWS Secrets Manager, ACM import, Vault KV v2, Azure Key Vault; PFX packaging where applicable.
@@ -62,3 +62,7 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 ## How this document is maintained
 
 Update phases when scope shifts. Prefer checking off items in git history rather than rewriting completed work here; keep the next 1–2 phases concrete and the later phases directional.
+
+## License
+
+The cert-herder source tree is licensed under the **Mozilla Public License 2.0** (MPL-2.0). See [`LICENSE.MPL2`](LICENSE.MPL2). The HTTP API description in [`api/openapi.yaml`](api/openapi.yaml) uses the same license in `info.license`.

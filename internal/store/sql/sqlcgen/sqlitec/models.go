@@ -28,18 +28,46 @@ type AuditEvent struct {
 	CreatedAt    string         `json:"created_at"`
 }
 
+type AcmeAccount struct {
+	ID               string `json:"id"`
+	DirectoryUrl     string `json:"directory_url"`
+	EabKid           string `json:"eab_kid"`
+	AccountKeyPemEnc string `json:"account_key_pem_enc"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
 type CertRequest struct {
+	ID                 string         `json:"id"`
+	Name               string         `json:"name"`
+	ProviderKind       string         `json:"provider_kind"`
+	AcmeProvider       sql.NullString `json:"acme_provider"`
+	CustomAcmeUrl      sql.NullString `json:"custom_acme_url"`
+	ChallengeType      sql.NullString `json:"challenge_type"`
+	Status             string         `json:"status"`
+	DomainsJson        string         `json:"domains_json"`
+	MetadataJson       sql.NullString `json:"metadata_json"`
+	CreatedAt          string         `json:"created_at"`
+	UpdatedAt          string         `json:"updated_at"`
+	RenewalEnabled     int64          `json:"renewal_enabled"`
+	SunsetAt           sql.NullString `json:"sunset_at"`
+	RenewalLeadSeconds sql.NullInt64  `json:"renewal_lead_seconds"`
+	RenewalStartedAt   sql.NullString `json:"renewal_started_at"`
+}
+
+type CertRequestIssuance struct {
 	ID            string         `json:"id"`
-	Name          string         `json:"name"`
+	RequestID     string         `json:"request_id"`
+	NotBefore     string         `json:"not_before"`
+	NotAfter      string         `json:"not_after"`
+	LeafPem       string         `json:"leaf_pem"`
+	ChainPem      string         `json:"chain_pem"`
+	PrivateKeyPem string         `json:"private_key_pem"`
 	ProviderKind  string         `json:"provider_kind"`
 	AcmeProvider  sql.NullString `json:"acme_provider"`
 	CustomAcmeUrl sql.NullString `json:"custom_acme_url"`
 	ChallengeType sql.NullString `json:"challenge_type"`
-	Status        string         `json:"status"`
-	DomainsJson   string         `json:"domains_json"`
-	MetadataJson  sql.NullString `json:"metadata_json"`
 	CreatedAt     string         `json:"created_at"`
-	UpdatedAt     string         `json:"updated_at"`
 }
 
 type ManualCert struct {

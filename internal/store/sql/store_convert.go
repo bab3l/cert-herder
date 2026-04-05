@@ -33,15 +33,19 @@ func nullString(s string) sql.NullString {
 
 func certFromSQLite(r sqlitec.CertRequest) (domain.CertRequest, error) {
 	return certFromSQLRow(r.ID, r.Name, r.ProviderKind, r.AcmeProvider, r.CustomAcmeUrl, r.ChallengeType,
-		r.Status, r.DomainsJson, r.MetadataJson, r.CreatedAt, r.UpdatedAt)
+		r.Status, r.DomainsJson, r.MetadataJson, r.CreatedAt, r.UpdatedAt,
+		r.RenewalEnabled, r.SunsetAt, r.RenewalLeadSeconds, r.RenewalStartedAt)
 }
 
 func certFromPG(r pgc.CertRequest) (domain.CertRequest, error) {
 	return certFromSQLRow(r.ID, r.Name, r.ProviderKind, r.AcmeProvider, r.CustomAcmeUrl, r.ChallengeType,
-		r.Status, r.DomainsJson, r.MetadataJson, r.CreatedAt, r.UpdatedAt)
+		r.Status, r.DomainsJson, r.MetadataJson, r.CreatedAt, r.UpdatedAt,
+		r.RenewalEnabled, r.SunsetAt, r.RenewalLeadSeconds, r.RenewalStartedAt)
 }
 
-func certFromSQLRow(idStr, name, pk string, acme, custom, chal sql.NullString, status, domainsJSON string, metaJSON sql.NullString, createdStr, updatedStr string) (domain.CertRequest, error) {
+func certFromSQLRow(idStr, name, pk string, acme, custom, chal sql.NullString, status, domainsJSON string, metaJSON sql.NullString, createdStr, updatedStr string,
+	renewalEnabled int64, sunset sql.NullString, lead sql.NullInt64, renewalStarted sql.NullString,
+) (domain.CertRequest, error) {
 	var r domain.CertRequest
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -68,6 +72,25 @@ func certFromSQLRow(idStr, name, pk string, acme, custom, chal sql.NullString, s
 		if err := json.Unmarshal([]byte(metaJSON.String), &r.Metadata); err != nil {
 			return r, err
 		}
+	}
+	r.RenewalEnabled = renewalEnabled != 0
+	if sunset.Valid && sunset.String != "" {
+		t, err := parseTime(sunset.String)
+		if err != nil {
+			return r, err
+		}
+		r.SunsetAt = &t
+	}
+	if lead.Valid {
+		v := int(lead.Int64)
+		r.RenewalLeadSeconds = &v
+	}
+	if renewalStarted.Valid && renewalStarted.String != "" {
+		t, err := parseTime(renewalStarted.String)
+		if err != nil {
+			return r, err
+		}
+		r.RenewalStartedAt = &t
 	}
 	r.CreatedAt, err = parseTime(createdStr)
 	if err != nil {
@@ -131,4 +154,50 @@ func domainAPIKeyFromList(id, name, kid, exp string, rev sql.NullString, created
 		k.RevokedAt = &t
 	}
 	return k, nil
+}
+
+func issuanceFromSQLite(i sqlitec.CertRequestIssuance) (domain.CertificateIssuance, error) {
+	return issuanceFromRow(i.ID, i.RequestID, i.NotBefore, i.NotAfter,
+		i.LeafPem, i.ChainPem, i.PrivateKeyPem, i.ProviderKind, i.AcmeProvider, i.CustomAcmeUrl, i.ChallengeType, i.CreatedAt)
+}
+
+func issuanceFromPG(i pgc.CertRequestIssuance) (domain.CertificateIssuance, error) {
+	return issuanceFromRow(i.ID, i.RequestID, i.NotBefore, i.NotAfter,
+		i.LeafPem, i.ChainPem, i.PrivateKeyPem, i.ProviderKind, i.AcmeProvider, i.CustomAcmeUrl, i.ChallengeType, i.CreatedAt)
+}
+
+func issuanceFromRow(idStr, reqID, nb, na, leaf, chain, key, pk string, acme, custom, chal sql.NullString, created string) (domain.CertificateIssuance, error) {
+	var out domain.CertificateIssuance
+	var err error
+	out.ID, err = uuid.Parse(idStr)
+	if err != nil {
+		return out, err
+	}
+	out.RequestID, err = uuid.Parse(reqID)
+	if err != nil {
+		return out, err
+	}
+	out.NotBefore, err = parseTime(nb)
+	if err != nil {
+		return out, err
+	}
+	out.NotAfter, err = parseTime(na)
+	if err != nil {
+		return out, err
+	}
+	out.LeafPEM = []byte(leaf)
+	out.ChainPEM = []byte(chain)
+	out.PrivateKeyPEM = []byte(key)
+	out.ProviderKind = domain.ProviderKind(pk)
+	if acme.Valid {
+		out.ACMEProvider = domain.ACMEProviderName(acme.String)
+	}
+	if custom.Valid {
+		out.CustomACMEURL = custom.String
+	}
+	if chal.Valid {
+		out.ChallengeType = domain.ChallengeType(chal.String)
+	}
+	out.CreatedAt, err = parseTime(created)
+	return out, err
 }

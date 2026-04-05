@@ -8,17 +8,37 @@ import (
 
 // CertRequest is a unit of work for obtaining or rotating a certificate.
 type CertRequest struct {
+	ID                 uuid.UUID
+	Name               string
+	ProviderKind       ProviderKind
+	ACMEProvider       ACMEProviderName
+	CustomACMEURL      string
+	ChallengeType      ChallengeType
+	Domains            []string
+	Status             CertRequestStatus
+	Metadata           map[string]string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	RenewalEnabled     bool
+	SunsetAt           *time.Time
+	RenewalLeadSeconds *int
+	RenewalStartedAt   *time.Time
+}
+
+// CertificateIssuance is one successful (or stored) issuance for a cert request.
+type CertificateIssuance struct {
 	ID            uuid.UUID
-	Name          string
+	RequestID     uuid.UUID
+	NotBefore     time.Time
+	NotAfter      time.Time
+	LeafPEM       []byte
+	ChainPEM      []byte
+	PrivateKeyPEM []byte
 	ProviderKind  ProviderKind
 	ACMEProvider  ACMEProviderName
 	CustomACMEURL string
 	ChallengeType ChallengeType
-	Domains       []string
-	Status        CertRequestStatus
-	Metadata      map[string]string
 	CreatedAt     time.Time
-	UpdatedAt     time.Time
 }
 
 // ManualCertArtifacts holds PEM material managed outside ACME.

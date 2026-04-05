@@ -35,7 +35,7 @@ templ IndexPage(requests []domain.CertRequest, actor string, sessionAuth bool) {
 			</p>
 			<table>
 				<thead>
-					<tr><th>Name</th><th>Provider</th><th>Domains</th><th>Status</th></tr>
+					<tr><th>Name</th><th>Provider</th><th>Domains</th><th>Status</th><th>Renew</th><th>Sunset (UTC)</th></tr>
 				</thead>
 				<tbody id="req-rows">
 					@CertRowsPartial(requests)

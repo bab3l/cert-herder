@@ -121,35 +121,45 @@ func (s *Store) CreateCertRequest(ctx context.Context, req *domain.CertRequest) 
 			return err
 		}
 	}
+	// New requests default to renewal_enabled until updated via API/UI.
+	re := int64(1)
 	p := sqlitec.CreateCertRequestParams{
-		ID:            req.ID.String(),
-		Name:          req.Name,
-		ProviderKind:  string(req.ProviderKind),
-		AcmeProvider:  nullString(string(req.ACMEProvider)),
-		CustomAcmeUrl: nullString(req.CustomACMEURL),
-		ChallengeType: nullString(string(req.ChallengeType)),
-		Status:        string(req.Status),
-		DomainsJson:   string(domainsJSON),
-		MetadataJson:  metaNull(meta),
-		CreatedAt:     req.CreatedAt.Format(time.RFC3339Nano),
-		UpdatedAt:     req.UpdatedAt.Format(time.RFC3339Nano),
+		ID:                 req.ID.String(),
+		Name:               req.Name,
+		ProviderKind:       string(req.ProviderKind),
+		AcmeProvider:       nullString(string(req.ACMEProvider)),
+		CustomAcmeUrl:      nullString(req.CustomACMEURL),
+		ChallengeType:      nullString(string(req.ChallengeType)),
+		Status:             string(req.Status),
+		DomainsJson:        string(domainsJSON),
+		MetadataJson:       metaNull(meta),
+		CreatedAt:          req.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:          req.UpdatedAt.Format(time.RFC3339Nano),
+		RenewalEnabled:     re,
+		SunsetAt:           timePtrToNullString(req.SunsetAt),
+		RenewalLeadSeconds: intPtrToNullInt64(req.RenewalLeadSeconds),
+		RenewalStartedAt:   timePtrToNullString(req.RenewalStartedAt),
 	}
 	switch s.dialect {
 	case dialectSQLite:
 		return s.qs.CreateCertRequest(ctx, p)
 	default:
 		return s.qp.CreateCertRequest(ctx, pgc.CreateCertRequestParams{
-			ID:            p.ID,
-			Name:          p.Name,
-			ProviderKind:  p.ProviderKind,
-			AcmeProvider:  p.AcmeProvider,
-			CustomAcmeUrl: p.CustomAcmeUrl,
-			ChallengeType: p.ChallengeType,
-			Status:        p.Status,
-			DomainsJson:   p.DomainsJson,
-			MetadataJson:  p.MetadataJson,
-			CreatedAt:     p.CreatedAt,
-			UpdatedAt:     p.UpdatedAt,
+			ID:                 p.ID,
+			Name:               p.Name,
+			ProviderKind:       p.ProviderKind,
+			AcmeProvider:       p.AcmeProvider,
+			CustomAcmeUrl:      p.CustomAcmeUrl,
+			ChallengeType:      p.ChallengeType,
+			Status:             p.Status,
+			DomainsJson:        p.DomainsJson,
+			MetadataJson:       p.MetadataJson,
+			CreatedAt:          p.CreatedAt,
+			UpdatedAt:          p.UpdatedAt,
+			RenewalEnabled:     p.RenewalEnabled,
+			SunsetAt:           p.SunsetAt,
+			RenewalLeadSeconds: p.RenewalLeadSeconds,
+			RenewalStartedAt:   p.RenewalStartedAt,
 		})
 	}
 }
@@ -174,17 +184,25 @@ func (s *Store) UpdateCertRequest(ctx context.Context, req *domain.CertRequest) 
 			return err
 		}
 	}
+	re := int64(1)
+	if !req.RenewalEnabled {
+		re = 0
+	}
 	up := sqlitec.UpdateCertRequestParams{
-		Name:          req.Name,
-		ProviderKind:  string(req.ProviderKind),
-		AcmeProvider:  nullString(string(req.ACMEProvider)),
-		CustomAcmeUrl: nullString(req.CustomACMEURL),
-		ChallengeType: nullString(string(req.ChallengeType)),
-		Status:        string(req.Status),
-		DomainsJson:   string(domainsJSON),
-		MetadataJson:  metaNull(meta),
-		UpdatedAt:     req.UpdatedAt.Format(time.RFC3339Nano),
-		ID:            req.ID.String(),
+		Name:               req.Name,
+		ProviderKind:       string(req.ProviderKind),
+		AcmeProvider:       nullString(string(req.ACMEProvider)),
+		CustomAcmeUrl:      nullString(req.CustomACMEURL),
+		ChallengeType:      nullString(string(req.ChallengeType)),
+		Status:             string(req.Status),
+		DomainsJson:        string(domainsJSON),
+		MetadataJson:       metaNull(meta),
+		UpdatedAt:          req.UpdatedAt.Format(time.RFC3339Nano),
+		RenewalEnabled:     re,
+		SunsetAt:           timePtrToNullString(req.SunsetAt),
+		RenewalLeadSeconds: intPtrToNullInt64(req.RenewalLeadSeconds),
+		RenewalStartedAt:   timePtrToNullString(req.RenewalStartedAt),
+		ID:                 req.ID.String(),
 	}
 	var n int64
 	switch s.dialect {
@@ -194,7 +212,9 @@ func (s *Store) UpdateCertRequest(ctx context.Context, req *domain.CertRequest) 
 		n, err = s.qp.UpdateCertRequest(ctx, pgc.UpdateCertRequestParams{
 			Name: up.Name, ProviderKind: up.ProviderKind, AcmeProvider: up.AcmeProvider,
 			CustomAcmeUrl: up.CustomAcmeUrl, ChallengeType: up.ChallengeType, Status: up.Status,
-			DomainsJson: up.DomainsJson, MetadataJson: up.MetadataJson, UpdatedAt: up.UpdatedAt, ID: up.ID,
+			DomainsJson: up.DomainsJson, MetadataJson: up.MetadataJson, UpdatedAt: up.UpdatedAt,
+			RenewalEnabled: up.RenewalEnabled, SunsetAt: up.SunsetAt, RenewalLeadSeconds: up.RenewalLeadSeconds,
+			RenewalStartedAt: up.RenewalStartedAt, ID: up.ID,
 		})
 	}
 	if err != nil {
@@ -446,4 +466,255 @@ func statsFromRowsPG(rows []pgc.CertRequestStatsRow) (domain.CertRequestStatsSna
 		Total:       total,
 		Breakdowns:  out,
 	}, nil
+}
+
+func timePtrToNullString(t *time.Time) sql.NullString {
+	if t == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: t.UTC().Format(time.RFC3339Nano), Valid: true}
+}
+
+func intPtrToNullInt64(p *int) sql.NullInt64 {
+	if p == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(*p), Valid: true}
+}
+
+// InsertCertificateIssuance stores a successful issuance row.
+func (s *Store) InsertCertificateIssuance(ctx context.Context, iss *domain.CertificateIssuance) error {
+	if iss.ID == uuid.Nil {
+		iss.ID = uuid.New()
+	}
+	if iss.CreatedAt.IsZero() {
+		iss.CreatedAt = time.Now().UTC()
+	}
+	p := sqlitec.InsertCertIssuanceParams{
+		ID:            iss.ID.String(),
+		RequestID:     iss.RequestID.String(),
+		NotBefore:     iss.NotBefore.UTC().Format(time.RFC3339Nano),
+		NotAfter:      iss.NotAfter.UTC().Format(time.RFC3339Nano),
+		LeafPem:       string(iss.LeafPEM),
+		ChainPem:      string(iss.ChainPEM),
+		PrivateKeyPem: string(iss.PrivateKeyPEM),
+		ProviderKind:  string(iss.ProviderKind),
+		AcmeProvider:  nullString(string(iss.ACMEProvider)),
+		CustomAcmeUrl: nullString(iss.CustomACMEURL),
+		ChallengeType: nullString(string(iss.ChallengeType)),
+		CreatedAt:     iss.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}
+	switch s.dialect {
+	case dialectSQLite:
+		return s.qs.InsertCertIssuance(ctx, p)
+	default:
+		return s.qp.InsertCertIssuance(ctx, pgc.InsertCertIssuanceParams{
+			ID: p.ID, RequestID: p.RequestID, NotBefore: p.NotBefore, NotAfter: p.NotAfter,
+			LeafPem: p.LeafPem, ChainPem: p.ChainPem, PrivateKeyPem: p.PrivateKeyPem,
+			ProviderKind: p.ProviderKind, AcmeProvider: p.AcmeProvider, CustomAcmeUrl: p.CustomAcmeUrl,
+			ChallengeType: p.ChallengeType, CreatedAt: p.CreatedAt,
+		})
+	}
+}
+
+// GetLatestIssuance returns the newest issuance for a request, or nil if none.
+func (s *Store) GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*domain.CertificateIssuance, error) {
+	switch s.dialect {
+	case dialectSQLite:
+		row, err := s.qs.GetLatestIssuanceForRequest(ctx, requestID.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		out, err := issuanceFromSQLite(row)
+		if err != nil {
+			return nil, err
+		}
+		return &out, nil
+	default:
+		row, err := s.qp.GetLatestIssuanceForRequest(ctx, requestID.String())
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		out, err := issuanceFromPG(row)
+		if err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
+}
+
+// ListACMERenewalScanRows returns ACME requests with latest issuance expiry for renewal scheduling.
+func (s *Store) ListACMERenewalScanRows(ctx context.Context) ([]domain.ACMERenewalScanRow, error) {
+	var rows []sqlitec.ListACMERenewalScanRowsRow
+	var err error
+	switch s.dialect {
+	case dialectSQLite:
+		rows, err = s.qs.ListACMERenewalScanRows(ctx)
+	default:
+		pgRows, e := s.qp.ListACMERenewalScanRows(ctx)
+		err = e
+		if err == nil {
+			rows = make([]sqlitec.ListACMERenewalScanRowsRow, len(pgRows))
+			for i, r := range pgRows {
+				rows[i] = sqlitec.ListACMERenewalScanRowsRow{
+					ID: r.ID, SunsetAt: r.SunsetAt, RenewalLeadSeconds: r.RenewalLeadSeconds,
+					RenewalStartedAt: r.RenewalStartedAt, NotAfter: r.NotAfter,
+				}
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.ACMERenewalScanRow, 0, len(rows))
+	for _, r := range rows {
+		id, err := uuid.Parse(r.ID)
+		if err != nil {
+			return nil, err
+		}
+		na, err := parseTime(r.NotAfter)
+		if err != nil {
+			return nil, err
+		}
+		row := domain.ACMERenewalScanRow{RequestID: id, NotAfter: na}
+		if r.SunsetAt.Valid && r.SunsetAt.String != "" {
+			t, err := parseTime(r.SunsetAt.String)
+			if err != nil {
+				return nil, err
+			}
+			row.SunsetAt = &t
+		}
+		if r.RenewalLeadSeconds.Valid {
+			v := int(r.RenewalLeadSeconds.Int64)
+			row.RenewalLeadSeconds = &v
+		}
+		if r.RenewalStartedAt.Valid && r.RenewalStartedAt.String != "" {
+			t, err := parseTime(r.RenewalStartedAt.String)
+			if err != nil {
+				return nil, err
+			}
+			row.RenewalStartedAt = &t
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// SetRenewalStarted marks (or clears) in-progress renewal for a request.
+func (s *Store) SetRenewalStarted(ctx context.Context, requestID uuid.UUID, started *time.Time) error {
+	now := time.Now().UTC()
+	p := sqlitec.SetCertRequestRenewalStartedParams{
+		RenewalStartedAt: timePtrToNullString(started),
+		UpdatedAt:        now.Format(time.RFC3339Nano),
+		ID:               requestID.String(),
+	}
+	var n int64
+	var err error
+	switch s.dialect {
+	case dialectSQLite:
+		n, err = s.qs.SetCertRequestRenewalStarted(ctx, p)
+	default:
+		n, err = s.qp.SetCertRequestRenewalStarted(ctx, pgc.SetCertRequestRenewalStartedParams{
+			RenewalStartedAt: p.RenewalStartedAt,
+			UpdatedAt:        p.UpdatedAt,
+			ID:               p.ID,
+		})
+	}
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("cert request not found")
+	}
+	return nil
+}
+
+// GetACMEAccountKeyEnc returns stored encrypted account key PEM for a directory + EAB kid (empty kid if none).
+func (s *Store) GetACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string) (id uuid.UUID, enc []byte, err error) {
+	arg := sqlitec.GetACMEAccountByDirectoryParams{DirectoryUrl: directoryURL, EabKid: eabKID}
+	switch s.dialect {
+	case dialectSQLite:
+		row, err := s.qs.GetACMEAccountByDirectory(ctx, arg)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return uuid.Nil, nil, nil
+			}
+			return uuid.Nil, nil, err
+		}
+		uid, err := uuid.Parse(row.ID)
+		if err != nil {
+			return uuid.Nil, nil, err
+		}
+		return uid, []byte(row.AccountKeyPemEnc), nil
+	default:
+		row, err := s.qp.GetACMEAccountByDirectory(ctx, pgc.GetACMEAccountByDirectoryParams{
+			DirectoryUrl: arg.DirectoryUrl,
+			EabKid:       arg.EabKid,
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return uuid.Nil, nil, nil
+			}
+			return uuid.Nil, nil, err
+		}
+		uid, err := uuid.Parse(row.ID)
+		if err != nil {
+			return uuid.Nil, nil, err
+		}
+		return uid, []byte(row.AccountKeyPemEnc), nil
+	}
+}
+
+// SaveACMEAccountKeyEnc inserts or updates encrypted ACME account private key material.
+func (s *Store) SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string, enc []byte) error {
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	id, _, err := s.GetACMEAccountKeyEnc(ctx, directoryURL, eabKID)
+	if err != nil {
+		return err
+	}
+	if id == uuid.Nil {
+		id = uuid.New()
+		ins := sqlitec.InsertACMEAccountParams{
+			ID:               id.String(),
+			DirectoryUrl:     directoryURL,
+			EabKid:           eabKID,
+			AccountKeyPemEnc: string(enc),
+			CreatedAt:        nowStr,
+			UpdatedAt:        nowStr,
+		}
+		switch s.dialect {
+		case dialectSQLite:
+			return s.qs.InsertACMEAccount(ctx, ins)
+		default:
+			return s.qp.InsertACMEAccount(ctx, pgc.InsertACMEAccountParams{
+				ID: ins.ID, DirectoryUrl: ins.DirectoryUrl, EabKid: ins.EabKid,
+				AccountKeyPemEnc: ins.AccountKeyPemEnc, CreatedAt: ins.CreatedAt, UpdatedAt: ins.UpdatedAt,
+			})
+		}
+	}
+	up := sqlitec.UpdateACMEAccountKeyParams{
+		AccountKeyPemEnc: string(enc),
+		UpdatedAt:        nowStr,
+		DirectoryUrl:     directoryURL,
+		EabKid:           eabKID,
+	}
+	switch s.dialect {
+	case dialectSQLite:
+		_, err = s.qs.UpdateACMEAccountKey(ctx, up)
+	default:
+		_, err = s.qp.UpdateACMEAccountKey(ctx, pgc.UpdateACMEAccountKeyParams{
+			AccountKeyPemEnc: up.AccountKeyPemEnc,
+			UpdatedAt:        up.UpdatedAt,
+			DirectoryUrl:     up.DirectoryUrl,
+			EabKid:           up.EabKid,
+		})
+	}
+	return err
 }

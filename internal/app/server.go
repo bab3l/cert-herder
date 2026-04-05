@@ -13,16 +13,17 @@ import (
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/httpchallenge"
 	"github.com/cert-herder/cert-herder/internal/metrics"
+	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/renewal"
+	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 	"github.com/cert-herder/cert-herder/internal/web"
 )
 
 // NewHandler builds the HTTP mux: public health + ACME http-01, API key–protected JSON API, then HTMX UI (templ) with scs sessions when auth is enabled.
 // Optional authOpts (e.g. [auth.WithLDAPDialer]) apply to the web login form and credential checks.
-func NewHandler(cfg config.Config, st *sqlstore.Store, man *manual.Service, tokens *httpchallenge.MemoryStore, alog *audit.Logger, authOpts ...auth.MiddlewareOption) http.Handler {
+func NewHandler(cfg config.Config, data AppData, man *manual.Service, tokens port.HTTP01TokenStore, alog *audit.Logger, acme *acmesvc.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
@@ -32,12 +33,12 @@ func NewHandler(cfg config.Config, st *sqlstore.Store, man *manual.Service, toke
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	r.Handle("/metrics", metrics.Handler(st))
+	r.Handle("/metrics", metrics.Handler(data, policy))
 	r.Get("/.well-known/acme-challenge/{token}", acmeChallenge(tokens))
 
 	r.Route("/api/v1", func(ar chi.Router) {
-		ar.Use(apiauth.Middleware(st, alog))
-		apiH := &api.Handlers{Repo: st, Audit: alog, Manual: man}
+		ar.Use(apiauth.Middleware(data, alog))
+		apiH := &api.Handlers{Repo: data, Audit: alog, Manual: man, ACME: acme}
 		ar.Mount("/", apiH.Routes())
 	})
 
@@ -48,8 +49,8 @@ func NewHandler(cfg config.Config, st *sqlstore.Store, man *manual.Service, toke
 			pr.Use(sessionManager.LoadAndSave)
 		}
 		webH := &web.Handlers{
-			Repo:     st,
-			Keys:     st,
+			Repo:     data,
+			Keys:     data,
 			Audit:    alog,
 			Session:  sessionManager,
 			AuthCfg:  cfg.Auth,
@@ -73,7 +74,7 @@ func NewHandler(cfg config.Config, st *sqlstore.Store, man *manual.Service, toke
 	return otelhttp.NewHandler(r, "cert-herder")
 }
 
-func acmeChallenge(tokens *httpchallenge.MemoryStore) http.HandlerFunc {
+func acmeChallenge(tokens port.HTTP01TokenStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := chi.URLParam(r, "token")
 		if tok == "" {

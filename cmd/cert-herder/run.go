@@ -14,15 +14,14 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/app"
-	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/httpchallenge"
-	"github.com/cert-herder/cert-herder/internal/service/manual"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 // RunDeps are injectable boundaries for [run]. Nil function fields use production defaults.
+// When [RunDeps.NewHandler] is set, the real renewal scheduler is not started; tests or
+// alternate entrypoints must start renewal themselves if needed.
 type RunDeps struct {
 	LoadConfig     func() (config.Config, error)
 	SetupTelemetry func(ctx context.Context, cfg config.Config) (shutdown func(context.Context) error, err error)
@@ -50,9 +49,6 @@ func run(deps RunDeps) error {
 	if deps.RunHTTPServer == nil {
 		deps.RunHTTPServer = defaultRunHTTPServer
 	}
-	if deps.NewHandler == nil {
-		deps.NewHandler = defaultNewHandler
-	}
 
 	cfg, err := deps.LoadConfig()
 	if err != nil {
@@ -75,21 +71,22 @@ func run(deps RunDeps) error {
 	if err := deps.Migrate(ctx, db, cfg.DBDriver); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	bootSt := sqlstore.New(db, cfg.DBDriver)
-	if err := sqlstore.BootstrapAPIKeys(ctx, bootSt, cfg.APIBootstrapJSON); err != nil {
+	st := sqlstore.New(db, cfg.DBDriver)
+	if err := sqlstore.BootstrapAPIKeys(ctx, st, cfg.APIBootstrapJSON); err != nil {
 		return fmt.Errorf("api key bootstrap: %w", err)
 	}
 
-	h := deps.NewHandler(cfg, db)
+	var h http.Handler
+	if deps.NewHandler != nil {
+		h = deps.NewHandler(cfg, db)
+	} else {
+		var startBG func(context.Context)
+		h, startBG = app.Compose(cfg, st)
+		schedCtx, schedCancel := context.WithCancel(context.Background())
+		defer schedCancel()
+		startBG(schedCtx)
+	}
 	return deps.RunHTTPServer(cfg, h)
-}
-
-func defaultNewHandler(cfg config.Config, db *sqlx.DB) http.Handler {
-	st := sqlstore.New(db, cfg.DBDriver)
-	man := manual.NewSQLBacked(st)
-	tokens := httpchallenge.NewMemoryStore()
-	alog := &audit.Logger{Repo: st}
-	return app.NewHandler(cfg, st, man, tokens, alog)
 }
 
 func defaultRunHTTPServer(cfg config.Config, h http.Handler) error {
