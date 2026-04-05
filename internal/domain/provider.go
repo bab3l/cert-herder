@@ -16,11 +16,13 @@ const (
 	ACMELetsEncryptStaging ACMEProviderName = "letsencrypt_staging"
 	ACMEZeroSSL            ACMEProviderName = "zerossl"
 	ACMEGoogleTrust        ACMEProviderName = "google_trust_services"
-	ACMESectigoDV          ACMEProviderName = "sectigo_dv"
-	ACMEBuypass            ACMEProviderName = "buypass"
-	ACMESSLcomDV_RSA       ACMEProviderName = "sslcom_dv_rsa"
-	ACMEDigiCert           ACMEProviderName = "digicert"
-	ACMECustom             ACMEProviderName = "custom"
+	// ACMEGoogleTrustTest is Google's public ACME test directory (untrusted); see catalog URL.
+	ACMEGoogleTrustTest ACMEProviderName = "google_trust_test"
+	ACMESectigoDV       ACMEProviderName = "sectigo_dv"
+	ACMEBuypass         ACMEProviderName = "buypass"
+	ACMESSLcomDV_RSA    ACMEProviderName = "sslcom_dv_rsa"
+	ACMEDigiCert        ACMEProviderName = "digicert"
+	ACMECustom          ACMEProviderName = "custom"
 )
 
 // ChallengeType is used for ACME domain validation.

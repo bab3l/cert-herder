@@ -4,13 +4,14 @@ help:
 	@echo "cert-herder Makefile"
 	@echo "  make templ             - regenerate internal/web HTML from .templ (commit *_templ.go)"
 	@echo "  make setup-dev         - Python .venv + pre-commit install (commit + push hooks)"
-	@echo "  make test              - unit tests (race)"
+	@echo "  make test              - unit tests (race); does NOT use -tags=integration"
+	@echo "  make test-integration  - alias for integration-test (-tags=integration)"
 	@echo "  make openapi-check     - validate api/openapi.yaml and match /api/v1 Chi routes"
 	@echo "  make compose-up        - docker compose: app + Postgres + Redis (docker-compose.yml)"
 	@echo "  make compose-down      - tear down compose stack + volumes"
 	@echo "  make integration-up    - docker compose integration stack"
 	@echo "  make integration-down  - tear down stack"
-	@echo "  make integration-test  - integration tests (after integration-up; loads .env if present; sets CERT_HERDER_INTEGRATION)"
+	@echo "  make integration-test  - integration tests (after integration-up; loads .env; sets CERT_HERDER_INTEGRATION; defaults DATABASE_URL for compose Postgres)"
 	@echo "  make lint              - golangci-lint"
 	@echo "  make hooks-help        - show pre-commit / Go tool hints"
 
@@ -63,6 +64,8 @@ ifeq ($(OS),Windows_NT)
 else
 	bash scripts/integration-test.sh
 endif
+
+test-integration: integration-test
 
 hooks-help:
 	@echo "Requires a git repo (.git). If none: git init"

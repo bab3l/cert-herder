@@ -38,6 +38,8 @@ func DirectoryURL(name domain.ACMEProviderName, custom string) (string, error) {
 		return URLZeroSSL, nil
 	case domain.ACMEGoogleTrust:
 		return URLGoogleTrust, nil
+	case domain.ACMEGoogleTrustTest:
+		return URLGoogleTrustTest, nil
 	case domain.ACMESectigoDV:
 		return URLSectigoDV, nil
 	case domain.ACMEBuypass:

@@ -443,7 +443,7 @@ components:
           $ref: "#/components/schemas/ProviderKind"
         acme_provider:
           type: string
-          description: Built-in ACME directory name when provider_kind is acme
+          description: Built-in ACME directory name when provider_kind is acme (e.g. letsencrypt, letsencrypt_staging, google_trust_services, google_trust_test, zerossl, custom)
         custom_acme_url:
           type: string
           description: Directory URL when acme_provider is custom

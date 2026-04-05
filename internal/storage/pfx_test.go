@@ -50,6 +50,38 @@ func TestPEMToPFXBase64_Errors(t *testing.T) {
 	}
 }
 
+func TestPEMToPFXBase64_ECSEC1Key(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "pfx-ec.example"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		DNSNames:     []string{"pfx-ec.example"},
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	ecDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecDER})
+	b64, err := PEMToPFXBase64(certPEM, nil, keyPEM, "ec-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b64) < 32 {
+		t.Fatal("pfx too short")
+	}
+}
+
 func TestPEMToPFXBase64_WithChainAndPKCS8Key(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

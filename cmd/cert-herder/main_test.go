@@ -61,7 +61,16 @@ func TestRun_BootstrapFails(t *testing.T) {
 
 func TestRun_HTTPServerUsesInjectedHandler(t *testing.T) {
 	var sawAddr string
+	// Isolate from default file:cert-herder.db, which races with other packages under -race.
+	memDSN := "file:mem_" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
 	err := run(RunDeps{
+		OpenDatabase: func(driver, dsn string) (*sqlx.DB, error) {
+			return sqlstore.Open("sqlite", memDSN)
+		},
+		Migrate: sqlstore.Migrate,
+		NewHandler: func(cfg config.Config, db *sqlx.DB) http.Handler {
+			return http.NotFoundHandler()
+		},
 		RunHTTPServer: func(cfg config.Config, h http.Handler) error {
 			sawAddr = cfg.ListenAddr
 			_ = h

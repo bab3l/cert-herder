@@ -16,6 +16,7 @@ func TestDirectoryURL_AllBuiltins(t *testing.T) {
 		{domain.ACMELetsEncryptStaging, URLLetsEncryptStaging, ""},
 		{domain.ACMEZeroSSL, URLZeroSSL, ""},
 		{domain.ACMEGoogleTrust, URLGoogleTrust, ""},
+		{domain.ACMEGoogleTrustTest, URLGoogleTrustTest, ""},
 		{domain.ACMESectigoDV, URLSectigoDV, ""},
 		{domain.ACMEBuypass, URLBuypass, ""},
 		{domain.ACMESSLcomDV_RSA, URLSSLcomDV_RSA, ""},

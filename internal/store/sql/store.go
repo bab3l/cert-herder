@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,25 @@ import (
 	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen/pgc"
 	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen/sqlitec"
 )
+
+// ACME account ciphertext is stored in a TEXT column; PostgreSQL requires valid UTF-8 there,
+// so we persist base64. decodeACMEAccountKeyPEMEnc accepts legacy rows written as raw string(bytes).
+func encodeACMEAccountKeyPEMEnc(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+func decodeACMEAccountKeyPEMEnc(s string) []byte {
+	if s == "" {
+		return nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return b
+	}
+	return []byte(s)
+}
 
 // Store implements repositories using sqlx + sqlc-generated queries.
 type Store struct {
@@ -651,7 +671,7 @@ func (s *Store) GetACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID s
 		if err != nil {
 			return uuid.Nil, nil, err
 		}
-		return uid, []byte(row.AccountKeyPemEnc), nil
+		return uid, decodeACMEAccountKeyPEMEnc(row.AccountKeyPemEnc), nil
 	default:
 		row, err := s.qp.GetACMEAccountByDirectory(ctx, pgc.GetACMEAccountByDirectoryParams{
 			DirectoryUrl: arg.DirectoryUrl,
@@ -667,7 +687,7 @@ func (s *Store) GetACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID s
 		if err != nil {
 			return uuid.Nil, nil, err
 		}
-		return uid, []byte(row.AccountKeyPemEnc), nil
+		return uid, decodeACMEAccountKeyPEMEnc(row.AccountKeyPemEnc), nil
 	}
 }
 
@@ -685,7 +705,7 @@ func (s *Store) SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID 
 			ID:               id.String(),
 			DirectoryUrl:     directoryURL,
 			EabKid:           eabKID,
-			AccountKeyPemEnc: string(enc),
+			AccountKeyPemEnc: encodeACMEAccountKeyPEMEnc(enc),
 			CreatedAt:        nowStr,
 			UpdatedAt:        nowStr,
 		}
@@ -700,7 +720,7 @@ func (s *Store) SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID 
 		}
 	}
 	up := sqlitec.UpdateACMEAccountKeyParams{
-		AccountKeyPemEnc: string(enc),
+		AccountKeyPemEnc: encodeACMEAccountKeyPEMEnc(enc),
 		UpdatedAt:        nowStr,
 		DirectoryUrl:     directoryURL,
 		EabKid:           eabKID,
