@@ -51,3 +51,15 @@ func TestRenewalLead(t *testing.T) {
 		t.Fatal(RenewalLead())
 	}
 }
+
+func TestLoad_LDAPPort_InvalidFallsBackToDefault(t *testing.T) {
+	t.Setenv("CERT_HERDER_LDAP_PORT", "not-a-number")
+	t.Cleanup(func() { t.Setenv("CERT_HERDER_LDAP_PORT", "") })
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Auth.LDAPPort != 389 {
+		t.Fatalf("got %d", c.Auth.LDAPPort)
+	}
+}

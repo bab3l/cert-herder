@@ -12,7 +12,7 @@ import (
 
 // AzureSolver updates TXT records in Azure DNS (armdns).
 type AzureSolver struct {
-	Client        *armdns.RecordSetsClient
+	RecordSets    AzureDNSRecordSets
 	ResourceGroup string
 	ZoneName      string
 }
@@ -20,7 +20,7 @@ type AzureSolver struct {
 var _ port.DNS01Solver = (*AzureSolver)(nil)
 
 func (a *AzureSolver) Present(ctx context.Context, fqdn, value string) error {
-	if a == nil || a.Client == nil || a.ResourceGroup == "" || a.ZoneName == "" {
+	if a == nil || a.RecordSets == nil || a.ResourceGroup == "" || a.ZoneName == "" {
 		return fmt.Errorf("%w", ErrNotConfigured)
 	}
 	// Relative record name: strip zone suffix (caller should pass metadata with relative name).
@@ -28,7 +28,7 @@ func (a *AzureSolver) Present(ctx context.Context, fqdn, value string) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.Client.CreateOrUpdate(ctx, a.ResourceGroup, a.ZoneName, name, armdns.RecordTypeTXT, armdns.RecordSet{
+	_, err = a.RecordSets.CreateOrUpdate(ctx, a.ResourceGroup, a.ZoneName, name, armdns.RecordTypeTXT, armdns.RecordSet{
 		Properties: &armdns.RecordSetProperties{
 			TTL: to.Ptr[int64](60),
 			TxtRecords: []*armdns.TxtRecord{{
@@ -40,14 +40,14 @@ func (a *AzureSolver) Present(ctx context.Context, fqdn, value string) error {
 }
 
 func (a *AzureSolver) CleanUp(ctx context.Context, fqdn, value string) error {
-	if a == nil || a.Client == nil {
+	if a == nil || a.RecordSets == nil {
 		return fmt.Errorf("%w", ErrNotConfigured)
 	}
 	name, err := relativeRecordName(fqdn, a.ZoneName)
 	if err != nil {
 		return err
 	}
-	_, err = a.Client.Delete(ctx, a.ResourceGroup, a.ZoneName, name, armdns.RecordTypeTXT, nil)
+	_, err = a.RecordSets.Delete(ctx, a.ResourceGroup, a.ZoneName, name, armdns.RecordTypeTXT, nil)
 	return err
 }
 

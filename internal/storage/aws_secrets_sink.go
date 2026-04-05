@@ -14,7 +14,7 @@ import (
 
 // AWSSecretsSink stores JSON with PEM fields and optional PFX base64.
 type AWSSecretsSink struct {
-	Client  *secretsmanager.Client
+	Client  SecretsManagerAPI
 	Prefix  string
 	PFXPass string
 }

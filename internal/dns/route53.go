@@ -13,21 +13,21 @@ import (
 
 // Route53Solver publishes _acme-challenge TXT records in a hosted zone.
 type Route53Solver struct {
-	Client     *route53.Client
+	API        Route53RecordSetChanges
 	HostedZone string
 }
 
 var _ port.DNS01Solver = (*Route53Solver)(nil)
 
 func (r *Route53Solver) Present(ctx context.Context, fqdn, value string) error {
-	if r == nil || r.Client == nil || r.HostedZone == "" {
+	if r == nil || r.API == nil || r.HostedZone == "" {
 		return fmt.Errorf("%w", ErrNotConfigured)
 	}
 	name := fqdn
 	if name == "" {
 		return fmt.Errorf("empty fqdn")
 	}
-	_, err := r.Client.ChangeResourceRecordSets(ctx, &route53.ChangeResourceRecordSetsInput{
+	_, err := r.API.ChangeResourceRecordSets(ctx, &route53.ChangeResourceRecordSetsInput{
 		HostedZoneId: aws.String(r.HostedZone),
 		ChangeBatch: &types.ChangeBatch{
 			Changes: []types.Change{{
@@ -47,10 +47,10 @@ func (r *Route53Solver) Present(ctx context.Context, fqdn, value string) error {
 }
 
 func (r *Route53Solver) CleanUp(ctx context.Context, fqdn, value string) error {
-	if r == nil || r.Client == nil || r.HostedZone == "" {
+	if r == nil || r.API == nil || r.HostedZone == "" {
 		return fmt.Errorf("%w", ErrNotConfigured)
 	}
-	_, err := r.Client.ChangeResourceRecordSets(ctx, &route53.ChangeResourceRecordSetsInput{
+	_, err := r.API.ChangeResourceRecordSets(ctx, &route53.ChangeResourceRecordSetsInput{
 		HostedZoneId: aws.String(r.HostedZone),
 		ChangeBatch: &types.ChangeBatch{
 			Changes: []types.Change{{

@@ -19,7 +19,8 @@ import (
 )
 
 // NewHandler builds the HTTP mux: public health + ACME http-01, then authenticated API and UI.
-func NewHandler(cfg config.Config, st *sqlstore.Store, man *manual.Service, tokens *httpchallenge.MemoryStore, alog *audit.Logger) http.Handler {
+// Optional authOpts (e.g. [auth.WithLDAPDialer]) are forwarded to [auth.Middleware] for tests.
+func NewHandler(cfg config.Config, st *sqlstore.Store, man *manual.Service, tokens *httpchallenge.MemoryStore, alog *audit.Logger, authOpts ...auth.MiddlewareOption) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
@@ -32,7 +33,7 @@ func NewHandler(cfg config.Config, st *sqlstore.Store, man *manual.Service, toke
 	r.Get("/.well-known/acme-challenge/{token}", acmeChallenge(tokens))
 
 	r.Group(func(pr chi.Router) {
-		pr.Use(auth.Middleware(cfg.Auth, st))
+		pr.Use(auth.Middleware(cfg.Auth, st, authOpts...))
 		apiH := &api.Handlers{Repo: st, Audit: alog, Manual: man}
 		pr.Mount("/api/v1", apiH.Routes())
 		webH := &web.Handlers{Repo: st, Audit: alog}

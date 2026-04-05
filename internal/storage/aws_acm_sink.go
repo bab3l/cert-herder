@@ -14,7 +14,7 @@ import (
 
 // AWSACMSink imports the leaf certificate into AWS Certificate Manager (per-region).
 type AWSACMSink struct {
-	Client *acm.Client
+	Client ACMCertificateImporter
 }
 
 var _ port.CertificateSink = (*AWSACMSink)(nil)

@@ -72,3 +72,10 @@ func TestAuditAppend(t *testing.T) {
 		t.Fatalf("list audit: %v %d", err, len(recent))
 	}
 }
+
+func TestOpen_UnsupportedDriver(t *testing.T) {
+	_, err := Open("mysql", "dsn")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}

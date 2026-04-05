@@ -14,7 +14,7 @@ import (
 
 // AzureKeyVaultSink stores a JSON payload with PEM fields in Azure Key Vault secrets.
 type AzureKeyVaultSink struct {
-	Client  *azsecrets.Client
+	Client  KeyVaultSecretsAPI
 	Prefix  string
 	PFXPass string
 }

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,33 @@ import (
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
+
+func TestLDAPMiddleware_DialFailure(t *testing.T) {
+	cfg := config.AuthConfig{
+		Mode:             "ldap",
+		LDAPHost:         "127.0.0.1",
+		LDAPPort:         389,
+		LDAPBindDN:       "cn=x",
+		LDAPBindPassword: "y",
+		LDAPBaseDN:       "dc=test",
+		LDAPUserFilter:   "(uid=%s)",
+	}
+	mw := Middleware(cfg, nil, WithLDAPDialer(errLDAPDialer{}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.SetBasicAuth("u", "p")
+	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("next must not run") })).
+		ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", rec.Code)
+	}
+}
+
+type errLDAPDialer struct{}
+
+func (errLDAPDialer) DialURL(string) (LDAPConnection, error) {
+	return nil, errors.New("ldap unavailable")
+}
 
 func TestLDAPMiddleware_NoCredentials(t *testing.T) {
 	cfg := config.AuthConfig{
@@ -46,10 +74,10 @@ func TestMiddleware_Disabled(t *testing.T) {
 }
 
 func TestLoadBcryptUsers_Errors(t *testing.T) {
-	if _, err := loadBcryptUsers(""); err == nil {
+	if _, err := LoadBcryptUsers(""); err == nil {
 		t.Fatal("empty path")
 	}
-	if _, err := loadBcryptUsers("/nonexistent/path/that/does/not/exist"); err == nil {
+	if _, err := LoadBcryptUsers("/nonexistent/path/that/does/not/exist"); err == nil {
 		t.Fatal("missing file")
 	}
 	dir := t.TempDir()
@@ -57,14 +85,14 @@ func TestLoadBcryptUsers_Errors(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("nocolon\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadBcryptUsers(bad); err == nil {
+	if _, err := LoadBcryptUsers(bad); err == nil {
 		t.Fatal("invalid line")
 	}
 	empty := filepath.Join(dir, "empty.txt")
 	if err := os.WriteFile(empty, []byte("# only comment\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadBcryptUsers(empty); err == nil {
+	if _, err := LoadBcryptUsers(empty); err == nil {
 		t.Fatal("no users")
 	}
 }
@@ -78,7 +106,7 @@ func TestLoadBcryptUsers_OK(t *testing.T) {
 	if err := os.WriteFile(p, []byte("alice:"+string(hash)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := loadBcryptUsers(p)
+	m, err := LoadBcryptUsers(p)
 	if err != nil || m["alice"] != string(hash) {
 		t.Fatalf("%v %v", err, m)
 	}
@@ -129,6 +157,53 @@ func TestBasicMiddleware_RejectBadPassword(t *testing.T) {
 	}
 	if auditCalls < 1 {
 		t.Fatal("expected audit on failure")
+	}
+}
+
+func TestBasicMiddleware_MissingUsersFileReturns503(t *testing.T) {
+	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: "/nonexistent/cert-herder-users.txt"}
+	mw := Middleware(cfg, nil)
+	rec := httptest.NewRecorder()
+	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("next must not run") })).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", rec.Code)
+	}
+}
+
+func TestBasicMiddleware_UserLoaderErrorReturns503(t *testing.T) {
+	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: "ignored"}
+	mw := Middleware(cfg, nil, WithBasicUserLoader(func(string) (map[string]string, error) {
+		return nil, errors.New("boom")
+	}))
+	rec := httptest.NewRecorder()
+	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("next must not run") })).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", rec.Code)
+	}
+}
+
+func TestBasicMiddleware_WithBasicUsers(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: ""}
+	mw := Middleware(cfg, nil, WithBasicUsers(map[string]string{"alice": string(hash)}))
+	var actor string
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actor = Actor(r.Context())
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.SetBasicAuth("alice", "pw")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code %d", rec.Code)
+	}
+	if actor != "alice" {
+		t.Fatal(actor)
 	}
 }
 

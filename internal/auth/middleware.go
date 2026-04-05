@@ -15,7 +15,11 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 )
 
-func Middleware(cfg config.AuthConfig, audit port.AuditRepository) func(http.Handler) http.Handler {
+func Middleware(cfg config.AuthConfig, audit port.AuditRepository, opts ...MiddlewareOption) func(http.Handler) http.Handler {
+	var mo middlewareOpts
+	for _, o := range opts {
+		o(&mo)
+	}
 	if cfg.Mode == "disabled" {
 		return func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,15 +28,18 @@ func Middleware(cfg config.AuthConfig, audit port.AuditRepository) func(http.Han
 		}
 	}
 	if cfg.Mode == "ldap" {
-		return ldapMiddleware(cfg, audit)
+		return ldapMiddleware(cfg, audit, mo.ldapDialer)
 	}
-	return basicMiddleware(cfg, audit)
+	return basicMiddleware(cfg, audit, mo.basicUserLoader)
 }
 
-func basicMiddleware(cfg config.AuthConfig, audit port.AuditRepository) func(http.Handler) http.Handler {
-	users, err := loadBcryptUsers(cfg.BasicUsersFile)
-	if err != nil {
-		panic(fmt.Sprintf("cert-herder: basic auth: %v", err))
+func basicMiddleware(cfg config.AuthConfig, audit port.AuditRepository, loadUsers func(string) (map[string]string, error)) func(http.Handler) http.Handler {
+	if loadUsers == nil {
+		loadUsers = LoadBcryptUsers
+	}
+	users, err := loadUsers(cfg.BasicUsersFile)
+	if err != nil || len(users) == 0 {
+		return basicAuthUnavailableMiddleware()
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +64,16 @@ func challenge(w http.ResponseWriter) {
 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
 }
 
-func loadBcryptUsers(path string) (map[string]string, error) {
+func basicAuthUnavailableMiddleware() func(http.Handler) http.Handler {
+	return func(_ http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "Basic authentication unavailable", http.StatusServiceUnavailable)
+		})
+	}
+}
+
+// LoadBcryptUsers reads username:bcrypt_hash lines from a file (same format as CERT_HERDER_BASIC_USERS_FILE).
+func LoadBcryptUsers(path string) (map[string]string, error) {
 	if path == "" {
 		return nil, fmt.Errorf("CERT_HERDER_BASIC_USERS_FILE is required for basic auth")
 	}
@@ -88,7 +104,10 @@ func loadBcryptUsers(path string) (map[string]string, error) {
 	return out, nil
 }
 
-func ldapMiddleware(cfg config.AuthConfig, audit port.AuditRepository) func(http.Handler) http.Handler {
+func ldapMiddleware(cfg config.AuthConfig, audit port.AuditRepository, dialer LDAPDialer) func(http.Handler) http.Handler {
+	if dialer == nil {
+		dialer = defaultLDAPDialer{}
+	}
 	addr := fmt.Sprintf("%s:%d", cfg.LDAPHost, cfg.LDAPPort)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +116,7 @@ func ldapMiddleware(cfg config.AuthConfig, audit port.AuditRepository) func(http
 				challenge(w)
 				return
 			}
-			conn, err := ldap.DialURL("ldap://" + addr)
+			conn, err := dialer.DialURL("ldap://" + addr)
 			if err != nil {
 				http.Error(w, "LDAP unavailable", http.StatusServiceUnavailable)
 				return

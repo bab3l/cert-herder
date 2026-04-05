@@ -39,7 +39,7 @@ func TestIntegration_Route53_PresentTXT(t *testing.T) {
 	zoneID := aws.ToString(out.HostedZone.Id)
 
 	solver := &Route53Solver{
-		Client:     svc,
+		API:        svc,
 		HostedZone: zoneID,
 	}
 	fqdn := "_acme-challenge.x.int.test."
