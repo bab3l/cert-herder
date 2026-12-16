@@ -26,7 +26,6 @@ import (
 func NewHandler(cfg config.Config, data AppData, man *manual.Service, tokens port.HTTP01TokenStore, alog *audit.Logger, acme *acmesvc.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(60 * time.Second))
 

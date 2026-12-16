@@ -21,13 +21,13 @@ func newDNS01Adapter(ctx context.Context, s port.DNS01Solver) *dns01Adapter {
 }
 
 func (a *dns01Adapter) Present(domain, _, keyAuth string) error {
-	fqdn, value := dns01.GetRecord(domain, keyAuth)
-	return a.solver.Present(a.ctx, fqdn, value)
+	info := dns01.GetChallengeInfo(domain, keyAuth)
+	return a.solver.Present(a.ctx, info.EffectiveFQDN, info.Value)
 }
 
 func (a *dns01Adapter) CleanUp(domain, _, keyAuth string) error {
-	fqdn, value := dns01.GetRecord(domain, keyAuth)
-	return a.solver.CleanUp(a.ctx, fqdn, value)
+	info := dns01.GetChallengeInfo(domain, keyAuth)
+	return a.solver.CleanUp(a.ctx, info.EffectiveFQDN, info.Value)
 }
 
 type http01Adapter struct {

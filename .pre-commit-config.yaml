@@ -41,7 +41,7 @@ repos:
         always_run: true
 
   - repo: https://github.com/golangci/golangci-lint
-    rev: v2.9.0
+    rev: v2.16.0
     hooks:
       # Full-module run (--fix applies where linters support it).
       - id: golangci-lint-full
