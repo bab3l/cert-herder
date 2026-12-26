@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
@@ -19,7 +20,27 @@ type AzureSolver struct {
 
 var _ port.DNS01Solver = (*AzureSolver)(nil)
 
-func (a *AzureSolver) Present(ctx context.Context, fqdn, value string) error {
+// Present implements [port.DNS01Solver]. It does not yet wait for the records to be served, and
+// keeps only the last value written to a name.
+func (a *AzureSolver) Present(ctx context.Context, records []port.DNS01Record) (func(context.Context) error, error) {
+	var written []port.DNS01Record
+	cleanUp := func(ctx context.Context) error {
+		var errs []error
+		for _, r := range written {
+			errs = append(errs, a.remove(ctx, r.FQDN))
+		}
+		return errors.Join(errs...)
+	}
+	for _, r := range records {
+		written = append(written, r)
+		if err := a.write(ctx, r.FQDN, r.Value); err != nil {
+			return cleanUp, err
+		}
+	}
+	return cleanUp, nil
+}
+
+func (a *AzureSolver) write(ctx context.Context, fqdn, value string) error {
 	if a == nil || a.RecordSets == nil || a.ResourceGroup == "" || a.ZoneName == "" {
 		return fmt.Errorf("%w", ErrNotConfigured)
 	}
@@ -39,7 +60,7 @@ func (a *AzureSolver) Present(ctx context.Context, fqdn, value string) error {
 	return err
 }
 
-func (a *AzureSolver) CleanUp(ctx context.Context, fqdn, value string) error {
+func (a *AzureSolver) remove(ctx context.Context, fqdn string) error {
 	if a == nil || a.RecordSets == nil {
 		return fmt.Errorf("%w", ErrNotConfigured)
 	}

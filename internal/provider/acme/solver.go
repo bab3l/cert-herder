@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	legoacme "github.com/go-acme/lego/v4/acme"
@@ -18,42 +17,49 @@ import (
 )
 
 const (
-	parallelChallenges = 10
-	validationTimeout  = 5 * time.Minute
-	cleanupTimeout     = 30 * time.Second
+	validationTimeout = 5 * time.Minute
+	// Cleanup may have to wait for other orders and for throttled DNS requests.
+	cleanupTimeout        = 2 * time.Minute
+	cleanupTimeoutPerName = time.Second
 )
 
-// responder publishes the answer to one challenge.
+// responder publishes the answers to an order's challenges. The returned function removes them;
+// it is never nil, even with an error.
 type responder interface {
-	Present(ctx context.Context, domain, token, keyAuth string) error
-	CleanUp(ctx context.Context, domain, token, keyAuth string) error
+	Present(ctx context.Context, tasks []task) (cleanUp func(context.Context) error, err error)
 }
 
 type dnsResponder struct{ solver port.DNS01Solver }
 
-func (r dnsResponder) Present(ctx context.Context, domain, _, keyAuth string) error {
-	fqdn, value := dnsRecord(domain, keyAuth)
-	return r.solver.Present(ctx, fqdn, value)
-}
-
-func (r dnsResponder) CleanUp(ctx context.Context, domain, _, keyAuth string) error {
-	fqdn, value := dnsRecord(domain, keyAuth)
-	return r.solver.CleanUp(ctx, fqdn, value)
-}
-
-func dnsRecord(domain, keyAuth string) (fqdn, value string) {
-	sum := sha256.Sum256([]byte(keyAuth))
-	return "_acme-challenge." + domain + ".", base64.RawURLEncoding.EncodeToString(sum[:])
+func (r dnsResponder) Present(ctx context.Context, tasks []task) (func(context.Context) error, error) {
+	records := make([]port.DNS01Record, 0, len(tasks))
+	for _, t := range tasks {
+		sum := sha256.Sum256([]byte(t.keyAuth))
+		records = append(records, port.DNS01Record{
+			FQDN: "_acme-challenge." + t.domain + ".", Value: base64.RawURLEncoding.EncodeToString(sum[:]),
+		})
+	}
+	return r.solver.Present(ctx, records)
 }
 
 type httpResponder struct{ store port.HTTP01TokenStore }
 
-func (r httpResponder) Present(ctx context.Context, _, token, keyAuth string) error {
-	return r.store.Put(ctx, token, keyAuth)
-}
-
-func (r httpResponder) CleanUp(ctx context.Context, _, token, _ string) error {
-	return r.store.Delete(ctx, token)
+func (r httpResponder) Present(ctx context.Context, tasks []task) (func(context.Context) error, error) {
+	var tokens []string
+	cleanUp := func(ctx context.Context) error {
+		var errs []error
+		for _, t := range tokens {
+			errs = append(errs, r.store.Delete(ctx, t))
+		}
+		return errors.Join(errs...)
+	}
+	for _, t := range tasks {
+		tokens = append(tokens, t.token)
+		if err := r.store.Put(ctx, t.token, t.keyAuth); err != nil {
+			return cleanUp, fmt.Errorf("%s: %w", t.label, err)
+		}
+	}
+	return cleanUp, nil
 }
 
 // solver answers the CA's challenges for one order. It replaces lego's own, which ignores
@@ -95,21 +101,13 @@ func (s *solver) Solve(authzs []legoacme.Authorization) error {
 		}
 		tasks = append(tasks, task{domain: a.Identifier.Value, label: label, token: c.Token, keyAuth: keyAuth, url: c.URL})
 	}
-	defer s.cleanUp(tasks)
-
-	// No name is submitted unless all are ready: CAs limit failed validations.
-	pctx, cancel := context.WithCancelCause(s.ctx)
-	defer cancel(nil)
-	each(tasks, func(t task) {
-		if pctx.Err() != nil {
-			return
+	if len(tasks) > 0 {
+		// No name is submitted unless all are ready: CAs limit failed validations.
+		cleanUp, err := s.responder.Present(s.ctx, tasks)
+		defer s.cleanUp(cleanUp, len(tasks))
+		if err != nil {
+			return fmt.Errorf("publish challenges: %w", err)
 		}
-		if err := s.responder.Present(pctx, t.domain, t.token, t.keyAuth); err != nil {
-			cancel(fmt.Errorf("publish challenge for %s: %w", t.label, err)) // the first one is kept
-		}
-	})
-	if pctx.Err() != nil {
-		return context.Cause(pctx)
 	}
 	if err := s.validate(tasks); err != nil {
 		return err
@@ -168,25 +166,10 @@ func (s *solver) waitValid(ctx context.Context, c legoacme.ExtendedChallenge) er
 }
 
 // cleanUp runs even when the order's context has ended.
-func (s *solver) cleanUp(tasks []task) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), cleanupTimeout)
+func (s *solver) cleanUp(remove func(context.Context) error, names int) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), cleanupTimeout+time.Duration(names)*cleanupTimeoutPerName)
 	defer cancel()
-	each(tasks, func(t task) {
-		if err := s.responder.CleanUp(ctx, t.domain, t.token, t.keyAuth); err != nil {
-			slog.Warn("could not remove ACME challenge", "domain", t.label, "challenge", s.kind, "error", err)
-		}
-	})
-}
-
-func each(tasks []task, f func(task)) {
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, parallelChallenges)
-	for _, t := range tasks {
-		slots <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			f(t)
-		})
+	if err := remove(ctx); err != nil {
+		slog.Warn("could not remove all ACME challenges", "challenge", s.kind, "names", names, "error", err)
 	}
-	wg.Wait()
 }

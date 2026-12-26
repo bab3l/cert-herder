@@ -12,6 +12,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/httpchallenge"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 // recorder is a DNS solver that keeps records in memory.
@@ -19,32 +20,38 @@ type recorder struct {
 	mu        sync.Mutex
 	records   []string // name and value
 	added     int
-	onPresent func(ctx context.Context, fqdn string) error
+	onPresent func(ctx context.Context) error
 	onCleanUp func()
 }
 
-func (r *recorder) Present(ctx context.Context, fqdn, value string) error {
+func (r *recorder) Present(ctx context.Context, records []port.DNS01Record) (func(context.Context) error, error) {
 	r.mu.Lock()
-	r.records = append(r.records, fqdn+" "+value)
-	r.added++
+	for _, rec := range records {
+		r.records = append(r.records, rec.FQDN+" "+rec.Value)
+	}
+	r.added += len(records)
 	r.mu.Unlock()
+	cleanUp := func(ctx context.Context) error {
+		if r.onCleanUp != nil {
+			r.onCleanUp()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if at, _ := ctx.Deadline(); time.Until(at) < time.Minute+time.Duration(len(records))*time.Second {
+			return errors.New("too little time to clean up")
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.records = slices.DeleteFunc(r.records, func(s string) bool {
+			return slices.ContainsFunc(records, func(rec port.DNS01Record) bool { return s == rec.FQDN+" "+rec.Value })
+		})
+		return nil
+	}
 	if r.onPresent != nil {
-		return r.onPresent(ctx, fqdn)
+		return cleanUp, r.onPresent(ctx)
 	}
-	return nil
-}
-
-func (r *recorder) CleanUp(ctx context.Context, fqdn, value string) error {
-	if r.onCleanUp != nil {
-		r.onCleanUp()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.records = slices.DeleteFunc(r.records, func(s string) bool { return s == fqdn+" "+value })
-	return nil
+	return cleanUp, nil
 }
 
 func (r *recorder) check(t *testing.T, added int) {
@@ -113,21 +120,15 @@ func TestIssuer_validationFails(t *testing.T) {
 
 func TestIssuer_presentFails_nothingSubmitted(t *testing.T) {
 	ca := newFakeCA(t)
-	r := &recorder{onPresent: func(ctx context.Context, fqdn string) error {
-		if fqdn == "_acme-challenge.bad.org." {
-			return errors.New("no configured zone contains bad.org")
-		}
-		<-ctx.Done() // waiting for DNS
-		return ctx.Err()
-	}}
+	r := &recorder{onPresent: func(context.Context) error { return errors.New("no configured zone contains bad.org") }}
 	_, err := newTestIssuer(r).Issue(t.Context(), ca.request("example.com", "bad.org"))
-	if err == nil || !strings.Contains(err.Error(), "bad.org") || errors.Is(err, context.Canceled) {
+	if err == nil || !strings.Contains(err.Error(), "bad.org") {
 		t.Fatalf("got %v", err)
 	}
 	if len(ca.submitted) != 0 {
 		t.Error("submitted a challenge that could not succeed")
 	}
-	r.check(t, r.added) // the first may not have been tried
+	r.check(t, 2)
 }
 
 func TestIssuer_cancelled(t *testing.T) {
@@ -137,7 +138,7 @@ func TestIssuer_cancelled(t *testing.T) {
 			time.AfterFunc(100*time.Millisecond, cancel)
 		},
 		"while publishing": func(_ *fakeCA, r *recorder, cancel context.CancelFunc) {
-			r.onPresent = func(ctx context.Context, _ string) error { cancel(); <-ctx.Done(); return ctx.Err() }
+			r.onPresent = func(ctx context.Context) error { cancel(); <-ctx.Done(); return ctx.Err() }
 		},
 		"while validating": func(ca *fakeCA, _ *recorder, cancel context.CancelFunc) {
 			ca.authzStatus = "processing"

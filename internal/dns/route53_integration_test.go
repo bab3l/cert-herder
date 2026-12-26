@@ -38,13 +38,14 @@ func TestIntegration_Route53_PresentTXT(t *testing.T) {
 	}
 	fqdn := "_acme-challenge.x.int.test."
 	val := "integration-txt-token"
-	if err := solver.Present(ctx, fqdn, val); err != nil {
+	cleanUp, err := solver.Present(ctx, record(fqdn, val))
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if err := solver.CleanUp(cctx, fqdn, val); err != nil {
+		if err := cleanUp(cctx); err != nil {
 			t.Errorf("cleanup Route53 TXT %q: %v", fqdn, err)
 		}
 		if _, err := svc.DeleteHostedZone(cctx, &route53.DeleteHostedZoneInput{Id: aws.String(zoneID)}); err != nil {
@@ -86,19 +87,19 @@ func TestIntegration_Route53_CleanUpTXT(t *testing.T) {
 	t.Cleanup(func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_ = solver.CleanUp(cctx, fqdn, val)
 		if _, err := svc.DeleteHostedZone(cctx, &route53.DeleteHostedZoneInput{Id: aws.String(zoneID)}); err != nil {
 			t.Errorf("cleanup DeleteHostedZone %s: %v", zoneID, err)
 		}
 	})
 
-	if err := solver.Present(ctx, fqdn, val); err != nil {
+	cleanUp, err := solver.Present(ctx, record(fqdn, val))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !route53TXTExists(ctx, t, svc, zoneID, fqdn, `"`+val+`"`) {
 		t.Fatal("expected TXT after Present")
 	}
-	if err := solver.CleanUp(ctx, fqdn, val); err != nil {
+	if err := cleanUp(ctx); err != nil {
 		t.Fatalf("CleanUp: %v", err)
 	}
 	if route53TXTExists(ctx, t, svc, zoneID, fqdn, `"`+val+`"`) {

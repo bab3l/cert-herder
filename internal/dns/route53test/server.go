@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/retry"
 )
 
 const xmlns = "https://route53.amazonaws.com/doc/2013-04-01/"
@@ -65,25 +64,34 @@ type Server struct {
 	Delay time.Duration
 	// Publish, if set, gets a set's values once its change is INSYNC; none means it was deleted.
 	Publish func(name string, values []string)
+	// Rate and Burst, if set, throttle requests with a token bucket, as Route 53 does per account.
+	Rate, Burst float64
+	// Work is how long a change takes to process. Another for the same zone is refused meanwhile.
+	Work time.Duration
+	// LoseReply, if set, reports whether to drop the connection after applying a change.
+	LoseReply func() bool
 	// BeforeChange, if set, runs before each change is applied, without any lock held.
 	BeforeChange func()
 
-	mu       sync.Mutex
-	zones    map[string]string // ID to domain
-	sets     map[string][]RecordSet
-	changes  map[string]time.Time // ID to when it is INSYNC
-	throttle int
-	calls    []string
-	keys     []string
-	seq      int
-	last     map[string]int // name to the newest change published
-	wg       sync.WaitGroup
-	done     chan struct{}
+	mu      sync.Mutex
+	zones   map[string]string // ID to domain
+	sets    map[string][]RecordSet
+	changes map[string]time.Time // ID to when it is INSYNC
+	tokens  float64
+	filled  time.Time
+	refused int
+	busy    map[string]bool
+	calls   []string
+	keys    []string
+	seq     int
+	last    map[string]int // name to the newest change published
+	wg      sync.WaitGroup
+	done    chan struct{}
 }
 
 // New starts a server holding zones, a map of hosted zone ID to domain.
 func New(t testing.TB, zones map[string]string) *Server {
-	s := &Server{zones: map[string]string{}, sets: map[string][]RecordSet{}, changes: map[string]time.Time{}, last: map[string]int{}, done: make(chan struct{})}
+	s := &Server{zones: map[string]string{}, sets: map[string][]RecordSet{}, changes: map[string]time.Time{}, last: map[string]int{}, busy: map[string]bool{}, done: make(chan struct{})}
 	for id, domain := range zones {
 		s.zones[id] = strings.TrimSuffix(domain, ".") + "."
 	}
@@ -93,16 +101,13 @@ func New(t testing.TB, zones map[string]string) *Server {
 	return s
 }
 
-// Config returns an AWS config for the server, with quick retries.
+// Config returns an AWS config for the server.
 func (s *Server) Config() aws.Config {
 	return aws.Config{
 		Region: "us-east-1", BaseEndpoint: aws.String(s.URL),
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return aws.Credentials{AccessKeyID: "BASE", SecretAccessKey: "secret"}, nil
 		}),
-		Retryer: func() aws.Retryer {
-			return retry.NewStandard(func(o *retry.StandardOptions) { o.MaxBackoff = 5 * time.Millisecond })
-		},
 	}
 }
 
@@ -125,11 +130,48 @@ func (s *Server) TXT(zoneID, name string) []string {
 	return nil
 }
 
-// Throttle makes the next n requests fail with a throttling error.
-func (s *Server) Throttle(n int) {
+// All returns "name value" for every TXT value in every zone.
+func (s *Server) All() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.throttle = n
+	var out []string
+	for _, sets := range s.sets {
+		for _, rs := range sets {
+			for _, v := range rs.Values {
+				if rs.Type == "TXT" {
+					out = append(out, rs.Name+" "+v)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Refused returns how many requests were throttled.
+func (s *Server) Refused() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused
+}
+
+// throttled takes a token, or reports that there is none. s.mu must be held.
+func (s *Server) throttled() bool {
+	if s.Rate == 0 {
+		return false
+	}
+	now := time.Now()
+	if s.filled.IsZero() {
+		s.tokens = s.Burst
+	} else {
+		s.tokens = min(s.Burst, s.tokens+now.Sub(s.filled).Seconds()*s.Rate)
+	}
+	s.filled = now
+	if s.tokens < 1 {
+		s.refused++
+		return true
+	}
+	s.tokens--
+	return false
 }
 
 // Calls returns the operations served.
@@ -152,10 +194,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key, _, _ := strings.Cut(cred, "/")
 	s.mu.Lock()
 	s.keys = append(s.keys, key)
-	throttled := s.throttle > 0
-	if throttled {
-		s.throttle--
-	}
+	throttled := s.throttled()
 	s.mu.Unlock()
 	if throttled {
 		fail(w, http.StatusBadRequest, "Throttling", "Rate exceeded")
@@ -174,7 +213,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.BeforeChange != nil {
 			s.BeforeChange()
 		}
-		s.change(w, path[2], body)
+		s.mu.Lock()
+		busy := s.busy[path[2]]
+		s.busy[path[2]] = true
+		s.mu.Unlock()
+		if busy {
+			fail(w, http.StatusBadRequest, "PriorRequestNotComplete", "Route 53 was still processing a prior request")
+			return
+		}
+		time.Sleep(s.Work)
+		rec := httptest.NewRecorder()
+		s.change(rec, path[2], body)
+		s.mu.Lock()
+		delete(s.busy, path[2])
+		s.mu.Unlock()
+		if s.LoseReply != nil && s.LoseReply() {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
 	default:
 		fail(w, http.StatusForbidden, "AccessDenied", "not authorized: "+r.Method+" "+r.URL.Path)
 	}
@@ -256,14 +313,15 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, zone string) {
 	reply(w, out)
 }
 
-// compare orders by name with its labels reversed, then type, as Route 53 does.
+// compare orders by name with its labels reversed and a final dot, then type, as Route 53 does.
+// So a-b.example.com comes before a.example.com.
 func compare(a, b RecordSet) int {
-	key := func(rs RecordSet) []string {
+	key := func(rs RecordSet) string {
 		labels := strings.Split(strings.Trim(rs.Name, "."), ".")
 		slices.Reverse(labels)
-		return labels
+		return strings.Join(labels, ".") + "."
 	}
-	if c := slices.Compare(key(a), key(b)); c != 0 {
+	if c := strings.Compare(key(a), key(b)); c != 0 {
 		return c
 	}
 	if c := strings.Compare(a.Type, b.Type); c != 0 {
@@ -285,6 +343,20 @@ func (s *Server) change(w http.ResponseWriter, zone string, body []byte) {
 	defer s.mu.Unlock()
 	if s.zones[zone] == "" {
 		fail(w, http.StatusNotFound, "NoSuchHostedZone", zone)
+		return
+	}
+	values, chars := 0, 0
+	for _, c := range req.Changes {
+		n := 1
+		if c.Action == "UPSERT" {
+			n = 2
+		}
+		for _, v := range c.Set.Values {
+			values, chars = values+n, chars+n*len(v)
+		}
+	}
+	if values > 1000 || chars > 32000 {
+		fail(w, http.StatusBadRequest, "InvalidInput", "too many ResourceRecord elements or characters")
 		return
 	}
 	sets := slices.Clone(s.sets[zone])

@@ -5,35 +5,39 @@ import (
 	"sync"
 )
 
-// txtSet serialises edits of one TXT set and counts the challenges using each value.
-type txtSet struct {
-	refs int           // callers holding or waiting for the lock; guarded by txtSets
+// txtValue is one value of the TXT set at name.
+type txtValue struct{ name, value string }
+
+// zoneState serialises edits of one hosted zone, as Route 53 rejects a change while it processes
+// another. It also counts the orders using each value: two can share an authorization, and so a value.
+type zoneState struct {
+	refs int           // callers holding or waiting for the lock; guarded by zoneStates
 	lock chan struct{} // holds one item while locked
-	uses map[string]int
+	uses map[txtValue]int
 }
 
-// txtSets is shared by all solvers, because one is built for each issuance.
-var txtSets = struct {
+// zoneStates is shared by all solvers, because one is built for each issuance.
+var zoneStates = struct {
 	sync.Mutex
-	byName map[string]*txtSet
-}{byName: map[string]*txtSet{}}
+	byID map[string]*zoneState
+}{byID: map[string]*zoneState{}}
 
-func lockTXT(ctx context.Context, key string) (*txtSet, func(), error) {
-	txtSets.Lock()
-	s := txtSets.byName[key]
+func lockZone(ctx context.Context, id string) (*zoneState, func(), error) {
+	zoneStates.Lock()
+	s := zoneStates.byID[id]
 	if s == nil {
-		s = &txtSet{lock: make(chan struct{}, 1), uses: map[string]int{}}
-		txtSets.byName[key] = s
+		s = &zoneState{lock: make(chan struct{}, 1), uses: map[txtValue]int{}}
+		zoneStates.byID[id] = s
 	}
 	s.refs++
-	txtSets.Unlock()
+	zoneStates.Unlock()
 
 	release := func() {
-		txtSets.Lock()
-		defer txtSets.Unlock()
+		zoneStates.Lock()
+		defer zoneStates.Unlock()
 		s.refs--
 		if s.refs == 0 && len(s.uses) == 0 {
-			delete(txtSets.byName, key)
+			delete(zoneStates.byID, id)
 		}
 	}
 	select {
