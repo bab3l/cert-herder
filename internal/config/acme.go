@@ -14,14 +14,13 @@ type EABCredentials struct {
 	HMACKeyBase64 string `json:"hmac"`
 }
 
-// ACMEConfig holds optional ACME automation settings (issuance, renewal, account key encryption).
+// ACMEConfig holds optional ACME automation settings (issuance, renewal).
 type ACMEConfig struct {
-	ContactEmail         string
-	AccountKeyPassphrase string
-	RenewalPollInterval  time.Duration
-	RenewalStaleAfter    time.Duration
-	UserAgent            string
-	EABByDirectory       map[string]EABCredentials
+	ContactEmail        string
+	RenewalPollInterval time.Duration
+	RenewalStaleAfter   time.Duration
+	UserAgent           string
+	EABByDirectory      map[string]EABCredentials
 }
 
 func loadACMEConfig() (ACMEConfig, error) {
@@ -39,12 +38,11 @@ func loadACMEConfig() (ACMEConfig, error) {
 		ua = "cert-herder/1.0"
 	}
 	return ACMEConfig{
-		ContactEmail:         strings.TrimSpace(os.Getenv("CERT_HERDER_ACME_CONTACT_EMAIL")),
-		AccountKeyPassphrase: os.Getenv("CERT_HERDER_ACME_ACCOUNT_KEY_PASSPHRASE"),
-		RenewalPollInterval:  poll,
-		RenewalStaleAfter:    stale,
-		UserAgent:            ua,
-		EABByDirectory:       eab,
+		ContactEmail:        strings.TrimSpace(os.Getenv("CERT_HERDER_ACME_CONTACT_EMAIL")),
+		RenewalPollInterval: poll,
+		RenewalStaleAfter:   stale,
+		UserAgent:           ua,
+		EABByDirectory:      eab,
 	}, nil
 }
 

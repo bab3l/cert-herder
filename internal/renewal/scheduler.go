@@ -2,6 +2,7 @@ package renewal
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -9,15 +10,17 @@ import (
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 )
 
 // jobRetention is how long finished jobs stay visible. The audit log is kept separately.
 const jobRetention = 30 * 24 * time.Hour
 
-// Scheduler periodically queues a job for each ACME certificate in its renewal window.
+// Scheduler periodically queues a job for each ACME certificate, of any tenant, in its renewal window.
 type Scheduler struct {
-	Repo   port.CertRequestRepository
-	Jobs   port.JobRepository
+	Repo   port.SystemRepository
+	Store  port.Stores
+	Jobs   port.JobRunner
 	Wake   func() // optional
 	Cfg    config.ACMEConfig
 	Policy Policy
@@ -27,7 +30,7 @@ type Scheduler struct {
 
 // Run blocks until ctx is cancelled, polling the store for renewal candidates.
 func (s *Scheduler) Run(ctx context.Context) {
-	if s == nil || s.Repo == nil || s.Jobs == nil {
+	if s == nil || s.Repo == nil || s.Store == nil || s.Jobs == nil {
 		return
 	}
 	lg := s.Logger
@@ -50,8 +53,23 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
+// blocked reports whether policy still forbids a certificate that has failed. The failure is already
+// visible, and trying again cannot succeed until someone changes the certificate or the policy.
+func (s *Scheduler) blocked(ctx context.Context, lg *slog.Logger, row domain.RenewalCandidate) bool {
+	store := s.Store.Tenant(row.TenantID)
+	cert, err := store.GetCertificate(ctx, row.CertificateID)
+	if err == nil && cert != nil {
+		err = acmesvc.CheckPolicy(ctx, store, cert)
+	}
+	var invalid domain.InvalidError
+	if err != nil && !errors.As(err, &invalid) {
+		lg.Error("check policy before renewal", "tenant_id", row.TenantID, "certificate_id", row.CertificateID, "error", err)
+	}
+	return err != nil || cert == nil
+}
+
 func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) {
-	rows, err := s.Repo.ListACMERenewalScanRows(ctx)
+	rows, err := s.Repo.ListRenewalCandidates(ctx)
 	if err != nil {
 		lg.Error("renewal scan", "error", err)
 		return
@@ -63,12 +81,15 @@ func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) 
 		if !domain.ShouldRenewACME(row, now, lead, staleBefore) {
 			continue
 		}
-		queued, err := s.Jobs.EnqueueJobIfNone(ctx, &domain.Job{
-			Kind: domain.JobCertRenewDue, SubjectID: row.RequestID, MaxAttempts: 1, RunAt: now,
+		if row.Status == domain.StatusFailed && s.blocked(ctx, lg, row) {
+			continue
+		}
+		queued, err := s.Store.Tenant(row.TenantID).EnqueueJobIfNone(ctx, &domain.Job{
+			Kind: domain.JobCertRenewDue, SubjectID: row.CertificateID, MaxAttempts: 1, RunAt: now,
 			RequestedBy: domain.ActorRenewalScheduler,
 		})
 		if err != nil {
-			lg.Error("queue renewal", "request_id", row.RequestID, "error", err)
+			lg.Error("queue renewal", "tenant_id", row.TenantID, "certificate_id", row.CertificateID, "error", err)
 		} else if queued && s.Wake != nil {
 			s.Wake()
 		}

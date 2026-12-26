@@ -17,6 +17,15 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: cert
+          POSTGRES_PASSWORD: cert
+          POSTGRES_DB: certherder
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U cert -d certherder" --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@v7
 
@@ -53,3 +62,12 @@ jobs:
 
       - name: Pre-push hooks (go test -race)
         run: pre-commit run --hook-stage pre-push --all-files
+
+      # With -race, to reuse what the step above compiled.
+      - name: Store tests on PostgreSQL
+        env:
+          CERT_HERDER_INTEGRATION: "1"
+        run: go test -race -count=1 -tags=integration -run Postgres ./internal/store/sql
+
+      - name: Check that the sqlc output is current
+        run: docker run --rm -v "$PWD:/src:ro" -w /src sqlc/sqlc:1.30.0 diff

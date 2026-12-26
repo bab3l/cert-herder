@@ -6,14 +6,16 @@ import (
 	"github.com/google/uuid"
 )
 
-// AuditAction categorizes auditable events.
+// AuditAction categorizes auditable events. Consumers, issuers, profiles, zones and destinations use
+// "<resource type>.create", ".update" and ".delete".
 type AuditAction string
 
 const (
-	AuditAPIRequest      AuditAction = "api.request"
-	AuditCertCreate      AuditAction = "cert_request.create"
-	AuditCertUpdate      AuditAction = "cert_request.update"
-	AuditCertIssuance    AuditAction = "cert_request.issuance"
+	AuditCertCreate      AuditAction = "certificate.create"
+	AuditCertUpdate      AuditAction = "certificate.update"
+	AuditCertDelete      AuditAction = "certificate.delete"
+	AuditCertIssuance    AuditAction = "certificate.issuance"
+	AuditKeyRead         AuditAction = "certificate.private_key_read"
 	AuditRenewalStart    AuditAction = "renewal.start"
 	AuditRenewalComplete AuditAction = "renewal.complete"
 	AuditRenewalFail     AuditAction = "renewal.fail"
@@ -22,9 +24,13 @@ const (
 	AuditCSRGenerate     AuditAction = "manual.csr_generate"
 	AuditLoginSuccess    AuditAction = "auth.login_success"
 	AuditLoginFailure    AuditAction = "auth.login_failure"
-	AuditAPIKeyCreate    AuditAction = "api_key.create"       // #nosec G101 -- audit action label, not a credential
-	AuditAPIKeyRevoke    AuditAction = "api_key.revoke"       // #nosec G101
-	AuditAPIKeyAuthFail  AuditAction = "api_key.auth_failure" // #nosec G101
+	AuditJobRequest      AuditAction = "job.request"
+	AuditTenantCreate    AuditAction = "tenant.create"
+
+	AuditCredentialCreate   AuditAction = "credential.create"       // #nosec G101 -- an event name
+	AuditCredentialRevoke   AuditAction = "credential.revoke"       // #nosec G101 -- an event name
+	AuditCredentialDelete   AuditAction = "credential.delete"       // #nosec G101 -- an event name
+	AuditCredentialAuthFail AuditAction = "credential.auth_failure" // #nosec G101 -- an event name
 )
 
 // Well-known audit actor strings (not interactive users).

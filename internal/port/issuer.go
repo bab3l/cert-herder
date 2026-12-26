@@ -8,10 +8,10 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
-// Issuer performs automated issuance (ACME) for a certificate request.
+// Issuer performs automated issuance (ACME) for a certificate.
 type Issuer interface {
-	Issue(ctx context.Context, req *domain.CertRequest) (*IssuedCertificate, error)
-	Renew(ctx context.Context, req *domain.CertRequest) (*IssuedCertificate, error)
+	Issue(ctx context.Context, cert *domain.Certificate) (*IssuedCertificate, error)
+	Renew(ctx context.Context, cert *domain.Certificate) (*IssuedCertificate, error)
 }
 
 // IssuedCertificate is normalized PEM material after a successful issuance.
@@ -23,7 +23,7 @@ type IssuedCertificate struct {
 
 // ManualCertificateManager handles non-ACME certificate lifecycle pieces.
 type ManualCertificateManager interface {
-	GenerateCSR(ctx context.Context, req *domain.CertRequest, keyType string) (*domain.CSRBundle, error)
-	StoreUploaded(ctx context.Context, requestID uuid.UUID, art domain.ManualCertArtifacts) error
-	GetArtifacts(ctx context.Context, requestID uuid.UUID) (*domain.ManualCertArtifacts, error)
+	GenerateCSR(ctx context.Context, cert *domain.Certificate, keyType string) (*domain.CSRBundle, error)
+	StoreUploaded(ctx context.Context, certificateID uuid.UUID, art domain.ManualCertArtifacts) error
+	GetArtifacts(ctx context.Context, certificateID uuid.UUID) (*domain.ManualCertArtifacts, error)
 }

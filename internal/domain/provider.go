@@ -19,11 +19,21 @@ const (
 	// ACMEGoogleTrustTest is Google's public ACME test directory (untrusted); see catalog URL.
 	ACMEGoogleTrustTest ACMEProviderName = "google_trust_test"
 	ACMESectigoDV       ACMEProviderName = "sectigo_dv"
-	ACMEBuypass         ACMEProviderName = "buypass"
 	ACMESSLcomDV_RSA    ACMEProviderName = "sslcom_dv_rsa"
 	ACMEDigiCert        ACMEProviderName = "digicert"
 	ACMECustom          ACMEProviderName = "custom"
 )
+
+// KnownACMEProvider reports whether certificates can be ordered from the provider. Certificates
+// created by older versions may name one that has since been removed.
+func KnownACMEProvider(name ACMEProviderName) bool {
+	switch name {
+	case ACMELetsEncrypt, ACMELetsEncryptStaging, ACMEZeroSSL, ACMEGoogleTrust, ACMEGoogleTrustTest,
+		ACMESectigoDV, ACMESSLcomDV_RSA, ACMEDigiCert, ACMECustom:
+		return true
+	}
+	return false
+}
 
 // ChallengeType is used for ACME domain validation.
 type ChallengeType string
@@ -33,14 +43,14 @@ const (
 	ChallengeHTTP01 ChallengeType = "http-01"
 )
 
-// CertRequestStatus is the lifecycle state of a managed certificate request.
-type CertRequestStatus string
+// CertificateStatus is the lifecycle state of a managed certificate.
+type CertificateStatus string
 
 const (
-	StatusDraft    CertRequestStatus = "draft"
-	StatusPending  CertRequestStatus = "pending_validation"
-	StatusIssued   CertRequestStatus = "issued"
-	StatusFailed   CertRequestStatus = "failed"
-	StatusRenewing CertRequestStatus = "renewing"
-	StatusRevoked  CertRequestStatus = "revoked"
+	StatusDraft    CertificateStatus = "draft"
+	StatusPending  CertificateStatus = "pending_validation"
+	StatusIssued   CertificateStatus = "issued"
+	StatusFailed   CertificateStatus = "failed"
+	StatusRenewing CertificateStatus = "renewing"
+	StatusRevoked  CertificateStatus = "revoked"
 )

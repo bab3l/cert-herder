@@ -20,6 +20,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/dns"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/integrationtests"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 func TestIntegration_LEStaging_Directory(t *testing.T) {
@@ -89,20 +90,18 @@ func TestIntegration_LEStaging_DNS01_Certificate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := integrationtests.NewRoute53ClientForAWS(ctx, t)
-	solver := &dns.Route53Solver{
-		API:        svc,
-		HostedZone: zoneID,
+	solver, err := dns.NewRoute53Solver(integrationtests.AWSConfig(ctx, t), []dns.Route53Zone{{Domain: domainName, HostedZoneID: zoneID}})
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	var cleanupPairs [][2]string
+	var cleanUps []func(context.Context) error
 	t.Cleanup(func() {
 		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer ccancel()
-		for i := len(cleanupPairs) - 1; i >= 0; i-- {
-			p := cleanupPairs[i]
-			if err := solver.CleanUp(cctx, p[0], p[1]); err != nil {
-				t.Errorf("cleanup Route53 TXT %q: %v", p[0], err)
+		for _, cleanUp := range cleanUps {
+			if err := cleanUp(cctx); err != nil {
+				t.Errorf("cleanup: %v", err)
 			}
 		}
 	})
@@ -130,12 +129,11 @@ func TestIntegration_LEStaging_DNS01_Certificate(t *testing.T) {
 			t.Fatal(err)
 		}
 		fqdn := "_acme-challenge." + domainName + "."
-		if err := solver.Present(ctx, fqdn, txt); err != nil {
+		cleanUp, err := solver.Present(ctx, []port.DNS01Record{{FQDN: fqdn, Value: txt}})
+		cleanUps = append(cleanUps, cleanUp)
+		if err != nil {
 			t.Fatal(err)
 		}
-		cleanupPairs = append(cleanupPairs, [2]string{fqdn, txt})
-
-		time.Sleep(8 * time.Second)
 
 		if _, err := client.Accept(ctx, chal); err != nil {
 			t.Fatal(err)
@@ -153,7 +151,7 @@ func TestIntegration_LEStaging_DNS01_Certificate(t *testing.T) {
 		t.Fatalf("order status %q, want %q", ready.Status, leacme.StatusReady)
 	}
 
-	csrReq := &domain.CertRequest{Domains: []string{domainName}}
+	csrReq := &domain.Certificate{Domains: []string{domainName}}
 	csrPEM, _, err := certcrypto.GenerateCSR(csrReq, "ec256")
 	if err != nil {
 		t.Fatal(err)

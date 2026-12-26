@@ -13,10 +13,17 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
-func testStore(t *testing.T) *sqlstore.Store {
+// storeAndTenant is a store together with the data of its default tenant.
+type storeAndTenant struct {
+	*sqlstore.Store
+	port.TenantStore
+}
+
+func testStore(t *testing.T) storeAndTenant {
 	t.Helper()
 	db, err := sqlstore.Open("sqlite", "file:"+uuid.NewString()+"?mode=memory&cache=shared")
 	if err != nil {
@@ -26,10 +33,11 @@ func testStore(t *testing.T) *sqlstore.Store {
 	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
-	return sqlstore.New(db, "sqlite")
+	st := sqlstore.New(db, "sqlite")
+	return storeAndTenant{st, st.Tenant(domain.DefaultTenant)}
 }
 
-func enqueue(t *testing.T, st *sqlstore.Store, maxAttempts int) *domain.Job {
+func enqueue(t *testing.T, st storeAndTenant, maxAttempts int) *domain.Job {
 	t.Helper()
 	j := &domain.Job{Kind: "test", SubjectID: uuid.New(), MaxAttempts: maxAttempts, RunAt: time.Now(), RequestedBy: "alice"}
 	if err := st.EnqueueJob(t.Context(), j); err != nil {
@@ -38,7 +46,7 @@ func enqueue(t *testing.T, st *sqlstore.Store, maxAttempts int) *domain.Job {
 	return j
 }
 
-func get(t *testing.T, st *sqlstore.Store, id uuid.UUID) domain.Job {
+func get(t *testing.T, st storeAndTenant, id uuid.UUID) domain.Job {
 	t.Helper()
 	j, err := st.GetJob(t.Context(), id)
 	if err != nil || j == nil {

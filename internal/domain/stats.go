@@ -2,8 +2,8 @@ package domain
 
 import "time"
 
-// CertRequestStatsBreakdown is one inventory bucket (GROUP BY dimensions).
-type CertRequestStatsBreakdown struct {
+// CertificateStatsBreakdown is one inventory bucket (GROUP BY dimensions).
+type CertificateStatsBreakdown struct {
 	ProviderKind  string `json:"provider_kind"`
 	Status        string `json:"status"`
 	ACMEProvider  string `json:"acme_provider,omitempty"`
@@ -11,9 +11,9 @@ type CertRequestStatsBreakdown struct {
 	Count         int64  `json:"count"`
 }
 
-// CertRequestStatsSnapshot is a point-in-time count of certificate requests in storage.
-type CertRequestStatsSnapshot struct {
+// CertificateStatsSnapshot is a point-in-time count of certificates in storage.
+type CertificateStatsSnapshot struct {
 	GeneratedAt time.Time                   `json:"generated_at"`
 	Total       int64                       `json:"total"`
-	Breakdowns  []CertRequestStatsBreakdown `json:"breakdowns"`
+	Breakdowns  []CertificateStatsBreakdown `json:"breakdowns"`
 }

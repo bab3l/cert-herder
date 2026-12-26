@@ -149,7 +149,7 @@ func TestIntegration_ACMEService_LEStaging_DNS01_Postgres_AWSSecretsManager(t *t
 		ContactHintDomain: domainName,
 		AssertIssuer:      assertLEStagingIssuer,
 		UserAgentSuffix:   "le-staging-aws-sm",
-	}, st, []port.CertificateSink{sink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateIssuance, leaf *x509.Certificate, verify []string) {
+	}, st, []port.CertificateSink{sink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string) {
 		secretFullName = awsSecretIDForRequest(prefix, reqID)
 		out, err := smClient.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{
 			SecretId: aws.String(secretFullName),
@@ -244,7 +244,7 @@ func TestIntegration_ACMEService_LEStaging_DNS01_Postgres_AWSACM(t *testing.T) {
 		ContactHintDomain: domainName,
 		AssertIssuer:      assertLEStagingIssuer,
 		UserAgentSuffix:   "le-staging-acm",
-	}, st, []port.CertificateSink{sink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateIssuance, leaf *x509.Certificate, verify []string) {
+	}, st, []port.CertificateSink{sink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string) {
 		arn, err := findACMCertificateARNByRequestTag(ctx, acmClient, reqID)
 		if err != nil {
 			t.Fatal(err)

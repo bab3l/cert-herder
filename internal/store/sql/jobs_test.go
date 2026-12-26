@@ -14,19 +14,11 @@ import (
 )
 
 func TestStore_jobs(t *testing.T) {
-	db, err := Open(dialectSQLite, "file:TestStore_jobs?mode=memory&cache=shared")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := Migrate(t.Context(), db, dialectSQLite); err != nil {
-		t.Fatal(err)
-	}
-	checkJobs(t, New(db, dialectSQLite))
+	checkJobs(t, openTestDB(t))
 }
 
 // checkJobs runs against every supported database.
-func checkJobs(t *testing.T, s *Store) {
+func checkJobs(t *testing.T, s testStore) {
 	t.Helper()
 	ctx := t.Context()
 	must := func(err error) {

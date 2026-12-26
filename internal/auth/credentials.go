@@ -103,7 +103,7 @@ func auditAppendLogin(ctx context.Context, repo port.AuditRepository, actor stri
 	if repo == nil {
 		return nil
 	}
-	return repo.Append(ctx, &domain.AuditEvent{
+	return repo.Append(ctx, domain.DefaultTenant, &domain.AuditEvent{
 		Actor:        actor,
 		Action:       action,
 		ResourceType: "http",

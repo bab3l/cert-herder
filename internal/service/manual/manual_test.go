@@ -40,8 +40,8 @@ func (m *memStore) GetManualCert(_ context.Context, id uuid.UUID) (*domain.Manua
 }
 
 func TestService_GenerateCSR_WrongKind(t *testing.T) {
-	s := NewSQLBacked(&memStore{})
-	_, err := s.GenerateCSR(context.Background(), &domain.CertRequest{
+	s := New(&memStore{})
+	_, err := s.GenerateCSR(context.Background(), &domain.Certificate{
 		ID:           uuid.New(),
 		ProviderKind: domain.ProviderKindACME,
 		Domains:      []string{"x.com"},
@@ -53,9 +53,9 @@ func TestService_GenerateCSR_WrongKind(t *testing.T) {
 
 func TestService_GenerateCSR_OK(t *testing.T) {
 	st := &memStore{}
-	s := NewSQLBacked(st)
+	s := New(st)
 	id := uuid.New()
-	_, err := s.GenerateCSR(context.Background(), &domain.CertRequest{
+	_, err := s.GenerateCSR(context.Background(), &domain.Certificate{
 		ID:           id,
 		ProviderKind: domain.ProviderKindManual,
 		Domains:      []string{"manual.example"},
@@ -70,7 +70,7 @@ func TestService_GenerateCSR_OK(t *testing.T) {
 
 func TestService_StoreUploaded_GetArtifacts(t *testing.T) {
 	st := &memStore{}
-	s := NewSQLBacked(st)
+	s := New(st)
 	id := uuid.New()
 	art := domain.ManualCertArtifacts{
 		CertificatePEM: []byte("CERT"),

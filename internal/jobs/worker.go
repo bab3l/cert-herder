@@ -32,7 +32,7 @@ const (
 )
 
 // Handler does the work of one job kind. Its context is not cancelled at shutdown, and carries
-// the actor who requested the job. It may run more than once for the same job.
+// the actor who requested the job. The job says which tenant it is for. It may run more than once for the same job.
 type Handler func(ctx context.Context, j *domain.Job) error
 
 type permanentError struct{ error }
@@ -58,7 +58,7 @@ func Postpone(err error, at time.Time) error { return retryError{error: err, at:
 
 // Worker claims and runs jobs. Several workers, in one process or many, can share a database.
 type Worker struct {
-	repo     port.JobRepository
+	repo     port.JobRunner
 	handlers map[domain.JobKind]Handler
 	wake     chan struct{}
 	id       string
@@ -67,7 +67,7 @@ type Worker struct {
 }
 
 // NewWorker returns a worker for the given job kinds.
-func NewWorker(repo port.JobRepository, handlers map[domain.JobKind]Handler) *Worker {
+func NewWorker(repo port.JobRunner, handlers map[domain.JobKind]Handler) *Worker {
 	return &Worker{
 		repo: repo, handlers: handlers, wake: make(chan struct{}, 1), id: uuid.NewString(),
 		lease: lease, poll: pollInterval,
@@ -134,6 +134,7 @@ func (w *Worker) run(ctx context.Context, j *domain.Job) {
 		trace.WithAttributes(
 			attribute.String("job.id", j.ID.String()),
 			attribute.String("job.kind", string(j.Kind)),
+			attribute.String("tenant.id", string(j.TenantID)),
 			attribute.String("job.subject_id", j.SubjectID.String()),
 			attribute.Int("job.attempt", j.Attempts),
 		))
@@ -144,7 +145,7 @@ func (w *Worker) run(ctx context.Context, j *domain.Job) {
 	stop()
 
 	settle(j, err, time.Now().UTC())
-	lg := slog.With("job_id", j.ID, "kind", j.Kind, "subject_id", j.SubjectID, "attempt", j.Attempts, "state", j.State)
+	lg := slog.With("job_id", j.ID, "kind", j.Kind, "tenant_id", j.TenantID, "subject_id", j.SubjectID, "attempt", j.Attempts, "state", j.State)
 	if err != nil {
 		span.SetStatus(codes.Error, j.LastError)
 		lg.Warn("job attempt failed", "error", err, "next_attempt", j.RunAt)

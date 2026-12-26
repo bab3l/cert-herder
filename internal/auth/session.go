@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/gomodule/redigo/redis"
 
 	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
 // SessionUserKey is the [scs.SessionManager] string key for the signed-in principal name.
@@ -62,7 +64,7 @@ func WebSessionMiddleware(cfg config.AuthConfig, sessionManager *scs.SessionMana
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user := sessionManager.GetString(r.Context(), SessionUserKey)
 			if user != "" {
-				next.ServeHTTP(w, r.WithContext(WithActor(r.Context(), user)))
+				next.ServeHTTP(w, r.WithContext(withWebUser(r.Context(), user)))
 				return
 			}
 			nextURL := "/web/login?next=" + url.QueryEscape(r.URL.RequestURI())
@@ -71,11 +73,17 @@ func WebSessionMiddleware(cfg config.AuthConfig, sessionManager *scs.SessionMana
 	}
 }
 
+// withWebUser gives every web user the rights of an administrator of the default tenant, until
+// people have roles.
+func withWebUser(ctx context.Context, name string) context.Context {
+	return WithPrincipal(ctx, domain.Principal{TenantID: domain.DefaultTenant, Role: domain.RoleAdmin, Actor: name})
+}
+
 // MiddlewareDisabled allows all requests with actor "anonymous".
 func MiddlewareDisabled() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(WithActor(r.Context(), "anonymous")))
+			next.ServeHTTP(w, r.WithContext(withWebUser(r.Context(), "anonymous")))
 		})
 	}
 }

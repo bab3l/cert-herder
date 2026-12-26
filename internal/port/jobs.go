@@ -13,9 +13,9 @@ import (
 // ErrJobRunning means the subject's job has already started, so a new one was not queued.
 var ErrJobRunning = errors.New("already in progress")
 
-// JobRepository persists background jobs. A subject has at most one unfinished job.
-type JobRepository interface {
-	// EnqueueJob stores j and fills in its ID, state and times. If a job for the subject is
+// JobQueue is one tenant's background jobs. A subject has at most one unfinished job.
+type JobQueue interface {
+	// EnqueueJob stores j and fills in its ID, tenant, state and times. If a job for the subject is
 	// already waiting, that one takes over j's settings and is returned in j. It returns
 	// [ErrJobRunning] if one has started.
 	EnqueueJob(ctx context.Context, j *domain.Job) error
@@ -23,6 +23,10 @@ type JobRepository interface {
 	EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool, error)
 	GetJob(ctx context.Context, id uuid.UUID) (*domain.Job, error)
 	ListJobs(ctx context.Context, subjectID uuid.UUID) ([]domain.Job, error)
+}
+
+// JobRunner is what the worker needs. It covers all tenants; each job names its own.
+type JobRunner interface {
 	// ClaimJob locks the next runnable job until the given time, or returns nil. A job whose
 	// lock has expired is runnable, because its worker must have died.
 	ClaimJob(ctx context.Context, lockedBy string, now, until time.Time) (*domain.Job, error)

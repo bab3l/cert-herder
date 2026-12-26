@@ -6,11 +6,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
-func openTestDB(t *testing.T) *Store {
+// testStore is a store together with the data of its default tenant.
+type testStore = *tenantStore
+
+func newTestStore(db *sqlx.DB, dialect string) testStore {
+	return New(db, dialect).Tenant(domain.DefaultTenant).(*tenantStore)
+}
+
+func openTestDB(t *testing.T) testStore {
 	t.Helper()
 	ctx := t.Context()
 	name := strings.ReplaceAll(t.Name(), "/", "_")
@@ -22,12 +30,12 @@ func openTestDB(t *testing.T) *Store {
 	if err := Migrate(ctx, db, dialectSQLite); err != nil {
 		t.Fatal(err)
 	}
-	return New(db, dialectSQLite)
+	return newTestStore(db, dialectSQLite)
 }
 
-func TestStore_GetCertRequest_NotFound(t *testing.T) {
+func TestStore_GetCertificate_NotFound(t *testing.T) {
 	s := openTestDB(t)
-	got, err := s.GetCertRequest(t.Context(), uuid.New())
+	got, err := s.GetCertificate(t.Context(), uuid.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,43 +44,43 @@ func TestStore_GetCertRequest_NotFound(t *testing.T) {
 	}
 }
 
-func TestStore_UpdateCertRequest(t *testing.T) {
+func TestStore_UpdateCertificate(t *testing.T) {
 	ctx := t.Context()
 	s := openTestDB(t)
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		Name:         "x",
 		ProviderKind: domain.ProviderKindManual,
 		Domains:      []string{"x.com"},
 		Status:       domain.StatusDraft,
 	}
-	if err := s.CreateCertRequest(ctx, req); err != nil {
+	if err := s.CreateCertificate(ctx, req); err != nil {
 		t.Fatal(err)
 	}
 	req.Name = "renamed"
-	req.Status = domain.StatusPending
-	if err := s.UpdateCertRequest(ctx, req); err != nil {
+	req.Status = domain.StatusPending // only SetStatus may change it
+	if err := s.UpdateCertificate(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.GetCertRequest(ctx, req.ID)
+	got, err := s.GetCertificate(ctx, req.ID)
 	if err != nil || got == nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.Name != "renamed" || got.Status != domain.StatusPending {
+	if got.Name != "renamed" || got.Status != domain.StatusDraft {
 		t.Fatalf("%+v", got)
 	}
 }
 
-func TestStore_UpdateCertRequest_NotFound(t *testing.T) {
+func TestStore_UpdateCertificate_NotFound(t *testing.T) {
 	ctx := t.Context()
 	s := openTestDB(t)
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		ID:           uuid.New(),
 		Name:         "ghost",
 		ProviderKind: domain.ProviderKindManual,
 		Domains:      []string{"nope"},
 		Status:       domain.StatusDraft,
 	}
-	if err := s.UpdateCertRequest(ctx, req); err == nil {
+	if err := s.UpdateCertificate(ctx, req); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -80,7 +88,11 @@ func TestStore_UpdateCertRequest_NotFound(t *testing.T) {
 func TestStore_CSRAndManualCert(t *testing.T) {
 	ctx := t.Context()
 	s := openTestDB(t)
-	id := uuid.New()
+	cert := &domain.Certificate{Name: "m", ProviderKind: domain.ProviderKindManual, Domains: []string{"m.test"}, Status: domain.StatusDraft}
+	if err := s.CreateCertificate(ctx, cert); err != nil {
+		t.Fatal(err)
+	}
+	id := cert.ID
 	csr := []byte("-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----")
 	key := []byte("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----")
 	if err := s.SaveCSR(ctx, id, csr, key); err != nil {
@@ -119,11 +131,11 @@ func TestStore_ListRecent_Limit(t *testing.T) {
 			ResourceID:   uuid.NewString(),
 			CreatedAt:    time.Now().UTC().Add(time.Duration(i) * time.Millisecond),
 		}
-		if err := s.Append(ctx, &ev); err != nil {
+		if err := s.Append(ctx, domain.DefaultTenant, &ev); err != nil {
 			t.Fatal(err)
 		}
 	}
-	recent, err := s.ListRecent(ctx, 3)
+	recent, err := s.ListRecent(ctx, domain.DefaultTenant, 3)
 	if err != nil || len(recent) != 3 {
 		t.Fatalf("want 3 got %v %d", err, len(recent))
 	}

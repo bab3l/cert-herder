@@ -3,18 +3,21 @@
 package integrationtests
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
+	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	vaultapi "github.com/hashicorp/vault/api"
-	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
@@ -86,10 +89,7 @@ func contactDomainForACME(domains []string) string {
 	if len(domains) == 0 {
 		return "example.com"
 	}
-	d := domains[0]
-	if strings.HasPrefix(d, "*.") {
-		d = strings.TrimPrefix(d, "*.")
-	}
+	d := strings.TrimPrefix(domains[0], "*.")
 	return strings.TrimSuffix(d, ".")
 }
 
@@ -130,7 +130,7 @@ func openPostgresIntegrationDB(t *testing.T, ctx context.Context) *sqlstore.Stor
 
 // runACMEDNS01WithSinksE2E runs Lego DNS-01 issuance into Postgres, writes to the given sinks, then runs afterIssue
 // (e.g. read back Vault or AWS to assert the sink matches the persisted issuance row).
-func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, o acmeDNSVaultOpts, st *sqlstore.Store, sinks []port.CertificateSink, afterIssue func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateIssuance, leaf *x509.Certificate, verify []string)) {
+func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, o acmeDNSVaultOpts, st *sqlstore.Store, sinks []port.CertificateSink, afterIssue func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string)) {
 	t.Helper()
 	if len(o.Domains) == 0 {
 		t.Fatal("domains required")
@@ -158,25 +158,35 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		ContactEmail: ACMEContactEmail(contactBase),
 		// Stable per process: multiple E2E tests share the same ACME directory row (by URL+EAB);
 		// changing the passphrase between tests would make prior ciphertext undecryptable.
-		AccountKeyPassphrase: "e2e-acme-account-key-passphrase",
-		RenewalPollInterval:  5 * time.Minute,
-		RenewalStaleAfter:    30 * time.Minute,
-		UserAgent:            ua,
-		EABByDirectory:       nil,
+		RenewalPollInterval: 5 * time.Minute,
+		RenewalStaleAfter:   30 * time.Minute,
+		UserAgent:           ua,
+		EABByDirectory:      nil,
 	}
 
-	r53 := NewRoute53ClientForAWS(ctx, t)
-	solver := &dns.Route53Solver{API: r53, HostedZone: zoneID}
-	iss := acme.NewIssuer(solver, nil, st, acmeCfg)
+	// The zone's own domain is not known here, so each name stands in for it.
+	var zones []dns.Route53Zone
+	for _, d := range o.Domains {
+		z := dns.Route53Zone{Domain: strings.TrimPrefix(d, "*."), HostedZoneID: zoneID}
+		if !slices.Contains(zones, z) {
+			zones = append(zones, z)
+		}
+	}
+	solver, err := dns.NewRoute53Solver(AWSConfig(ctx, t), zones)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant := st.Tenant(domain.DefaultTenant)
+	iss := acme.NewIssuer(solver, nil, tenant, acmeCfg)
 	alog := &audit.Logger{Repo: st}
 	svc := &acmesvc.Service{
-		Repo:   st,
-		Issuer: iss,
+		Store:  st,
+		Issuer: func(domain.TenantID) port.Issuer { return iss },
 		Audit:  alog,
 		Sinks:  sinks,
 	}
 
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		Name:           o.RequestName,
 		ProviderKind:   domain.ProviderKindACME,
 		ACMEProvider:   o.Provider,
@@ -185,26 +195,29 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		Status:         domain.StatusDraft,
 		RenewalEnabled: true,
 	}
-	if err := st.CreateCertRequest(ctx, req); err != nil {
+	if err := tenant.CreateCertificate(ctx, req); err != nil {
 		t.Fatal(err)
 	}
 
 	actx := auth.WithActor(ctx, "integration-e2e")
-	if err := svc.IssueACME(actx, req.ID); err != nil {
+	if err := svc.IssueACME(actx, domain.DefaultTenant, req.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	gotReq, err := st.GetCertRequest(ctx, req.ID)
+	gotReq, err := tenant.GetCertificate(ctx, req.ID)
 	if err != nil || gotReq == nil {
-		t.Fatalf("get cert request: %v %+v", err, gotReq)
+		t.Fatalf("get certificate: %v %+v", err, gotReq)
 	}
 	if gotReq.Status != domain.StatusIssued {
-		t.Fatalf("cert request status %q want %q", gotReq.Status, domain.StatusIssued)
+		t.Fatalf("certificate status %q want %q", gotReq.Status, domain.StatusIssued)
 	}
 
-	issRow, err := st.GetLatestIssuance(ctx, req.ID)
+	issRow, err := tenant.GetLatestVersion(ctx, req.ID)
 	if err != nil || issRow == nil {
-		t.Fatalf("latest issuance: %v %+v", err, issRow)
+		t.Fatalf("latest version: %v %+v", err, issRow)
+	}
+	if issRow.PrivateKeyPEM, err = tenant.GetVersionKey(ctx, req.ID, issRow.ID); err != nil {
+		t.Fatal(err)
 	}
 	if len(issRow.LeafPEM) == 0 || len(issRow.PrivateKeyPEM) == 0 {
 		t.Fatal("expected non-empty leaf and private key PEM in database")
@@ -226,104 +239,41 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 
 func runACMEDNS01VaultE2E(t *testing.T, ctx context.Context, zoneID string, o acmeDNSVaultOpts) {
 	t.Helper()
-	RequireTCP(t, "tcp", "127.0.0.1:8200")
 	st := openPostgresIntegrationDB(t, ctx)
+	admin := newVaultAdmin(t)
+	mount := newKVMount(t, admin, "2")
+	dest := newKVDestination(t, newVaultRole(t, admin, mount, nil).client, mount)
 
-	vaultAddr := os.Getenv("VAULT_ADDR")
-	if vaultAddr == "" {
-		vaultAddr = "http://127.0.0.1:8200"
-	}
-	vaultToken := os.Getenv("VAULT_TOKEN")
-	if vaultToken == "" {
-		vaultToken = "integration"
-	}
-	vCfg := vaultapi.DefaultConfig()
-	vCfg.Address = vaultAddr
-	vClient, err := vaultapi.NewClient(vCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vClient.SetToken(vaultToken)
-
-	mount := "kve2e_" + uuid.NewString()[:8]
-	var mounted bool
-	t.Cleanup(func() {
-		if !mounted {
-			return
-		}
-		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer ccancel()
-		if err := vClient.Sys().UnmountWithContext(cctx, mount); err != nil {
-			t.Errorf("vault unmount %q: %v", mount, err)
-		}
-	})
-	_, err = vClient.Logical().WriteWithContext(ctx, "sys/mounts/"+mount, map[string]interface{}{
-		"type":        "kv",
-		"options":     map[string]string{"version": "2"},
-		"description": "acme e2e kv v2",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mounted = true
-
-	vaultRoot := "e2e_" + strings.ReplaceAll(o.RequestName, " ", "_")
-	const pfxPass = "e2e-integration-pfx"
-	vaultSink := storage.NewVaultSink(vClient, mount, vaultRoot, pfxPass)
-
-	runACMEDNS01WithSinksE2E(t, ctx, zoneID, o, st, []port.CertificateSink{vaultSink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, issRow *domain.CertificateIssuance, leafDB *x509.Certificate, verify []string) {
-		readPath := mount + "/data/" + vaultRoot + "/" + reqID.String()
-		sec, err := vClient.Logical().ReadWithContext(ctx, readPath)
+	runACMEDNS01WithSinksE2E(t, ctx, zoneID, o, st, nil, func(t *testing.T, ctx context.Context, reqID uuid.UUID, issRow *domain.CertificateVersion, leafDB *x509.Certificate, _ []string) {
+		path, err := storage.ExpandPath("certs/{name}", storage.PathValues{Name: o.Domains[0]})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sec == nil || sec.Data == nil {
-			t.Fatal("expected vault secret")
-		}
-		data, _ := sec.Data["data"].(map[string]interface{})
-		if data == nil {
-			t.Fatalf("unexpected vault response: %#v", sec.Data)
-		}
-		certStr, _ := data["certificate"].(string)
-		chainStr, _ := data["chain"].(string)
-		keyStr, _ := data["private_key"].(string)
-		pfxB64, _ := data["pfx_base64"].(string)
-		if certStr == "" || keyStr == "" || pfxB64 == "" {
-			t.Fatalf("vault missing PEM or PFX fields: cert=%d chain=%d key=%d pfx=%d",
-				len(certStr), len(chainStr), len(keyStr), len(pfxB64))
-		}
-		if string(issRow.LeafPEM) != certStr {
-			t.Error("vault certificate PEM does not match database issuance leaf PEM")
-		}
-		if string(issRow.ChainPEM) != chainStr {
-			t.Error("vault chain PEM does not match database issuance chain PEM")
-		}
-		if string(issRow.PrivateKeyPEM) != keyStr {
-			t.Error("vault private key PEM does not match database issuance key PEM")
-		}
+		sum := sha256.Sum256(leafDB.Raw)
+		deliverToVault(t, dest, port.DeliveryRequest{
+			Path: path, CertificateID: reqID, VersionID: issRow.ID, Sequence: issRow.Sequence,
+			Names: leafDB.DNSNames, NotAfter: leafDB.NotAfter, Fingerprint: hex.EncodeToString(sum[:]),
+			Certificate: port.StoredCertificate{
+				CertificatePEM: issRow.LeafPEM, ChainPEM: issRow.ChainPEM, PrivateKeyPEM: issRow.PrivateKeyPEM,
+			},
+		}, "1")
 
-		pfxBytes, err := base64.StdEncoding.DecodeString(pfxB64)
+		var got struct {
+			Data struct {
+				Fullchain  string `json:"fullchain"`
+				PrivateKey string `json:"private_key"`
+			} `json:"data"`
+		}
+		vaultDo(t, admin, http.MethodGet, mount+"/data/"+path, nil, &got)
+		pair, err := tls.X509KeyPair([]byte(got.Data.Fullchain), []byte(got.Data.PrivateKey))
 		if err != nil {
 			t.Fatal(err)
 		}
-		privIface, leafPFX, caCerts, err := pkcs12.DecodeChain(pfxBytes, pfxPass)
-		if err != nil {
-			t.Fatalf("decode PFX: %v", err)
+		if !bytes.Equal(pair.Certificate[0], leafDB.Raw) {
+			t.Fatal("vault holds another certificate than the database")
 		}
-		if leafPFX == nil {
-			t.Fatal("PFX decode returned nil leaf certificate")
-		}
-		for _, hn := range verify {
-			if err := leafPFX.VerifyHostname(hn); err != nil {
-				t.Fatalf("PFX VerifyHostname %q: %v", hn, err)
-			}
-		}
-		if privIface == nil {
-			t.Fatal("PFX decode returned nil private key")
-		}
-		_ = caCerts
-		if leafPFX.SerialNumber.Cmp(leafDB.SerialNumber) != 0 {
-			t.Fatalf("PFX leaf serial %v != DB leaf serial %v", leafPFX.SerialNumber, leafDB.SerialNumber)
+		if len(pair.Certificate) < 2 {
+			t.Fatal("fullchain has no intermediate certificate")
 		}
 	})
 }

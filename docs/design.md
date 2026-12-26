@@ -23,6 +23,7 @@ replicas, single sign-on).
 |---|---|---|
 | Internal CA | Built-in CA and Vault PKI, behind one issuer interface | The built-in CA removes the need for Vault; Vault PKI suits sites that already run it |
 | Private keys | cert-herder keeps an encrypted copy | Needed to redeliver, and to serve agents without another secret store |
+| Cryptography | Go's standard library and established libraries only | No home-made ciphers, key derivation, signatures or padding, even for old file formats |
 | Client certificates | Internal CAs only | Let's Encrypt has stopped issuing client-auth certificates and other public CAs are following |
 | Tenants | Isolated in the data model from the start | Adding it later means migrating every table |
 | Work execution | Database-backed job queue | Issuing can outlast an HTTP request and must survive restarts |
@@ -41,12 +42,12 @@ Every row except `tenant` has a `tenant_id`.
 | Certificate | The managed item: names, profile, issuer, owner |
 | Certificate version | One issued or imported certificate with its encrypted key. Never edited |
 | Destination | Where to deliver: Vault KV, AWS, Azure, or the built-in store only |
-| Delivery | State of one version at one destination: pending, delivered, failed, drifted |
+| Delivery | State of one version at one destination: pending, delivered, failed, drifted, superseded |
 | DNS zone | A zone and the credentials used for DNS-01 |
 | Job | A unit of work with lock, attempt count and next attempt time |
 
-The current `cert_requests` and `cert_request_issuances` tables become certificates and
-certificate versions. Existing rows move to the `default` tenant.
+Certificate requests and issuances from older versions became certificates and certificate
+versions of the `default` tenant.
 
 ### Tenant isolation
 

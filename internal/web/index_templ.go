@@ -13,7 +13,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
-func IndexPage(requests []domain.CertRequest, actor string, sessionAuth bool) templ.Component {
+func IndexPage(certs []domain.Certificate, actor string, sessionAuth bool) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
@@ -53,15 +53,15 @@ func IndexPage(requests []domain.CertRequest, actor string, sessionAuth bool) te
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<h1>Certificate requests</h1><p class=\"hint\">Management UI — use the JSON API at <code>/api/v1/</code> with an <a href=\"/web/api-keys\">API key</a> (Bearer or <code>X-API-Key</code>).</p><table><thead><tr><th>Name</th><th>Provider</th><th>Domains</th><th>Status</th><th>Renew</th><th>Sunset (UTC)</th></tr></thead> <tbody id=\"req-rows\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<h1>Certificates</h1><p class=\"hint\">Management UI — use the JSON API at <code>/api/v1/</code> with an <a href=\"/web/api-keys\">API key</a> (Bearer or <code>X-API-Key</code>).</p><table><thead><tr><th>Name</th><th>Provider</th><th>Domains</th><th>Status</th><th>Renew</th><th>Sunset (UTC)</th></tr></thead> <tbody id=\"cert-rows\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = CertRowsPartial(requests).Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = CertRowsPartial(certs).Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "</tbody></table><h2>New request</h2><form hx-post=\"/web/cert-requests\" hx-target=\"#req-rows\" hx-swap=\"afterbegin\" hx-on::after-request=\"this.reset()\"><label>Name <input name=\"name\" required placeholder=\"prod-api\"></label> <label>Domains (comma-separated) <input name=\"domains\" required placeholder=\"api.example.com\"></label> <label>Provider kind <select name=\"provider_kind\"><option value=\"acme\">ACME</option> <option value=\"manual\">Manual / external CA</option></select></label> <label>ACME provider (optional) <input name=\"acme_provider\" placeholder=\"letsencrypt\"></label> <label>Challenge (ACME) <input name=\"challenge_type\" placeholder=\"dns-01\"></label> <button type=\"submit\">Create</button></form></body></html>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "</tbody></table><h2>New certificate</h2><form hx-post=\"/web/certificates\" hx-target=\"#cert-rows\" hx-swap=\"afterbegin\" hx-on::after-request=\"this.reset()\"><label>Name <input name=\"name\" required placeholder=\"prod-api\"></label> <label>Domains (comma-separated) <input name=\"domains\" required placeholder=\"api.example.com\"></label> <label>Provider kind <select name=\"provider_kind\"><option value=\"acme\">ACME</option> <option value=\"manual\">Manual / external CA</option></select></label> <label>ACME provider <input name=\"acme_provider\" value=\"letsencrypt\"></label> <label>Challenge (ACME) <input name=\"challenge_type\" placeholder=\"dns-01\"></label> <button type=\"submit\">Create</button></form></body></html>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

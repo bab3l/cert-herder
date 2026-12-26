@@ -13,18 +13,18 @@ import (
 	"github.com/cert-herder/cert-herder/internal/renewal"
 )
 
-// CertRequestsDesc documents the primary inventory gauge.
-var CertRequestsDesc = prometheus.NewDesc(
-	"cert_herder_cert_requests",
-	"Current number of certificate requests stored, labeled by provider kind, lifecycle status, ACME directory (if any), and challenge type (if any).",
+// CertificatesDesc documents the primary inventory gauge.
+var CertificatesDesc = prometheus.NewDesc(
+	"cert_herder_certificates",
+	"Current number of certificates stored, labeled by provider kind, lifecycle status, ACME directory (if any), and challenge type (if any).",
 	[]string{"provider_kind", "status", "acme_provider", "challenge_type"},
 	nil,
 )
 
-// ACMERenewalWindowDesc counts ACME requests whose latest cert is in the renewal window (same rule as the scheduler).
+// ACMERenewalWindowDesc counts ACME certificates whose latest version is in the renewal window (same rule as the scheduler).
 var ACMERenewalWindowDesc = prometheus.NewDesc(
 	"cert_herder_acme_in_renewal_window",
-	"ACME certificate requests whose latest not_after is within the configured renewal lead (excluding in-flight renewals).",
+	"ACME certificates whose latest not_after is within the configured renewal lead (excluding in-flight renewals).",
 	nil,
 	nil,
 )
@@ -38,18 +38,18 @@ var JobsDesc = prometheus.NewDesc(
 )
 
 type certStatsCollector struct {
-	jobs   port.JobRepository
-	repo   port.CertRequestRepository
+	jobs   port.JobRunner
+	repo   port.SystemRepository
 	policy renewal.Policy
 }
 
 // NewCertStatsCollector builds a Prometheus collector that reads the DB on each scrape.
-func NewCertStatsCollector(repo port.CertRequestRepository, jobs port.JobRepository, policy renewal.Policy) prometheus.Collector {
+func NewCertStatsCollector(repo port.SystemRepository, jobs port.JobRunner, policy renewal.Policy) prometheus.Collector {
 	return &certStatsCollector{repo: repo, jobs: jobs, policy: policy}
 }
 
 func (c *certStatsCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- CertRequestsDesc
+	ch <- CertificatesDesc
 	ch <- ACMERenewalWindowDesc
 	ch <- JobsDesc
 }
@@ -57,14 +57,14 @@ func (c *certStatsCollector) Describe(ch chan<- *prometheus.Desc) {
 func (c *certStatsCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	snap, err := c.repo.CertRequestStats(ctx)
+	snap, err := c.repo.AllCertificateStats(ctx)
 	if err != nil {
-		ch <- prometheus.NewInvalidMetric(CertRequestsDesc, err)
+		ch <- prometheus.NewInvalidMetric(CertificatesDesc, err)
 		return
 	}
 	for _, b := range snap.Breakdowns {
 		ch <- prometheus.MustNewConstMetric(
-			CertRequestsDesc,
+			CertificatesDesc,
 			prometheus.GaugeValue,
 			float64(b.Count),
 			b.ProviderKind,
@@ -73,7 +73,7 @@ func (c *certStatsCollector) Collect(ch chan<- prometheus.Metric) {
 			b.ChallengeType,
 		)
 	}
-	rows, err := c.repo.ListACMERenewalScanRows(ctx)
+	rows, err := c.repo.ListRenewalCandidates(ctx)
 	if err != nil {
 		ch <- prometheus.NewInvalidMetric(ACMERenewalWindowDesc, err)
 		return
@@ -100,7 +100,7 @@ func (c *certStatsCollector) Collect(ch chan<- prometheus.Metric) {
 }
 
 // Handler serves Prometheus text exposition for Grafana or other scrapers.
-func Handler(repo port.CertRequestRepository, jobs port.JobRepository, policy renewal.Policy) http.Handler {
+func Handler(repo port.SystemRepository, jobs port.JobRunner, policy renewal.Policy) http.Handler {
 	reg := prometheus.NewPedanticRegistry()
 	reg.MustRegister(NewCertStatsCollector(repo, jobs, policy))
 	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{})

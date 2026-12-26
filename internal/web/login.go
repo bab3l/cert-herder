@@ -78,7 +78,7 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Session.Put(r.Context(), auth.SessionUserKey, user)
-	_ = h.Audit.Log(r.Context(), domain.AuditEvent{
+	_ = h.Audit.Log(r.Context(), domain.DefaultTenant, domain.AuditEvent{
 		Actor:        user,
 		Action:       domain.AuditLoginSuccess,
 		ResourceType: "http",

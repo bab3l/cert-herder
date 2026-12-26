@@ -9,87 +9,72 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/auth"
+	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
+// webRoles are the roles offered for new keys. A consumer's key is created through the API, which can
+// say for which consumer.
+var webRoles = []domain.Role{domain.RoleViewer, domain.RoleOperator, domain.RoleAdmin}
+
 // ListAPIKeys renders the API key management page.
 func (h *Handlers) ListAPIKeys(w http.ResponseWriter, r *http.Request) {
-	if h.Keys == nil {
-		http.Error(w, "API key store unavailable", http.StatusServiceUnavailable)
+	store := h.begin(w, r, apiauth.CredentialsManage)
+	if store == nil {
 		return
 	}
-	ctx := r.Context()
-	list, err := h.Keys.ListAPIKeys(ctx)
+	list, err := store.ListCredentials(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		fail(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := APIKeysPage(list).Render(ctx, w); err != nil {
+	if err := APIKeysPage(list).Render(r.Context(), w); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
 
 // CreateAPIKey handles new key creation (plaintext shown once in the response).
 func (h *Handlers) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
-	if h.Keys == nil {
-		http.Error(w, "API key store unavailable", http.StatusServiceUnavailable)
+	store := h.begin(w, r, apiauth.CredentialsManage)
+	if store == nil {
 		return
 	}
-	ctx := r.Context()
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
-		return
-	}
-	name := strings.TrimSpace(r.FormValue("name"))
-	expRaw := strings.TrimSpace(r.FormValue("expires_at"))
-	exp, err := parseExpiresAt(expRaw)
-	if err != nil || name == "" {
-		http.Error(w, "name and valid expires_at required (RFC3339 or datetime-local UTC)", http.StatusBadRequest)
-		return
-	}
-	plain, meta, err := h.Keys.CreateAPIKey(ctx, name, exp)
+	exp, err := parseExpiresAt(strings.TrimSpace(r.FormValue("expires_at")))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "valid expires_at required (RFC3339 or datetime-local UTC)", http.StatusBadRequest)
 		return
 	}
-	_ = h.Audit.Log(ctx, domain.AuditEvent{
-		Actor:        auth.Actor(ctx),
-		Action:       domain.AuditAPIKeyCreate,
-		ResourceType: "api_key",
-		ResourceID:   meta.ID.String(),
-		Details:      map[string]string{"name": meta.Name},
-	})
+	c := &domain.Credential{Name: strings.TrimSpace(r.FormValue("name")), Role: domain.Role(r.FormValue("role")), ExpiresAt: exp}
+	plain, err := store.CreateCredential(r.Context(), c)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	h.audit(r, domain.AuditCredentialCreate, "credential", c.ID.String(), map[string]string{"name": c.Name, "role": string(c.Role)})
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := APIKeyCreatedPage(meta.Name, "ch_"+meta.KeyID+".••••", plain).Render(ctx, w); err != nil {
+	if err := APIKeyCreatedPage(c.Name, "ch_"+c.KeyID+".••••", plain).Render(r.Context(), w); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
 
 // RevokeAPIKey marks a key as revoked.
 func (h *Handlers) RevokeAPIKey(w http.ResponseWriter, r *http.Request) {
-	if h.Keys == nil {
-		http.Error(w, "API key store unavailable", http.StatusServiceUnavailable)
+	store := h.begin(w, r, apiauth.CredentialsManage)
+	if store == nil {
 		return
 	}
-	ctx := r.Context()
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "invalid id", http.StatusBadRequest)
 		return
 	}
-	if err := h.Keys.RevokeAPIKey(ctx, id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := store.RevokeCredential(r.Context(), id); err != nil {
+		fail(w, r, err)
 		return
 	}
-	_ = h.Audit.Log(ctx, domain.AuditEvent{
-		Actor:        auth.Actor(ctx),
-		Action:       domain.AuditAPIKeyRevoke,
-		ResourceType: "api_key",
-		ResourceID:   id.String(),
-	})
+	h.audit(r, domain.AuditCredentialRevoke, "credential", id.String(), nil)
 	http.Redirect(w, r, "/web/api-keys", http.StatusSeeOther)
 }
 

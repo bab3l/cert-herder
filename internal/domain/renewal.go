@@ -6,9 +6,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// ACMERenewalScanRow is one ACME-managed request with its latest certificate expiry and policy fields.
-type ACMERenewalScanRow struct {
-	RequestID          uuid.UUID
+// RenewalCandidate is one ACME-managed certificate with its latest certificate expiry and policy fields.
+type RenewalCandidate struct {
+	TenantID           TenantID
+	CertificateID      uuid.UUID
+	Status             CertificateStatus
+	ACMEProvider       ACMEProviderName
 	NotBefore          time.Time
 	NotAfter           time.Time
 	SunsetAt           *time.Time
@@ -18,7 +21,11 @@ type ACMERenewalScanRow struct {
 }
 
 // ShouldRenewACME returns true if the row is due for renewal at now using defaultLead when RenewalLeadSeconds is nil.
-func ShouldRenewACME(r ACMERenewalScanRow, now time.Time, defaultLead time.Duration, staleRenewalBefore time.Time) bool {
+func ShouldRenewACME(r RenewalCandidate, now time.Time, defaultLead time.Duration, staleRenewalBefore time.Time) bool {
+	// The first attempt shows the user what is wrong. More cannot succeed until someone changes it.
+	if r.Status == StatusFailed && !KnownACMEProvider(r.ACMEProvider) {
+		return false
+	}
 	if r.SunsetAt != nil && !now.Before(*r.SunsetAt) {
 		return false
 	}
@@ -39,7 +46,7 @@ func ShouldRenewACME(r ACMERenewalScanRow, now time.Time, defaultLead time.Durat
 
 // renewalLead returns how long before expiry to renew. The lead never covers the whole
 // lifetime, because a new certificate would then be due again immediately.
-func renewalLead(r ACMERenewalScanRow, defaultLead time.Duration) time.Duration {
+func renewalLead(r RenewalCandidate, defaultLead time.Duration) time.Duration {
 	lifetime := r.NotAfter.Sub(r.NotBefore)
 	if r.RenewalLeadSeconds != nil && *r.RenewalLeadSeconds > 0 {
 		lead := time.Duration(*r.RenewalLeadSeconds) * time.Second

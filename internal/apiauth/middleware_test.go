@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
+	"github.com/cert-herder/cert-herder/internal/domain"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
@@ -22,7 +23,9 @@ func TestMiddleware_missingAndValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := sqlstore.New(db, "sqlite")
-	plain, _, err := st.CreateAPIKey(ctx, "t", time.Now().Add(time.Hour))
+	plain, err := st.Tenant(domain.DefaultTenant).CreateCredential(ctx, &domain.Credential{
+		Name: "t", Role: domain.RoleViewer, ExpiresAt: time.Now().Add(time.Hour),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

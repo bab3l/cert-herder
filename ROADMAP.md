@@ -6,11 +6,14 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 
 ## Current state
 
-Working: SQLite/PostgreSQL store, JSON API with API keys, basic web pages, basic/LDAP login, audit
-log, HTTP-01 issuance through ACME, CSR generation, a renewal scheduler.
+Working: SQLite/PostgreSQL store with isolated tenants, JSON API with scoped credentials, basic web
+pages, basic/LDAP login, audit log, HTTP-01 issuing through ACME with a durable job queue, CSR
+generation, renewal scheduler. Consumers, issuers, profiles, zones and destinations can be managed
+through the API, but issuing does not use them yet.
 
-Written and tested as packages, but **not connected to the running service**: Route 53 and Azure
-DNS solvers, and the Vault, AWS Secrets Manager, ACM and Azure Key Vault destinations.
+Written and tested as packages, but **not connected to the running service**: DNS-01 through Route 53,
+ACME Renewal Information, delivery to Vault KV, PEM and PFX import, and the older Azure DNS, Azure Key
+Vault, AWS Secrets Manager and ACM code.
 
 See [docs/design.md](docs/design.md) for the target design.
 
@@ -29,7 +32,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 - [x] Renewal safety: per-request lock, retry backoff, lifetime-aware timing, recovery after a crash
 - [x] Encrypt private keys at rest, with a required master key; new key on renewal by default
 - [x] Login required by default; LDAP over TLS; login rate limit
-- [ ] Tenants, consumers, scoped credentials, issuers, profiles, zones, destinations
+- [x] Tenants, consumers, scoped credentials, issuers, profiles, zones, destinations
 - [x] Durable job queue for issuing
 - [ ] Traces, metrics and logs for jobs and outgoing calls
 - [x] README and configuration reference
@@ -38,8 +41,12 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 - [ ] Route 53 zones, including several zones and apex plus wildcard in one certificate
 - [ ] Vault KV delivery with AppRole login; built-in store with authorised download
-- [ ] ACME Renewal Information; remove Buypass, which no longer issues certificates
+- [ ] ACME Renewal Information
+- [x] Remove Buypass, which no longer issues certificates
 - [ ] PEM and PFX import; bulk import from a directory with dry run and exposed-key tracking
+- [ ] Decode uploaded PFX files in a separate process with a time limit
+- [ ] Limit which hosted zones and roles a tenant's DNS zones may name
+- [ ] Share job workers fairly, so that one tenant's slow CA or destination cannot hold up the others
 - [ ] End-to-end CI test with a local ACME server and Vault
 - [ ] Web pages for certificates, import and failures
 - [ ] Tagged release and container image
@@ -67,6 +74,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 - [ ] ACM (reusing ARNs), AWS Secrets Manager and Azure destinations; Azure DNS
 - [ ] Discovery of existing certificates in Vault and ACM
+- [ ] Import PKCS#7 (`.p7b`) files, using an established library
 - [ ] KMS and Vault Transit master keys; KMS or HSM for CA keys
 - [ ] Delivery to Icinga hosts, Datadog and New Relic; workload identity for agents
 - [ ] Notifications; multi-replica deployment guide

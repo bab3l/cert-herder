@@ -1,0 +1,175 @@
+package acme
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	legoacme "github.com/go-acme/lego/v4/acme"
+	"github.com/go-acme/lego/v4/acme/api"
+	"github.com/go-acme/lego/v4/challenge"
+
+	"github.com/cert-herder/cert-herder/internal/port"
+)
+
+const (
+	validationTimeout = 5 * time.Minute
+	// Cleanup may have to wait for other orders and for throttled DNS requests.
+	cleanupTimeout        = 2 * time.Minute
+	cleanupTimeoutPerName = time.Second
+)
+
+// responder publishes the answers to an order's challenges. The returned function removes them;
+// it is never nil, even with an error.
+type responder interface {
+	Present(ctx context.Context, tasks []task) (cleanUp func(context.Context) error, err error)
+}
+
+type dnsResponder struct{ solver port.DNS01Solver }
+
+func (r dnsResponder) Present(ctx context.Context, tasks []task) (func(context.Context) error, error) {
+	records := make([]port.DNS01Record, 0, len(tasks))
+	for _, t := range tasks {
+		sum := sha256.Sum256([]byte(t.keyAuth))
+		records = append(records, port.DNS01Record{
+			FQDN: "_acme-challenge." + t.domain + ".", Value: base64.RawURLEncoding.EncodeToString(sum[:]),
+		})
+	}
+	return r.solver.Present(ctx, records)
+}
+
+type httpResponder struct{ store port.HTTP01TokenStore }
+
+func (r httpResponder) Present(ctx context.Context, tasks []task) (func(context.Context) error, error) {
+	var tokens []string
+	cleanUp := func(ctx context.Context) error {
+		var errs []error
+		for _, t := range tokens {
+			errs = append(errs, r.store.Delete(ctx, t))
+		}
+		return errors.Join(errs...)
+	}
+	for _, t := range tasks {
+		tokens = append(tokens, t.token)
+		if err := r.store.Put(ctx, t.token, t.keyAuth); err != nil {
+			return cleanUp, fmt.Errorf("%s: %w", t.label, err)
+		}
+	}
+	return cleanUp, nil
+}
+
+// solver answers the CA's challenges for one order. It replaces lego's own, which ignores
+// contexts: that one sleeps between polls, looks up CNAMEs with the system's resolver, and would
+// clean up with a context that may have ended.
+type solver struct {
+	ctx       context.Context
+	core      *api.Core
+	kind      challenge.Type
+	responder responder
+	// validated runs once all names are proven. An error stops the order before it is finalized.
+	validated func() error
+	started   bool
+}
+
+type task struct {
+	domain         string // without "*."
+	label          string
+	token, keyAuth string
+	url            string
+}
+
+// Solve is called by lego between creating the order and finalizing it.
+func (s *solver) Solve(authzs []legoacme.Authorization) error {
+	s.started = true
+	var tasks []task
+	for _, a := range authzs {
+		if a.Status == legoacme.StatusValid {
+			continue
+		}
+		label := challenge.GetTargetedDomain(a)
+		c, err := challenge.FindChallenge(s.kind, a)
+		if err != nil {
+			return fmt.Errorf("%s: the CA does not offer %s: %w", label, s.kind, err)
+		}
+		keyAuth, err := s.core.GetKeyAuthorization(c.Token)
+		if err != nil {
+			return err
+		}
+		tasks = append(tasks, task{domain: a.Identifier.Value, label: label, token: c.Token, keyAuth: keyAuth, url: c.URL})
+	}
+	if len(tasks) > 0 {
+		// No name is submitted unless all are ready: CAs limit failed validations.
+		cleanUp, err := s.responder.Present(s.ctx, tasks)
+		defer s.cleanUp(cleanUp, len(tasks))
+		if err != nil {
+			return fmt.Errorf("publish challenges: %w", err)
+		}
+	}
+	if err := s.validate(tasks); err != nil {
+		return err
+	}
+	return s.validated()
+}
+
+func (s *solver) validate(tasks []task) error {
+	ctx, cancel := context.WithTimeout(s.ctx, validationTimeout)
+	defer cancel()
+	submitted := make([]legoacme.ExtendedChallenge, len(tasks))
+	for i, t := range tasks {
+		var err error
+		if submitted[i], err = s.core.Challenges.New(t.url); err != nil {
+			return fmt.Errorf("submit challenge for %s: %w", t.label, err)
+		}
+	}
+	var failed []error
+	for i, t := range tasks {
+		if err := s.waitValid(ctx, submitted[i]); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", t.label, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func (s *solver) waitValid(ctx context.Context, c legoacme.ExtendedChallenge) error {
+	wait := time.Second
+	if after, err := api.ParseRetryAfter(c.RetryAfter); err == nil {
+		wait = min(max(after, wait), 30*time.Second)
+	}
+	for {
+		a, err := s.core.Authorizations.Get(c.AuthorizationURL)
+		if err != nil {
+			return err
+		}
+		switch a.Status {
+		case legoacme.StatusValid:
+			return nil
+		case legoacme.StatusPending, legoacme.StatusProcessing:
+		default:
+			for _, c := range a.Challenges {
+				if c.Error != nil {
+					return fmt.Errorf("the CA rejected the challenge: %w", c.Err())
+				}
+			}
+			return fmt.Errorf("the authorization is %s", a.Status)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for the CA to validate: %w", ctx.Err())
+		case <-time.After(wait):
+			wait = max(wait, min(wait*3/2, 10*time.Second))
+		}
+	}
+}
+
+// cleanUp runs even when the order's context has ended.
+func (s *solver) cleanUp(remove func(context.Context) error, names int) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), cleanupTimeout+time.Duration(names)*cleanupTimeoutPerName)
+	defer cancel()
+	if err := remove(ctx); err != nil {
+		slog.Warn("could not remove all ACME challenges", "challenge", s.kind, "names", names, "error", err)
+	}
+}

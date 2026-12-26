@@ -35,18 +35,37 @@ recovered. With both, anyone can read them all.
 Put a TLS reverse proxy in front and set `CERT_HERDER_PUBLIC_URL` to the `https://` address, so
 that session cookies are sent only over TLS.
 
-**Stop every replica before upgrading** from a version without key encryption. Older versions
-cannot read encrypted keys and would keep writing plaintext ones.
+**Back up the database and stop every replica before upgrading.** Older versions cannot use the new
+tables, and the upgrade cannot be undone. Keys and issued certificates left behind by a deleted request are kept in tables
+named `orphaned_…`; the log names them at each start until you delete the rows. Keep the tables
+themselves: the service does not start without them.
 
 When stopping, the service waits up to 40 seconds for certificates being issued. Give the container
 a stop timeout of a minute (`docker stop -t 60`, or `stop_grace_period: 1m` in Compose).
 
 ## Issuing
 
-`POST /api/v1/cert-requests/{id}/issue` and `/renew` queue a job and return at once. Follow it at
+`POST /api/v1/certificates/{id}/issue` and `/renew` queue a job and return at once. Follow it at
 `GET /api/v1/jobs/{id}`. A job that fails is retried with growing delays, up to 12 attempts, and a
 job interrupted by a restart is picked up again. Posting again while a job waits for a retry runs
 it immediately.
+
+## Access
+
+Each API key has a role:
+
+| Role | May |
+|---|---|
+| `admin` | do everything, including reading private keys |
+| `operator` | manage certificates, and read the configuration |
+| `viewer` | read everything except private keys and API keys |
+| `consumer` | read the certificates of one consumer, with their private keys |
+
+Create keys in the web interface, or a consumer's key with `POST /api/v1/credentials`. Everyone who
+can log in to the web interface is an administrator. Every private key download is audited.
+
+The API also manages consumers, profiles, issuers, DNS zones and destinations. Issuing does not use
+them yet, apart from the names a consumer or profile permits.
 
 ## Settings
 
@@ -66,18 +85,16 @@ it immediately.
 | `CERT_HERDER_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
 | `CERT_HERDER_DATABASE_URL` | local SQLite file | Database connection |
 | `CERT_HERDER_SESSION_REDIS_ADDR` | in memory | Redis `host:port` for web sessions |
-| `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create at first start; see `.env.example` |
+| `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create once; see `.env.example` |
 | `CERT_HERDER_ACME_CONTACT_EMAIL` | | Contact given to the CA |
-| `CERT_HERDER_ACME_ACCOUNT_KEY_PASSPHRASE` | | Older, optional extra encryption of ACME account keys |
-| `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA; see `.env.example` |
+| `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA, for the default tenant only; see `.env.example` |
 | `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/1.0` | Sent to the CA |
 | `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
 | `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | off | OTLP gRPC `host:port` (unencrypted) |
 | `OTEL_SERVICE_NAME` | `cert-herder` | Service name in telemetry |
 
-The HTTP API is described in [api/openapi.yaml](api/openapi.yaml). Create API keys in the web
-interface.
+The HTTP API is described in [api/openapi.yaml](api/openapi.yaml).
 
 ## Development
 

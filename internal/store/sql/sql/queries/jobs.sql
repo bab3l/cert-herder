@@ -20,6 +20,14 @@ SELECT * FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 SELECT * FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id)
 ORDER BY created_at DESC, id LIMIT 50;
 
+-- name: DeleteQueuedJobs :exec
+DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id) AND state = 'queued';
+
+-- The queries below serve the worker, which acts for every tenant.
+
+-- name: GetClaimedJob :one
+SELECT * FROM jobs WHERE id = sqlc.arg(id) AND locked_by = sqlc.arg(locked_by);
+
 -- name: NextRunnableJobID :one
 SELECT id FROM jobs
 WHERE (state = 'queued' AND run_at <= sqlc.arg(run_at)) OR (state = 'running' AND locked_until <= sqlc.arg(locked_until))

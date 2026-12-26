@@ -15,9 +15,9 @@ func TestShouldRenewACME(t *testing.T) {
 
 	t.Run("due", func(t *testing.T) {
 		na := now.Add(20 * 24 * time.Hour) // expires in 20d < 30d lead
-		r := ACMERenewalScanRow{
-			RequestID: rid,
-			NotAfter:  na,
+		r := RenewalCandidate{
+			CertificateID: rid,
+			NotAfter:      na,
 		}
 		if !ShouldRenewACME(r, now, lead, stale) {
 			t.Fatal("expected due")
@@ -26,7 +26,7 @@ func TestShouldRenewACME(t *testing.T) {
 
 	t.Run("not_due", func(t *testing.T) {
 		na := now.Add(60 * 24 * time.Hour)
-		r := ACMERenewalScanRow{RequestID: rid, NotAfter: na}
+		r := RenewalCandidate{CertificateID: rid, NotAfter: na}
 		if ShouldRenewACME(r, now, lead, stale) {
 			t.Fatal("expected not due")
 		}
@@ -34,7 +34,7 @@ func TestShouldRenewACME(t *testing.T) {
 
 	t.Run("sunset_past", func(t *testing.T) {
 		sun := now.Add(-time.Hour)
-		r := ACMERenewalScanRow{RequestID: rid, NotAfter: now, SunsetAt: &sun}
+		r := RenewalCandidate{CertificateID: rid, NotAfter: now, SunsetAt: &sun}
 		if ShouldRenewACME(r, now, lead, stale) {
 			t.Fatal("expected blocked by sunset")
 		}
@@ -42,8 +42,8 @@ func TestShouldRenewACME(t *testing.T) {
 
 	t.Run("renewal_in_flight", func(t *testing.T) {
 		started := now.Add(-5 * time.Minute)
-		r := ACMERenewalScanRow{
-			RequestID:        rid,
+		r := RenewalCandidate{
+			CertificateID:    rid,
 			NotAfter:         now,
 			RenewalStartedAt: &started,
 		}
@@ -76,7 +76,7 @@ func TestShouldRenewACME_lifetimeAndBackoff(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			now := issued.Add(tc.age)
-			r := ACMERenewalScanRow{NotBefore: issued, NotAfter: issued.Add(tc.life), RenewalLeadSeconds: tc.lead, NextAttemptAt: tc.next}
+			r := RenewalCandidate{NotBefore: issued, NotAfter: issued.Add(tc.life), RenewalLeadSeconds: tc.lead, NextAttemptAt: tc.next}
 			if got := ShouldRenewACME(r, now, 30*day, now.Add(-30*time.Minute)); got != tc.want {
 				t.Fatalf("got %v want %v", got, tc.want)
 			}

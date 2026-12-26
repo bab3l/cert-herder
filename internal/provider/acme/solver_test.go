@@ -1,0 +1,230 @@
+package acme
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/httpchallenge"
+	"github.com/cert-herder/cert-herder/internal/port"
+)
+
+// recorder is a DNS solver that keeps records in memory.
+type recorder struct {
+	mu        sync.Mutex
+	records   []string // name and value
+	added     int
+	onPresent func(ctx context.Context) error
+	onCleanUp func()
+}
+
+func (r *recorder) Present(ctx context.Context, records []port.DNS01Record) (func(context.Context) error, error) {
+	r.mu.Lock()
+	for _, rec := range records {
+		r.records = append(r.records, rec.FQDN+" "+rec.Value)
+	}
+	r.added += len(records)
+	r.mu.Unlock()
+	cleanUp := func(ctx context.Context) error {
+		if r.onCleanUp != nil {
+			r.onCleanUp()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if at, _ := ctx.Deadline(); time.Until(at) < time.Minute+time.Duration(len(records))*time.Second {
+			return errors.New("too little time to clean up")
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.records = slices.DeleteFunc(r.records, func(s string) bool {
+			return slices.ContainsFunc(records, func(rec port.DNS01Record) bool { return s == rec.FQDN+" "+rec.Value })
+		})
+		return nil
+	}
+	if r.onPresent != nil {
+		return cleanUp, r.onPresent(ctx)
+	}
+	return cleanUp, nil
+}
+
+func (r *recorder) check(t *testing.T, added int) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.added != added || len(r.records) != 0 {
+		t.Errorf("%d records added, want %d; left behind: %v", r.added, added, r.records)
+	}
+}
+
+func newTestIssuer(r *recorder) *Issuer {
+	return &Issuer{DNS: r, Accounts: &memAccounts{}, UserAgent: "test"}
+}
+
+func TestIssuer_apexAndWildcard(t *testing.T) {
+	ca, r := newFakeCA(t), &recorder{}
+	names := []string{"example.com", "*.example.com", "example.org"}
+	got, err := newTestIssuer(r).Issue(t.Context(), ca.request(names...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.CertificatePEM) != string(ca.cert) || len(got.PrivateKeyPEM) == 0 {
+		t.Error("not the issued certificate and its key")
+	}
+	r.check(t, 3)
+}
+
+// tokenLog records what is put in a token store.
+type tokenLog struct {
+	*httpchallenge.MemoryStore
+	put []string
+}
+
+func (l *tokenLog) Put(ctx context.Context, token, keyAuth string) error {
+	l.put = append(l.put, token+" "+keyAuth)
+	return l.MemoryStore.Put(ctx, token, keyAuth)
+}
+
+func TestIssuer_http01(t *testing.T) {
+	ca := newFakeCA(t)
+	ca.kind = "http-01"
+	store := &tokenLog{MemoryStore: httpchallenge.NewMemoryStore()}
+	req := ca.request("example.com")
+	req.ChallengeType = domain.ChallengeHTTP01
+	if _, err := (&Issuer{HTTPStore: store, Accounts: &memAccounts{}}).Issue(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.put) != 1 || !strings.HasPrefix(store.put[0], "token0 token0.") {
+		t.Errorf("published %v", store.put)
+	}
+	if _, ok := store.Get(t.Context(), "token0"); ok {
+		t.Error("token left behind")
+	}
+}
+
+func TestIssuer_validationFails(t *testing.T) {
+	ca, r := newFakeCA(t), &recorder{}
+	ca.authzStatus = "invalid"
+	_, err := newTestIssuer(r).Issue(t.Context(), ca.request("example.com", "*.example.com"))
+	if err == nil || !strings.Contains(err.Error(), "*.example.com: the CA rejected") || !strings.Contains(err.Error(), "no TXT record") {
+		t.Fatalf("got %v", err)
+	}
+	r.check(t, 2)
+}
+
+func TestIssuer_presentFails_nothingSubmitted(t *testing.T) {
+	ca := newFakeCA(t)
+	r := &recorder{onPresent: func(context.Context) error { return errors.New("no configured zone contains bad.org") }}
+	_, err := newTestIssuer(r).Issue(t.Context(), ca.request("example.com", "bad.org"))
+	if err == nil || !strings.Contains(err.Error(), "bad.org") {
+		t.Fatalf("got %v", err)
+	}
+	if len(ca.submitted) != 0 {
+		t.Error("submitted a challenge that could not succeed")
+	}
+	r.check(t, 2)
+}
+
+func TestIssuer_cancelled(t *testing.T) {
+	for name, setup := range map[string]func(*fakeCA, *recorder, context.CancelFunc){
+		"while the CA does not answer": func(ca *fakeCA, _ *recorder, cancel context.CancelFunc) {
+			ca.hang = "/order"
+			time.AfterFunc(100*time.Millisecond, cancel)
+		},
+		"while publishing": func(_ *fakeCA, r *recorder, cancel context.CancelFunc) {
+			r.onPresent = func(ctx context.Context) error { cancel(); <-ctx.Done(); return ctx.Err() }
+		},
+		"while validating": func(ca *fakeCA, _ *recorder, cancel context.CancelFunc) {
+			ca.authzStatus = "processing"
+			time.AfterFunc(300*time.Millisecond, cancel)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca, r := newFakeCA(t), &recorder{}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			setup(ca, r, cancel)
+			before := runtime.NumGoroutine()
+			start := time.Now()
+			_, err := newTestIssuer(r).Issue(ctx, ca.request("example.com"))
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v", err)
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("took %s to stop", d)
+			}
+			if ca.finalizeStarted {
+				t.Error("the order went on")
+			}
+			added := 1
+			if ca.hang != "" {
+				added = 0
+			}
+			r.check(t, added)
+			checkGoroutines(t, before)
+		})
+	}
+}
+
+// Once the names are validated the CA may issue, so the certificate must not be thrown away.
+func TestIssuer_cancelledAfterValidation_keepsCertificate(t *testing.T) {
+	for _, when := range []string{"cleanup", "finalize"} {
+		t.Run(when, func(t *testing.T) {
+			ca, r := newFakeCA(t), &recorder{}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if when == "cleanup" {
+				r.onCleanUp = cancel
+			} else {
+				ca.beforeFinalize = cancel
+			}
+			before := runtime.NumGoroutine()
+			got, err := newTestIssuer(r).Issue(ctx, ca.request("example.com"))
+			if err != nil || got == nil {
+				t.Fatalf("lost the certificate: %v", err)
+			}
+			if ctx.Err() == nil {
+				t.Fatal("not cancelled")
+			}
+			r.check(t, 1)
+			checkGoroutines(t, before)
+		})
+	}
+}
+
+// checkGoroutines allows for the test server's own, one or two per connection.
+func checkGoroutines(t *testing.T, before int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for runtime.NumGoroutine() > before {
+		if time.Now().After(deadline) {
+			buf := make([]byte, 1<<16)
+			t.Fatalf("%d goroutines before, %d after:\n%s", before, runtime.NumGoroutine(), buf[:runtime.Stack(buf, true)])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestIssuer_RenewReplacing(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		ca, r := newFakeCA(t), &recorder{}
+		ca.refuseReplaces = refused
+		old := ca.sign([]string{"example.com"}, ca.key.Public())
+		if _, err := newTestIssuer(r).RenewReplacing(t.Context(), ca.request("example.com"), old); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"AQID.AIdlQyE"}
+		if refused {
+			want = append(want, "")
+		}
+		if !slices.Equal(ca.replaces, want) {
+			t.Errorf("refused %v: orders replaced %q, want %q", refused, ca.replaces, want)
+		}
+	}
+}

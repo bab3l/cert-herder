@@ -9,25 +9,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
 func TestAPI_jobs(t *testing.T) {
-	db, err := sqlstore.Open("sqlite", "file:TestAPI_jobs?mode=memory&cache=shared")
-	if err != nil {
+	st := apiTestStore(t)
+	req := &domain.Certificate{Name: "a", ProviderKind: domain.ProviderKindACME, Domains: []string{"a.test"}, Status: domain.StatusDraft}
+	if err := st.Tenant(domain.DefaultTenant).CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
-	st := sqlstore.New(db, "sqlite")
-	req := &domain.CertRequest{Name: "a", ProviderKind: domain.ProviderKindACME, Domains: []string{"a.test"}, Status: domain.StatusDraft}
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	h := (&Handlers{Repo: st, Jobs: st, ACME: &acmesvc.Service{Repo: st, Jobs: st}}).Routes()
+	h := serve(t, st).Config.Handler
 	do := func(method, path string, want int, out any) http.Header {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -42,10 +32,10 @@ func TestAPI_jobs(t *testing.T) {
 		}
 		return w.Header()
 	}
-	base := "/cert-requests/" + req.ID.String()
+	base := "/certificates/" + req.ID.String()
 	var j, again, got jobDTO
 	hdr := do("POST", base+"/issue", http.StatusAccepted, &j)
-	if j.State != "queued" || j.Kind != "cert.issue" || j.CertRequestID != req.ID.String() || hdr.Get("Location") != "/api/v1/jobs/"+j.ID {
+	if j.State != "queued" || j.Kind != "cert.issue" || j.CertificateID != req.ID.String() || hdr.Get("Location") != "/api/v1/jobs/"+j.ID {
 		t.Fatalf("%+v %v", j, hdr)
 	}
 	do("POST", base+"/renew", http.StatusAccepted, &again)
@@ -59,8 +49,8 @@ func TestAPI_jobs(t *testing.T) {
 		t.Fatalf("%+v", list)
 	}
 	missing := uuid.NewString()
-	do("POST", "/cert-requests/"+missing+"/issue", http.StatusNotFound, nil)
-	do("GET", "/cert-requests/"+missing+"/jobs", http.StatusNotFound, nil)
+	do("POST", "/certificates/"+missing+"/issue", http.StatusNotFound, nil)
+	do("GET", "/certificates/"+missing+"/jobs", http.StatusNotFound, nil)
 	do("GET", "/jobs/"+missing, http.StatusNotFound, nil)
 	do("GET", "/jobs/x", http.StatusBadRequest, nil)
 }

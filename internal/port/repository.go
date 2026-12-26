@@ -2,6 +2,7 @@ package port
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -9,21 +10,116 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
-// CertRequestRepository persists certificate requests and related metadata.
-type CertRequestRepository interface {
-	ListCertRequests(ctx context.Context) ([]domain.CertRequest, error)
-	GetCertRequest(ctx context.Context, id uuid.UUID) (*domain.CertRequest, error)
-	CreateCertRequest(ctx context.Context, req *domain.CertRequest) error
-	UpdateCertRequest(ctx context.Context, req *domain.CertRequest) error
-	SetStatus(ctx context.Context, requestID uuid.UUID, status domain.CertRequestStatus) error
-	CertRequestStats(ctx context.Context) (domain.CertRequestStatsSnapshot, error)
-	GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*domain.CertificateIssuance, error)
-	InsertCertificateIssuance(ctx context.Context, iss *domain.CertificateIssuance) error
-	ListACMERenewalScanRows(ctx context.Context) ([]domain.ACMERenewalScanRow, error)
-	// ClaimRenewal takes the per-request issuance lock; false means another worker holds it.
-	ClaimRenewal(ctx context.Context, requestID uuid.UUID, startedAt, staleBefore time.Time) (bool, error)
+var (
+	// ErrNotFound means the tenant has no such object. Reads of one object return nil instead.
+	ErrNotFound = errors.New("not found")
+	// ErrExists means another object already has the name, or another unique value.
+	ErrExists = errors.New("already exists")
+	// ErrInUse means other objects still depend on the one being deleted or changed.
+	ErrInUse = errors.New("still in use")
+	// ErrChanged means an object was changed or deleted after it was read, so an update based on the
+	// old state was refused.
+	ErrChanged = errors.New("changed by someone else in the meantime; read it again and retry")
+	// ErrBadReference means an object refers to one that the tenant does not have.
+	ErrBadReference = errors.New("refers to an object that does not exist")
+	// ErrInvalidCredential means the key is malformed, unknown, expired or revoked.
+	ErrInvalidCredential = errors.New("invalid API key")
+)
+
+// Stores gives access to data one tenant at a time.
+type Stores interface {
+	// Tenant returns the data of one tenant. Take the ID from the authenticated caller or from
+	// stored data, never from request data.
+	Tenant(id domain.TenantID) TenantStore
+}
+
+// TenantStore is all data belonging to one tenant. Its methods cannot see or change other tenants'.
+//
+// Methods that get one object return nil without an error if there is none. Create methods fill in
+// the ID, times and revision. Update methods return [ErrChanged] unless the object still has the
+// revision given.
+type TenantStore interface {
+	CertificateRepository
+	JobQueue
+	ACMEAccountRepository
+	ManualStore
+	CredentialRepository
+	InventoryRepository
+	DeliveryRepository
+	// HTTP01Tokens returns the token store to give to this tenant's issuers.
+	HTTP01Tokens() HTTP01TokenStore
+}
+
+// CertificateRepository persists certificates and their versions.
+type CertificateRepository interface {
+	ListCertificates(ctx context.Context) ([]domain.Certificate, error)
+	GetCertificate(ctx context.Context, id uuid.UUID) (*domain.Certificate, error)
+	CreateCertificate(ctx context.Context, c *domain.Certificate) error
+	// UpdateCertificate stores everything except the status, source and renewal state.
+	UpdateCertificate(ctx context.Context, c *domain.Certificate) error
+	// DeleteCertificate also deletes versions, keys, deliveries and waiting jobs. It returns
+	// [ErrJobRunning] while a job is working on the certificate.
+	DeleteCertificate(ctx context.Context, id uuid.UUID) error
+	SetStatus(ctx context.Context, id uuid.UUID, status domain.CertificateStatus) error
+	CertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
+
+	InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error
+	// ListVersions returns the newest first.
+	ListVersions(ctx context.Context, certificateID uuid.UUID) ([]domain.CertificateVersion, error)
+	GetVersion(ctx context.Context, certificateID, versionID uuid.UUID) (*domain.CertificateVersion, error)
+	GetLatestVersion(ctx context.Context, certificateID uuid.UUID) (*domain.CertificateVersion, error)
+	// GetVersionKey decrypts a version's private key. It returns nil if there is none.
+	GetVersionKey(ctx context.Context, certificateID, versionID uuid.UUID) ([]byte, error)
+	SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at *time.Time) error
+
+	// ClaimRenewal takes the certificate's issuance lock; false means another worker holds it.
+	ClaimRenewal(ctx context.Context, id uuid.UUID, startedAt, staleBefore time.Time) (bool, error)
 	// FinishRenewal releases the lock taken at startedAt and stores retry state.
-	FinishRenewal(ctx context.Context, requestID uuid.UUID, startedAt time.Time, failures int, nextAttempt *time.Time) error
+	FinishRenewal(ctx context.Context, id uuid.UUID, startedAt time.Time, failures int, nextAttempt *time.Time) error
+}
+
+// InventoryRepository persists what certificates are made from and delivered to. Deleting an object
+// that others refer to returns [ErrInUse], and so does changing a consumer's name or a destination's
+// path template while certificates have delivery paths made from it.
+type InventoryRepository interface {
+	ListConsumers(ctx context.Context) ([]domain.Consumer, error)
+	GetConsumer(ctx context.Context, id uuid.UUID) (*domain.Consumer, error)
+	CreateConsumer(ctx context.Context, c *domain.Consumer) error
+	UpdateConsumer(ctx context.Context, c *domain.Consumer) error
+	DeleteConsumer(ctx context.Context, id uuid.UUID) error
+
+	ListProfiles(ctx context.Context) ([]domain.Profile, error)
+	GetProfile(ctx context.Context, id uuid.UUID) (*domain.Profile, error)
+	CreateProfile(ctx context.Context, p *domain.Profile) error
+	UpdateProfile(ctx context.Context, p *domain.Profile) error
+	DeleteProfile(ctx context.Context, id uuid.UUID) error
+
+	// Issuers and destinations are returned with their secrets decrypted.
+	ListIssuers(ctx context.Context) ([]domain.Issuer, error)
+	GetIssuer(ctx context.Context, id uuid.UUID) (*domain.Issuer, error)
+	CreateIssuer(ctx context.Context, i *domain.Issuer) error
+	UpdateIssuer(ctx context.Context, i *domain.Issuer) error
+	DeleteIssuer(ctx context.Context, id uuid.UUID) error
+
+	ListDestinations(ctx context.Context) ([]domain.Destination, error)
+	GetDestination(ctx context.Context, id uuid.UUID) (*domain.Destination, error)
+	CreateDestination(ctx context.Context, d *domain.Destination) error
+	UpdateDestination(ctx context.Context, d *domain.Destination) error
+	DeleteDestination(ctx context.Context, id uuid.UUID) error
+
+	ListDNSZones(ctx context.Context) ([]domain.DNSZone, error)
+	GetDNSZone(ctx context.Context, id uuid.UUID) (*domain.DNSZone, error)
+	CreateDNSZone(ctx context.Context, z *domain.DNSZone) error
+	UpdateDNSZone(ctx context.Context, z *domain.DNSZone) error
+	DeleteDNSZone(ctx context.Context, id uuid.UUID) error
+}
+
+// DeliveryRepository persists the state of certificate versions at destinations.
+type DeliveryRepository interface {
+	// SaveDelivery creates or replaces the delivery of d.VersionID to d.DestinationID.
+	SaveDelivery(ctx context.Context, d *domain.Delivery) error
+	// ListDeliveries returns those of every version of a certificate, newest first.
+	ListDeliveries(ctx context.Context, certificateID uuid.UUID) ([]domain.Delivery, error)
 }
 
 // ACMEAccountRepository stores encrypted ACME account private keys per CA directory (+ optional EAB kid).
@@ -32,22 +128,47 @@ type ACMEAccountRepository interface {
 	SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string, enc []byte) error
 }
 
+// ManualStore keeps CSRs, certificates and private keys for manual workflows.
+type ManualStore interface {
+	SaveCSR(ctx context.Context, certificateID uuid.UUID, csrPEM, keyPEM []byte) error
+	GetCSR(ctx context.Context, certificateID uuid.UUID) ([]byte, error)
+	SaveManualCert(ctx context.Context, certificateID uuid.UUID, art domain.ManualCertArtifacts) error
+	GetManualCert(ctx context.Context, certificateID uuid.UUID) (*domain.ManualCertArtifacts, error)
+}
+
+// CredentialRepository persists a tenant's API credentials.
+type CredentialRepository interface {
+	// CreateCredential fills in the ID, key ID and creation time, and returns the key, which cannot
+	// be read again.
+	CreateCredential(ctx context.Context, c *domain.Credential) (key string, err error)
+	ListCredentials(ctx context.Context) ([]domain.Credential, error)
+	// RevokeCredential returns [ErrNotFound] if the credential is already revoked.
+	RevokeCredential(ctx context.Context, id uuid.UUID) error
+	DeleteCredential(ctx context.Context, id uuid.UUID) error
+}
+
+// CredentialValidator finds out who is calling.
+type CredentialValidator interface {
+	// ValidateCredential returns [ErrInvalidCredential] unless the key may be used now.
+	ValidateCredential(ctx context.Context, rawKey string) (*domain.Principal, error)
+}
+
+// TenantRepository manages tenants themselves.
+type TenantRepository interface {
+	GetTenant(ctx context.Context, id domain.TenantID) (*domain.Tenant, error)
+	ListTenants(ctx context.Context) ([]domain.Tenant, error)
+	CreateTenant(ctx context.Context, t *domain.Tenant) error
+}
+
 // AuditRepository records auditable events.
 type AuditRepository interface {
-	Append(ctx context.Context, ev *domain.AuditEvent) error
-	ListRecent(ctx context.Context, limit int) ([]domain.AuditEvent, error)
+	Append(ctx context.Context, tenant domain.TenantID, ev *domain.AuditEvent) error
+	ListRecent(ctx context.Context, tenant domain.TenantID, limit int) ([]domain.AuditEvent, error)
 }
 
-// ManualCSRStore keeps PEM CSRs (and generated private keys) for manual workflows.
-type ManualCSRStore interface {
-	SaveCSR(ctx context.Context, requestID uuid.UUID, csrPEM, keyPEM []byte) error
-	GetCSR(ctx context.Context, requestID uuid.UUID) ([]byte, error)
-}
-
-// APIKeyRepository persists API keys for /api/v1 authentication.
-type APIKeyRepository interface {
-	CreateAPIKey(ctx context.Context, name string, expiresAt time.Time) (plaintext string, meta domain.APIKey, err error)
-	ListAPIKeys(ctx context.Context) ([]domain.APIKey, error)
-	RevokeAPIKey(ctx context.Context, id uuid.UUID) error
-	ValidateAPIKey(ctx context.Context, rawKey string) (*domain.APIKeyPrincipal, error)
+// SystemRepository reads across all tenants, for the scheduler and metrics.
+type SystemRepository interface {
+	// ListRenewalCandidates leaves out, and logs, a certificate whose data cannot be read.
+	ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error)
+	AllCertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
 }

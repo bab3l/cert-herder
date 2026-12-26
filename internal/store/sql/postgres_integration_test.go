@@ -4,42 +4,41 @@ package sqlstore
 
 import (
 	"context"
+	"errors"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/cert-herder/cert-herder/internal/apikey"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/integrationtests"
+	"github.com/cert-herder/cert-herder/internal/keystore"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
-func TestIntegration_Postgres_MigrateAndCertRequest(t *testing.T) {
-	integrationtests.SkipUnlessEnabled(t)
-	integrationtests.RequireTCP(t, "tcp", "127.0.0.1:5433")
-
-	ctx := context.Background()
-	dsn := "postgres://cert:cert@127.0.0.1:5433/certherder?sslmode=disable"
-	db, err := Open(dialectPostgres, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
+func TestIntegration_Postgres_MigrateAndCertificate(t *testing.T) {
+	ctx := t.Context()
+	db := privateSchema(t)
 	if err := Migrate(ctx, db, dialectPostgres); err != nil {
 		t.Fatal(err)
 	}
-	s := New(db, dialectPostgres)
-	req := &domain.CertRequest{
+	s := newTestStore(db, dialectPostgres)
+	req := &domain.Certificate{
 		Name:         "pg-int",
 		ProviderKind: domain.ProviderKindManual,
 		Domains:      []string{"pg.example"},
 		Status:       domain.StatusDraft,
 	}
-	if err := s.CreateCertRequest(ctx, req); err != nil {
+	if err := s.CreateCertificate(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.GetCertRequest(ctx, req.ID)
+	got, err := s.GetCertificate(ctx, req.ID)
 	if err != nil || got == nil || got.Name != req.Name {
 		t.Fatalf("get: %v %+v", err, got)
 	}
@@ -79,5 +78,124 @@ func TestIntegration_Postgres_Jobs(t *testing.T) {
 	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
 		t.Fatal(err)
 	}
-	checkJobs(t, New(db, dialectPostgres))
+	checkJobs(t, newTestStore(db, dialectPostgres))
+}
+
+func TestIntegration_Postgres_Upgrade(t *testing.T) {
+	checkUpgrade(t, privateSchema(t), dialectPostgres)
+}
+
+func TestIntegration_Postgres_CrossTenant(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestStore(db, dialectPostgres)
+	checkCrossTenant(t, s)
+	checkInventory(t, s)
+	checkDamagedRow(t, s)
+	checkPathRace(t, s)
+}
+
+func TestIntegration_Postgres_Orphans(t *testing.T) {
+	checkOrphans(t, privateSchema(t), dialectPostgres, "SET session_replication_role = replica", "SET session_replication_role = DEFAULT")
+}
+
+// Replicas are separate programs, so this test starts itself several times.
+func TestIntegration_Postgres_ReplicasStartTogether(t *testing.T) {
+	const dsnVar, keysVar, masterVar = "CH_TEST_REPLICA_DSN", "CH_TEST_REPLICA_KEYS", "CH_TEST_REPLICA_MASTER"
+	if dsn := os.Getenv(dsnVar); dsn != "" {
+		db, err := Open(dialectPostgres, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+			t.Fatal(err)
+		}
+		master, err := keystore.ParseMasterKey(os.Getenv(masterVar))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := New(db, dialectPostgres)
+		if _, err := s.EnableEncryption(t.Context(), master); err != nil {
+			t.Fatal(err)
+		}
+		if err := BootstrapAPIKeys(t.Context(), s, os.Getenv(keysVar)); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	db := privateSchema(t)
+	var schema string
+	if err := db.Get(&schema, "SELECT current_schema()"); err != nil {
+		t.Fatal(err)
+	}
+	key, _, _, err := apikey.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	master, err := keystore.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), masterVar+"="+master,
+		dsnVar+"=postgres://cert:cert@127.0.0.1:5433/certherder?sslmode=disable&search_path="+schema,
+		keysVar+`=[{"name":"boot","key":"`+key+`","expires_at":"2099-01-01T00:00:00Z"}]`)
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+			cmd.Env = env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%v: %s", err, out)
+			}
+		})
+	}
+	wg.Wait()
+	if list, err := newTestStore(db, dialectPostgres).ListCredentials(t.Context()); err != nil || len(list) != 1 {
+		t.Errorf("keys %+v %v", list, err)
+	}
+}
+
+// checkPathRace renames a consumer while a certificate is getting a path made from its old name.
+func checkPathRace(t *testing.T, s testStore) {
+	t.Helper()
+	ctx := t.Context()
+	consumer := &domain.Consumer{Name: "race", NamePatterns: []string{"**"}}
+	dest := &domain.Destination{Name: "race", Type: domain.DestinationVaultKV, Config: []byte("{}")}
+	cert := &domain.Certificate{Name: "race", ProviderKind: domain.ProviderKindManual, Domains: []string{"x.test"}, Status: domain.StatusDraft}
+	if err := errors.Join(s.CreateConsumer(ctx, consumer), s.CreateDestination(ctx, dest)); err != nil {
+		t.Fatal(err)
+	}
+	cert.ConsumerID, cert.ConsumerRevision = &consumer.ID, consumer.Revision
+	if err := s.CreateCertificate(ctx, cert); err != nil {
+		t.Fatal(err)
+	}
+	cert.Destinations = []domain.CertificateDestination{{ID: dest.ID, Path: "race/race", Revision: dest.Revision}}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.insertDestinations(ctx, s.queries(tx), cert); err != nil {
+		t.Fatal(err)
+	}
+	renamed := make(chan error, 1)
+	go func() {
+		c := *consumer
+		c.Name = "race2"
+		renamed <- s.UpdateConsumer(context.WithoutCancel(ctx), &c)
+	}()
+	select {
+	case err := <-renamed:
+		t.Fatalf("the rename did not wait: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-renamed; !errors.Is(err, port.ErrInUse) {
+		t.Errorf("got %v", err)
+	}
 }
