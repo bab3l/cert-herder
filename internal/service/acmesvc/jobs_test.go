@@ -99,3 +99,81 @@ func TestService_jobWaitsForRequestLock(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// If a worker dies, or loses the job, after storing the certificate, the next run must not order
+// another one.
+func TestService_jobRunTwice_ordersOnce(t *testing.T) {
+	now := time.Now().UTC()
+	for _, kind := range []domain.JobKind{domain.JobCertIssue, domain.JobCertRenew} {
+		st, id, issued := lockingFixture(t, now)
+		orders := 0
+		s := &Service{Repo: st, Jobs: st, Clock: fixedClock{t: now}, Issuer: &hookIssuer{
+			fakeIssuer: fakeIssuer{issued: issued}, hook: func(context.Context) { orders++ },
+		}}
+		run := func() {
+			t.Helper()
+			j, err := s.Enqueue(t.Context(), id, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := s.JobHandlers(time.Hour)[kind]
+			for range 2 {
+				if err := h(t.Context(), j); err != nil {
+					t.Fatal(err)
+				}
+				_ = st.SetStatus(t.Context(), id, domain.StatusRenewing) // as a crash would leave it
+			}
+			if err := h(t.Context(), j); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run()
+		if orders != 1 {
+			t.Fatalf("%s: %d orders for one job", kind, orders)
+		}
+		req, err := st.GetCertRequest(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.Status != domain.StatusIssued || req.RenewalStartedAt != nil {
+			t.Fatalf("%s: status %q lock %v", kind, req.Status, req.RenewalStartedAt)
+		}
+		run() // a new request does order again
+		if orders != 2 {
+			t.Fatalf("%s: %d orders for two requests", kind, orders)
+		}
+	}
+}
+
+func TestService_panicCountsAsFailure(t *testing.T) {
+	now := time.Now().UTC()
+	st, id, _ := lockingFixture(t, now)
+	s := &Service{Repo: st, Clock: fixedClock{t: now}, Issuer: &hookIssuer{hook: func(context.Context) { panic("boom") }}}
+	if err := s.IssueACME(t.Context(), id); err == nil {
+		t.Fatal("expected an error")
+	}
+	req, err := st.GetCertRequest(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.RenewalFailures != 1 || req.RenewalNextAttemptAt == nil || req.Status != domain.StatusFailed || req.RenewalStartedAt != nil {
+		t.Fatalf("got %+v", req)
+	}
+}
+
+func TestService_jobError_ignoresPastRetryTime(t *testing.T) {
+	now := time.Now().UTC()
+	st, id, _ := lockingFixture(t, now)
+	past := now.Add(-time.Hour)
+	if ok, err := st.ClaimRenewal(t.Context(), id, now, now); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := st.FinishRenewal(t.Context(), id, now, 1, &past); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Repo: st, Clock: fixedClock{t: now}}
+	boom := errors.New("boom")
+	if got := s.jobError(t.Context(), &domain.Job{SubjectID: id}, boom); got != boom {
+		t.Fatalf("expected the default backoff, got %#v", got)
+	}
+}

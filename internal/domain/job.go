@@ -39,9 +39,12 @@ type Job struct {
 	LastError   string
 	RequestedBy string
 	TraceParent string // W3C trace context of the request that queued the job
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	FinishedAt  *time.Time
+	// Baseline is the ID of the newest certificate when the job was requested, or "". A newer one
+	// means the job is already done, even if its result was never stored.
+	Baseline   string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	FinishedAt *time.Time
 }
 
 // JobCount is the number of stored jobs of one kind and state.

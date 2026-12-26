@@ -8,7 +8,6 @@ import (
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/httpchallenge"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
@@ -30,7 +29,7 @@ type AppData interface {
 // returns then waits for jobs already started.
 func Compose(cfg config.Config, st *sqlstore.Store) (http.Handler, func(context.Context) (wait func())) {
 	man := manual.NewSQLBacked(st)
-	tokens := httpchallenge.NewMemoryStore()
+	tokens := st.HTTP01Tokens()
 	alog := &audit.Logger{Repo: st}
 	policy := renewal.NewPolicy(cfg.ACME)
 	clk := clock.Real{}

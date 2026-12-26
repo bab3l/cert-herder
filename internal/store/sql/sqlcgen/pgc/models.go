@@ -82,6 +82,12 @@ type DataKey struct {
 	CreatedAt        string `json:"created_at"`
 }
 
+type Http01Token struct {
+	Token     string `json:"token"`
+	KeyAuth   string `json:"key_auth"`
+	CreatedAt int64  `json:"created_at"`
+}
+
 type Job struct {
 	ID          string `json:"id"`
 	TenantID    string `json:"tenant_id"`
@@ -96,6 +102,7 @@ type Job struct {
 	LastError   string `json:"last_error"`
 	RequestedBy string `json:"requested_by"`
 	TraceParent string `json:"trace_parent"`
+	Baseline    string `json:"baseline"`
 	CreatedAt   int64  `json:"created_at"`
 	UpdatedAt   int64  `json:"updated_at"`
 	FinishedAt  int64  `json:"finished_at"`

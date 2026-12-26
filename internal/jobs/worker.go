@@ -111,7 +111,10 @@ func (w *Worker) loop(ctx context.Context) {
 func (w *Worker) runNext(ctx context.Context) (bool, error) {
 	now := time.Now()
 	// The lock name is unique per claim, so a worker that lost its lock cannot release a later one.
-	j, err := w.repo.ClaimJob(ctx, w.id+"/"+uuid.NewString(), now, now.Add(w.lease))
+	// Not cancelled by shutdown: a claim made but not read back would block the job for a while.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
+	defer cancel()
+	j, err := w.repo.ClaimJob(cctx, w.id+"/"+uuid.NewString(), now, now.Add(w.lease))
 	if err != nil || j == nil {
 		return false, err
 	}
@@ -222,7 +225,10 @@ func (w *Worker) keepLease(ctx context.Context, j *domain.Job) (stop func()) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if ok, err := w.repo.ExtendJob(ctx, &ref, time.Now().Add(w.lease)); ctx.Err() == nil && (err != nil || !ok) {
+				ectx, cancel := context.WithTimeout(ctx, w.lease/4)
+				ok, err := w.repo.ExtendJob(ectx, &ref, time.Now().Add(w.lease))
+				cancel()
+				if ctx.Err() == nil && (err != nil || !ok) {
 					slog.Warn("could not extend job lock", "job_id", ref.ID, "error", err)
 				}
 			}

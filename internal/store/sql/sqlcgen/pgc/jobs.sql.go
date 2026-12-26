@@ -101,7 +101,7 @@ func (q *Queries) ExtendJob(ctx context.Context, arg ExtendJobParams) (int64, er
 }
 
 const getActiveJob = `-- name: GetActiveJob :one
-SELECT id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, created_at, updated_at, finished_at FROM jobs
+SELECT id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, baseline, created_at, updated_at, finished_at FROM jobs
 WHERE tenant_id = $1 AND subject_id = $2 AND state IN ('queued', 'running')
 `
 
@@ -127,6 +127,7 @@ func (q *Queries) GetActiveJob(ctx context.Context, arg GetActiveJobParams) (Job
 		&i.LastError,
 		&i.RequestedBy,
 		&i.TraceParent,
+		&i.Baseline,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
@@ -135,7 +136,7 @@ func (q *Queries) GetActiveJob(ctx context.Context, arg GetActiveJobParams) (Job
 }
 
 const getJob = `-- name: GetJob :one
-SELECT id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, created_at, updated_at, finished_at FROM jobs WHERE tenant_id = $1 AND id = $2
+SELECT id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, baseline, created_at, updated_at, finished_at FROM jobs WHERE tenant_id = $1 AND id = $2
 `
 
 type GetJobParams struct {
@@ -160,6 +161,7 @@ func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (Job, error) {
 		&i.LastError,
 		&i.RequestedBy,
 		&i.TraceParent,
+		&i.Baseline,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
@@ -168,9 +170,9 @@ func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (Job, error) {
 }
 
 const insertJob = `-- name: InsertJob :execrows
-INSERT INTO jobs (id, tenant_id, kind, subject_id, state, max_attempts, run_at, requested_by, trace_parent, created_at, updated_at)
+INSERT INTO jobs (id, tenant_id, kind, subject_id, state, max_attempts, run_at, requested_by, trace_parent, baseline, created_at, updated_at)
 VALUES ($1, $2, $3, $4, 'queued', $5,
-        $6, $7, $8, $9, $10)
+        $6, $7, $8, $9, $10, $11)
 ON CONFLICT DO NOTHING
 `
 
@@ -183,6 +185,7 @@ type InsertJobParams struct {
 	RunAt       int64  `json:"run_at"`
 	RequestedBy string `json:"requested_by"`
 	TraceParent string `json:"trace_parent"`
+	Baseline    string `json:"baseline"`
 	CreatedAt   int64  `json:"created_at"`
 	UpdatedAt   int64  `json:"updated_at"`
 }
@@ -197,6 +200,7 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (int64, er
 		arg.RunAt,
 		arg.RequestedBy,
 		arg.TraceParent,
+		arg.Baseline,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -207,7 +211,7 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (int64, er
 }
 
 const listJobsForSubject = `-- name: ListJobsForSubject :many
-SELECT id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, created_at, updated_at, finished_at FROM jobs WHERE tenant_id = $1 AND subject_id = $2
+SELECT id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, baseline, created_at, updated_at, finished_at FROM jobs WHERE tenant_id = $1 AND subject_id = $2
 ORDER BY created_at DESC, id LIMIT 50
 `
 
@@ -239,6 +243,7 @@ func (q *Queries) ListJobsForSubject(ctx context.Context, arg ListJobsForSubject
 			&i.LastError,
 			&i.RequestedBy,
 			&i.TraceParent,
+			&i.Baseline,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FinishedAt,
@@ -311,8 +316,8 @@ func (q *Queries) ReleaseJob(ctx context.Context, arg ReleaseJobParams) (int64, 
 
 const replaceQueuedJob = `-- name: ReplaceQueuedJob :execrows
 UPDATE jobs SET kind = $1, run_at = $2, attempts = 0, max_attempts = $3,
-    requested_by = $4, trace_parent = $5, updated_at = $6
-WHERE tenant_id = $7 AND subject_id = $8 AND state = 'queued'
+    requested_by = $4, trace_parent = $5, baseline = $6, updated_at = $7
+WHERE tenant_id = $8 AND subject_id = $9 AND state = 'queued'
 `
 
 type ReplaceQueuedJobParams struct {
@@ -321,6 +326,7 @@ type ReplaceQueuedJobParams struct {
 	MaxAttempts int64  `json:"max_attempts"`
 	RequestedBy string `json:"requested_by"`
 	TraceParent string `json:"trace_parent"`
+	Baseline    string `json:"baseline"`
 	UpdatedAt   int64  `json:"updated_at"`
 	TenantID    string `json:"tenant_id"`
 	SubjectID   string `json:"subject_id"`
@@ -333,6 +339,7 @@ func (q *Queries) ReplaceQueuedJob(ctx context.Context, arg ReplaceQueuedJobPara
 		arg.MaxAttempts,
 		arg.RequestedBy,
 		arg.TraceParent,
+		arg.Baseline,
 		arg.UpdatedAt,
 		arg.TenantID,
 		arg.SubjectID,

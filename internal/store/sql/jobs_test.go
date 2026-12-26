@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,19 @@ func checkJobs(t *testing.T, s *Store) {
 			t.Fatal(err)
 		}
 	}
+	tokens := s.HTTP01Tokens()
+	must(tokens.Put(ctx, "tok", "old"))
+	must(tokens.Put(ctx, "tok", "answer"))
+	if v, ok := tokens.Get(ctx, "tok"); !ok || v != "answer" {
+		t.Fatalf("token: %q %v", v, ok)
+	}
+	must(tokens.Delete(ctx, "tok"))
+	for _, k := range []string{"tok", strings.Repeat("x", maxHTTP01Token+1)} {
+		if _, ok := tokens.Get(ctx, k); ok {
+			t.Fatal("unexpected token")
+		}
+	}
+
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	subject := uuid.New()
 	newJob := func(kind domain.JobKind, at time.Time) *domain.Job {
@@ -59,8 +73,9 @@ func checkJobs(t *testing.T, s *Store) {
 
 	// A request made now takes over the waiting job.
 	asked := newJob(domain.JobCertIssue, now)
+	asked.Baseline = "newer"
 	must(s.EnqueueJob(ctx, asked))
-	if asked.ID != waiting.ID || asked.Kind != domain.JobCertIssue {
+	if asked.ID != waiting.ID || asked.Kind != domain.JobCertIssue || asked.Baseline != "newer" {
 		t.Fatalf("got %+v", asked)
 	}
 	first, err := s.ClaimJob(ctx, "w1", now, now.Add(time.Minute))

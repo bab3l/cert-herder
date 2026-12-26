@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,8 +30,9 @@ type RunDeps struct {
 	SetupTelemetry func(ctx context.Context, cfg config.Config) (shutdown func(context.Context) error, err error)
 	OpenDatabase   func(driver, dsn string) (*sqlx.DB, error)
 	Migrate        func(ctx context.Context, db *sqlx.DB, driver string) error
-	RunHTTPServer  func(cfg config.Config, h http.Handler) error
-	NewHandler     func(cfg config.Config, db *sqlx.DB) http.Handler
+	// RunHTTPServer calls drain before it stops serving.
+	RunHTTPServer func(cfg config.Config, h http.Handler, drain func()) error
+	NewHandler    func(cfg config.Config, db *sqlx.DB) http.Handler
 }
 
 func run(deps RunDeps) error {
@@ -90,6 +92,7 @@ func run(deps RunDeps) error {
 	}
 
 	var h http.Handler
+	drain := func() {}
 	if deps.NewHandler != nil {
 		h = deps.NewHandler(cfg, db)
 	} else {
@@ -97,15 +100,16 @@ func run(deps RunDeps) error {
 		h, startBG = app.Compose(cfg, st)
 		bgCtx, bgCancel := context.WithCancel(context.Background())
 		wait := startBG(bgCtx)
-		// Runs before the database is closed.
-		defer func() {
+		drain = sync.OnceFunc(func() {
 			bgCancel()
 			if !waitUpTo(wait, jobShutdownGrace) {
-				slog.Warn("stopped while jobs were running; they will be retried after a restart")
+				slog.Warn("stopping while jobs are running; they will be retried after a restart")
 			}
-		}()
+		})
+		// Also covers a server that failed; runs before the database is closed.
+		defer drain()
 	}
-	return deps.RunHTTPServer(cfg, h)
+	return deps.RunHTTPServer(cfg, h, drain)
 }
 
 // jobShutdownGrace gives running jobs time to finish. Set the container's stop timeout above it.
@@ -141,7 +145,7 @@ func enableEncryption(ctx context.Context, st *sqlstore.Store, cfg config.Config
 	return nil
 }
 
-func defaultRunHTTPServer(cfg config.Config, h http.Handler) error {
+func defaultRunHTTPServer(cfg config.Config, h http.Handler, drain func()) error {
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           h,
@@ -166,6 +170,8 @@ func defaultRunHTTPServer(cfg config.Config, h http.Handler) error {
 	case <-sig:
 	}
 
+	// Jobs first: the CA validates HTTP-01 through this server.
+	drain()
 	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {

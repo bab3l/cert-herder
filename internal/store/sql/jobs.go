@@ -31,7 +31,7 @@ func jobFromRow(r sqlitec.Job) (domain.Job, error) {
 	j := domain.Job{
 		ID: id, Kind: domain.JobKind(r.Kind), SubjectID: subject, State: domain.JobState(r.State),
 		Attempts: int(r.Attempts), MaxAttempts: int(r.MaxAttempts), RunAt: time.UnixMilli(r.RunAt).UTC(),
-		LockedBy: r.LockedBy, LastError: r.LastError, RequestedBy: r.RequestedBy, TraceParent: r.TraceParent,
+		LockedBy: r.LockedBy, LastError: r.LastError, RequestedBy: r.RequestedBy, TraceParent: r.TraceParent, Baseline: r.Baseline,
 		CreatedAt: time.UnixMilli(r.CreatedAt).UTC(), UpdatedAt: time.UnixMilli(r.UpdatedAt).UTC(),
 	}
 	if r.FinishedAt > 0 {
@@ -62,7 +62,7 @@ func (s *Store) EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool, erro
 	p := sqlitec.InsertJobParams{
 		ID: id.String(), TenantID: defaultTenant, Kind: string(j.Kind), SubjectID: j.SubjectID.String(),
 		MaxAttempts: int64(j.MaxAttempts), RunAt: j.RunAt.UnixMilli(), RequestedBy: j.RequestedBy,
-		TraceParent: j.TraceParent, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
+		TraceParent: j.TraceParent, Baseline: j.Baseline, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
 	}
 	var n int64
 	var err error
@@ -86,7 +86,7 @@ func (s *Store) EnqueueJob(ctx context.Context, j *domain.Job) error {
 		}
 		p := sqlitec.ReplaceQueuedJobParams{
 			Kind: string(j.Kind), RunAt: j.RunAt.UnixMilli(), MaxAttempts: int64(j.MaxAttempts),
-			RequestedBy: j.RequestedBy, TraceParent: j.TraceParent, UpdatedAt: time.Now().UnixMilli(),
+			RequestedBy: j.RequestedBy, TraceParent: j.TraceParent, Baseline: j.Baseline, UpdatedAt: time.Now().UnixMilli(),
 			TenantID: defaultTenant, SubjectID: j.SubjectID.String(),
 		}
 		var n int64
