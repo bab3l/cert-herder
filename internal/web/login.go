@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -23,12 +24,15 @@ func (h *Handlers) LoginGET(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const maxLoginBody = 64 << 10
+
 // LoginPOST validates credentials and establishes a session.
 func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	if h.Session == nil || h.AuthCfg.Mode == "disabled" {
 		http.NotFound(w, r)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
@@ -36,6 +40,14 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	user := strings.TrimSpace(r.FormValue("username"))
 	pass := r.FormValue("password")
 	next := safeNext(r.FormValue("next"))
+	if h.Limiter != nil && !h.Limiter.Attempt(r, user) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		if err := LoginPage(next, "Too many failed attempts. Try again in 15 minutes.").Render(r.Context(), w); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
 	auditRepo := port.AuditRepository(nil)
 	if h.Audit != nil {
 		auditRepo = h.Audit.Repo
@@ -43,7 +55,12 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	err := auth.ValidateCredentials(r.Context(), h.AuthCfg, user, pass, auditRepo, h.AuthOpts...)
 	if err != nil {
 		if errors.Is(err, auth.ErrAuthUnavailable) || errors.Is(err, auth.ErrLDAPDown) || errors.Is(err, auth.ErrLDAPMisconfigured) {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			if h.Limiter != nil {
+				h.Limiter.Cancel(r, user)
+			}
+			// The detail may name internal hosts, so it goes to the log only.
+			slog.Error("login backend", "error", err)
+			http.Error(w, "Sign-in is temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -52,6 +69,9 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 		return
+	}
+	if h.Limiter != nil {
+		h.Limiter.Succeeded(r, user)
 	}
 	if err := h.Session.RenewToken(r.Context()); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -80,9 +100,11 @@ func (h *Handlers) LogoutPOST(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/web/login", http.StatusSeeOther)
 }
 
+// safeNext allows only paths on this site. Browsers read a backslash as a slash and drop control
+// characters, so either could turn a path into another host.
 func safeNext(v string) string {
-	v = strings.TrimSpace(v)
-	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
+	bad := strings.ContainsFunc(v, func(c rune) bool { return c == '\\' || c < ' ' || c == 0x7f })
+	if bad || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
 		return "/"
 	}
 	return v

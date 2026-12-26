@@ -1,9 +1,15 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"strings"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/cert-herder/cert-herder/internal/keystore"
 )
@@ -24,13 +30,42 @@ func main() {
 }
 
 func command(args []string) error {
-	if len(args) != 1 || args[0] != "generate-master-key" {
-		return fmt.Errorf("usage: cert-herder [generate-master-key]\nWithout arguments, runs the server")
+	name := ""
+	if len(args) == 1 {
+		name = args[0]
 	}
-	key, err := keystore.GenerateMasterKey()
+	var out string
+	var err error
+	switch name {
+	case "generate-master-key":
+		out, err = keystore.GenerateMasterKey()
+	case "hash-password":
+		out, err = hashPassword(os.Stdin)
+	default:
+		return errors.New(`usage: cert-herder [command]
+
+Without a command, runs the server.
+
+  generate-master-key   print a new key for CERT_HERDER_MASTER_KEY
+  hash-password         read a password from standard input and print its hash
+                        for CERT_HERDER_BASIC_USERS_FILE (lines of username:hash)`)
+	}
 	if err != nil {
 		return err
 	}
-	fmt.Println(key)
+	fmt.Println(out)
 	return nil
+}
+
+func hashPassword(r io.Reader) (string, error) {
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	pw := strings.TrimRight(line, "\r\n")
+	if len(pw) < 12 {
+		return "", errors.New("the password must have at least 12 characters")
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	return string(h), err
 }

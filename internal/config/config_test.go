@@ -75,6 +75,8 @@ func TestLoad_MasterKey(t *testing.T) {
 	t.Setenv("CERT_HERDER_DEV_MODE", "")
 	t.Setenv("CERT_HERDER_MASTER_KEY", "")
 	t.Setenv("CERT_HERDER_MASTER_KEY_FILE", "")
+	t.Setenv("CERT_HERDER_AUTH_MODE", "basic")
+	t.Setenv("CERT_HERDER_BASIC_USERS_FILE", "/users")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected an error without a master key")
 	}
@@ -90,5 +92,42 @@ func TestLoad_MasterKey(t *testing.T) {
 	t.Setenv("CERT_HERDER_MASTER_KEY", "from-env")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected an error when both are set")
+	}
+}
+
+func TestLoad_AuthRules(t *testing.T) {
+	const mode, users, host, tls, dev = "CERT_HERDER_AUTH_MODE", "CERT_HERDER_BASIC_USERS_FILE",
+		"CERT_HERDER_LDAP_HOST", "CERT_HERDER_LDAP_TLS", "CERT_HERDER_DEV_MODE"
+	for name, tc := range map[string]struct {
+		env      map[string]string
+		ok       bool
+		wantPort int
+	}{
+		"login required":            {env: map[string]string{}},
+		"disabled outside dev mode": {env: map[string]string{mode: "disabled"}},
+		"disabled in dev mode":      {env: map[string]string{mode: "disabled", dev: "true"}, ok: true, wantPort: 389},
+		"basic without users file":  {env: map[string]string{mode: "basic"}},
+		"basic":                     {env: map[string]string{mode: "basic", users: "/u"}, ok: true, wantPort: 389},
+		"ldap without host":         {env: map[string]string{mode: "ldap"}},
+		"ldap defaults to starttls": {env: map[string]string{mode: "ldap", host: "h"}, ok: true, wantPort: 389},
+		"ldaps":                     {env: map[string]string{mode: "ldap", host: "h", tls: "ldaps"}, ok: true, wantPort: 636},
+		"plain ldap":                {env: map[string]string{mode: "ldap", host: "h", tls: "none"}},
+		"invalid tls":               {env: map[string]string{mode: "ldap", host: "h", tls: "maybe"}},
+		"invalid dev mode":          {env: map[string]string{mode: "basic", users: "/u", dev: "maybe"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CERT_HERDER_MASTER_KEY", "k")
+			t.Setenv("CERT_HERDER_LDAP_PORT", "")
+			for _, k := range []string{mode, users, host, tls, dev} {
+				t.Setenv(k, tc.env[k])
+			}
+			c, err := Load()
+			if (err == nil) != tc.ok {
+				t.Fatalf("err %v", err)
+			}
+			if tc.ok && c.Auth.LDAPPort != tc.wantPort {
+				t.Fatalf("port %d", c.Auth.LDAPPort)
+			}
+		})
 	}
 }

@@ -24,6 +24,8 @@ type Handlers struct {
 	Session  *scs.SessionManager
 	AuthCfg  config.AuthConfig
 	AuthOpts []auth.MiddlewareOption
+	// Limiter restricts failed logins; nil means no limit.
+	Limiter *auth.LoginLimiter
 }
 
 func (h *Handlers) Routes() chi.Router {

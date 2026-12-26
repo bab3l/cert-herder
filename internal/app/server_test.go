@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/cert-herder/cert-herder/internal/audit"
+	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/httpchallenge"
@@ -159,5 +162,38 @@ func TestNewHandler_metrics(t *testing.T) {
 	}
 	if !strings.Contains(body, "cert_herder_acme_in_renewal_window") {
 		t.Fatalf("metrics body missing renewal window gauge: %s", body)
+	}
+}
+
+func TestNewHandler_loginRequiredAndLimited(t *testing.T) {
+	cfg, st, cleanup := testAppDeps(t)
+	defer cleanup()
+	hash, err := bcrypt.GenerateFromPassword([]byte("right"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Auth.Mode = "basic"
+	h := NewHandler(cfg, st, manual.NewSQLBacked(st), httpchallenge.NewMemoryStore(), &audit.Logger{Repo: st}, nil,
+		renewal.NewPolicy(cfg.ACME), auth.WithBasicUsers(map[string]string{"alice": string(hash)}))
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := do(http.MethodPost, "/web/api-keys", "name=x&expires_at=2099-01-01"); !strings.HasPrefix(w.Header().Get("Location"), "/web/login") {
+		t.Fatalf("API key page open without login: %d", w.Code)
+	}
+	if w := do(http.MethodPost, "/web/login", "username=alice&password=right"); w.Code != http.StatusSeeOther {
+		t.Fatalf("valid login: %d", w.Code)
+	}
+	for range 10 {
+		if w := do(http.MethodPost, "/web/login", "username=alice&password=wrong"); w.Code != http.StatusUnauthorized {
+			t.Fatalf("wrong password: %d", w.Code)
+		}
+	}
+	if w := do(http.MethodPost, "/web/login", "username=alice&password=right"); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("after 10 failures: %d", w.Code)
 	}
 }
