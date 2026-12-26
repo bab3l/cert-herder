@@ -306,6 +306,57 @@ func TestDeniedByPolicy_NoLoginStorm(t *testing.T) {
 	}
 }
 
+func TestFailedLogin_PausesThenRecovers(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		refused bool
+		pause   time.Duration
+	}{{400, true, loginPauseRefused}, {403, true, loginPauseRefused}, {503, false, loginPauseOther}} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			f, c, clk := newFake(t)
+			fail := func(w http.ResponseWriter) bool { vaultError(w, tc.status, "no"); return true }
+			f.loginFail = fail
+			burst := func() {
+				t.Helper()
+				var wg sync.WaitGroup
+				for range 30 {
+					wg.Go(func() {
+						err := get(c, "secret/ok")
+						if err == nil || errors.Is(err, port.ErrRejected) || errors.Is(err, ErrLogin) != tc.refused {
+							t.Errorf("got %v", err)
+						}
+					})
+				}
+				wg.Wait()
+			}
+			burst()
+			burst()
+			wantCounts(t, f, 1, 0)
+			clk.advance(tc.pause - time.Second)
+			burst()
+			wantCounts(t, f, 1, 0)
+			clk.advance(time.Second)
+			burst()
+			wantCounts(t, f, 2, 0)
+
+			// The cause is repaired. A new client works at once, the old one after its pause.
+			f.loginFail = nil
+			fresh := mustNew(t, Config{Address: c.base.String(), AllowHTTP: true, AppRole: c.appRole})
+			wantOK(t, fresh)
+			wantCounts(t, f, 3, 0)
+			clk.advance(tc.pause)
+			wantOK(t, c)
+			wantCounts(t, f, 4, 0)
+
+			// A later failure starts a new pause.
+			f.loginFail = fail
+			f.revokeAll()
+			burst()
+			wantCounts(t, f, 5, 0)
+		})
+	}
+}
+
 func TestStaticToken(t *testing.T) {
 	f, roleClient, clk := newFake(t)
 	f.valid["fixed"] = true
@@ -315,9 +366,12 @@ func TestStaticToken(t *testing.T) {
 	clk.advance(31 * time.Minute)
 	wantOK(t, c)
 	wantCounts(t, f, 0, 1)
+	if err := get(c, "secret/other"); !errors.Is(err, port.ErrRejected) || errors.Is(err, ErrLogin) {
+		t.Fatalf("denied by policy: got %v", err)
+	}
 	f.revokeAll()
 	err := get(c, "secret/ok")
-	if !errors.Is(err, port.ErrRejected) || strings.Contains(err.Error(), "fixed") {
+	if !errors.Is(err, ErrLogin) || errors.Is(err, port.ErrRejected) || strings.Contains(err.Error(), "fixed") {
 		t.Fatalf("got %v", err)
 	}
 	wantCounts(t, f, 0, 1)
@@ -339,14 +393,23 @@ func TestErrorClassification(t *testing.T) {
 		{503, "Vault is sealed", false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { vaultError(w, tc.status, tc.msg) }))
-		// The same rules hold for the login and for the request itself.
 		role := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, AppRole: &AppRole{RoleID: "r", SecretID: testSecretID}})
 		token := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"})
-		for _, c := range []*Client{role, token} {
-			err := get(c, "secret/ok")
-			if err == nil || errors.Is(err, port.ErrRejected) != tc.rejected {
-				t.Errorf("%d %s: got %v, want rejected=%v", tc.status, tc.msg, err, tc.rejected)
+		err := get(role, "secret/ok")
+		if err == nil || errors.Is(err, port.ErrRejected) || errors.Is(err, ErrLogin) != tc.rejected {
+			t.Errorf("login, %d %s: got %v, want login error=%v", tc.status, tc.msg, err, tc.rejected)
+		}
+		var ve *Error
+		if errors.Is(err, ErrLogin) && errors.As(err, &ve) {
+			t.Errorf("login, %d: the status looks like an answer about the path", tc.status)
+		}
+		err = get(token, "secret/ok")
+		if tc.status == 403 { // this server denies lookup-self too, so it is the token
+			if !errors.Is(err, ErrLogin) || errors.Is(err, port.ErrRejected) {
+				t.Errorf("invalid token: got %v", err)
 			}
+		} else if err == nil || errors.Is(err, port.ErrRejected) != tc.rejected || errors.Is(err, ErrLogin) {
+			t.Errorf("%d %s: got %v, want rejected=%v", tc.status, tc.msg, err, tc.rejected)
 		}
 		srv.Close()
 		if err := get(token, "secret/ok"); err == nil || errors.Is(err, port.ErrRejected) {

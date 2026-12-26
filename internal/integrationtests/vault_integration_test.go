@@ -90,9 +90,36 @@ func documentedPolicy(t *testing.T, mount string) string {
 }
 
 type vaultRole struct {
-	admin  *vaultclient.Client
-	auth   string
-	client *vaultclient.Client
+	admin    *vaultclient.Client
+	auth     string
+	client   *vaultclient.Client
+	secretID string
+}
+
+// connect returns a new client that logs in with secretID.
+func (r vaultRole) connect(t *testing.T, secretID string) *vaultclient.Client {
+	t.Helper()
+	var id struct {
+		RoleID string `json:"role_id"`
+	}
+	vaultDo(t, r.admin, http.MethodGet, "auth/"+r.auth+"/role/cert-herder/role-id", nil, &id)
+	c, err := vaultclient.New(vaultclient.Config{
+		Address: vaultAddress(), AllowHTTP: true,
+		AppRole: &vaultclient.AppRole{Mount: r.auth, RoleID: id.RoleID, SecretID: secretID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func (r vaultRole) newSecretID(t *testing.T) string {
+	t.Helper()
+	var id struct {
+		SecretID string `json:"secret_id"`
+	}
+	vaultDo(t, r.admin, http.MethodPost, "auth/"+r.auth+"/role/cert-herder/secret-id", struct{}{}, &id)
+	return id.SecretID
 }
 
 // newVaultRole creates an AppRole with the documented policy and a client that uses it.
@@ -109,20 +136,10 @@ func newVaultRole(t *testing.T, admin *vaultclient.Client, mount string, setting
 		body[k] = v
 	}
 	vaultDo(t, admin, http.MethodPost, role, body, nil)
-	var id struct {
-		RoleID   string `json:"role_id"`
-		SecretID string `json:"secret_id"`
-	}
-	vaultDo(t, admin, http.MethodGet, role+"/role-id", nil, &id)
-	vaultDo(t, admin, http.MethodPost, role+"/secret-id", struct{}{}, &id)
-	c, err := vaultclient.New(vaultclient.Config{
-		Address: vaultAddress(), AllowHTTP: true,
-		AppRole: &vaultclient.AppRole{Mount: auth, RoleID: id.RoleID, SecretID: id.SecretID},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return vaultRole{admin: admin, auth: auth, client: c}
+	r := vaultRole{admin: admin, auth: auth}
+	r.secretID = r.newSecretID(t)
+	r.client = r.connect(t, r.secretID)
+	return r
 }
 
 // tokenCount says how many logins the role has live tokens for.
@@ -332,21 +349,35 @@ func TestIntegration_VaultClient_TokenLifecycle(t *testing.T) {
 	}
 }
 
-func TestIntegration_VaultClient_BadSecretID(t *testing.T) {
+func TestIntegration_VaultClient_SecretIDIsReplaced(t *testing.T) {
 	SkipUnlessEnabled(t)
 	admin := newVaultAdmin(t)
-	auth := enableVault(t, admin, "auth", "approle", map[string]any{"type": "approle"})
-	secretID := uuid.NewString()
-	c, err := vaultclient.New(vaultclient.Config{
-		Address: vaultAddress(), AllowHTTP: true,
-		AppRole: &vaultclient.AppRole{Mount: auth, RoleID: uuid.NewString(), SecretID: secretID},
-	})
+	mount := newKVMount(t, admin, "2")
+	role := newVaultRole(t, admin, mount, map[string]any{"token_ttl": "1h"})
+	// Destroyed, not expired: Vault 1.15 still accepts an expired one for a while.
+	vaultDo(t, admin, http.MethodPost, "auth/"+role.auth+"/role/cert-herder/secret-id/destroy", map[string]string{"secret_id": role.secretID}, nil)
+
+	req := vaultDelivery(t, uuid.New(), "certs/app", 1)
+	d := newKVDestination(t, role.client, mount)
+	for range 10 { // more than Vault allows before it locks the role out
+		_, err := d.Deliver(context.Background(), req)
+		if !errors.Is(err, vaultclient.ErrLogin) || errors.Is(err, port.ErrRejected) || strings.Contains(err.Error(), role.secretID) {
+			t.Fatalf("got %v, want a retryable login error", err)
+		}
+	}
+	deliverToVault(t, newKVDestination(t, role.connect(t, role.newSecretID(t)), mount), req, "1")
+}
+
+func TestIntegration_VaultClient_InvalidStaticToken(t *testing.T) {
+	SkipUnlessEnabled(t)
+	newVaultAdmin(t)
+	c, err := vaultclient.New(vaultclient.Config{Address: vaultAddress(), AllowHTTP: true, Token: "no-such-token"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = c.Do(context.Background(), http.MethodGet, "secret/data/x", nil, nil)
-	if !errors.Is(err, port.ErrRejected) || strings.Contains(err.Error(), secretID) {
-		t.Fatalf("got %v", err)
+	if !errors.Is(err, vaultclient.ErrLogin) || errors.Is(err, port.ErrRejected) {
+		t.Fatalf("got %v, want a retryable login error", err)
 	}
 }
 

@@ -13,6 +13,13 @@ import (
 // login is made only on the suspicion that the token is invalid.
 const suspicionInterval = time.Minute
 
+// After a failed login no other is tried for a while, however many callers need one. A refusal
+// waits longer: repeating it is pointless, and Vault locks a role out after a few.
+const (
+	loginPauseRefused = time.Minute
+	loginPauseOther   = 5 * time.Second
+)
+
 // session is one token. Sessions are replaced, never changed.
 type session struct {
 	token string
@@ -139,6 +146,20 @@ func (c *Client) postpone(s *session) *session {
 }
 
 func (c *Client) login(ctx context.Context) (*session, error) {
+	if c.loginErr != nil && c.now().Before(c.loginAfter) {
+		return nil, c.loginErr
+	}
+	s, err := c.tryLogin(ctx)
+	pause := loginPauseOther
+	if errors.Is(err, port.ErrRejected) {
+		err = loginError(err)
+		pause = loginPauseRefused
+	}
+	c.loginErr, c.loginAfter = err, c.now().Add(pause)
+	return s, err
+}
+
+func (c *Client) tryLogin(ctx context.Context) (*session, error) {
 	start := c.now()
 	body := map[string]string{"role_id": c.appRole.RoleID, "secret_id": c.appRole.SecretID}
 	auth, err := c.send(ctx, "", http.MethodPost, "auth/"+c.appRole.Mount+"/login", body, nil)
@@ -164,11 +185,9 @@ func (c *Client) renew(ctx context.Context, s *session) (*session, error) {
 }
 
 // tokenLost decides whether a 403 means that the token is no longer valid, rather than that a
-// policy denied the request, and if so drops it. Only some Vault versions say which it was.
+// policy denied the request, and if so drops it. Only some Vault versions say which it was. A fixed
+// token cannot be replaced, so losing it is an error.
 func (c *Client) tokenLost(ctx context.Context, s *session, denied error) (bool, error) {
-	if c.appRole == nil {
-		return false, nil
-	}
 	if c.replaced(s) {
 		return true, nil
 	}
@@ -182,6 +201,10 @@ func (c *Client) tokenLost(ctx context.Context, s *session, denied error) (bool,
 		if !isForbidden(err) {
 			return false, err
 		}
+	}
+
+	if c.appRole == nil {
+		return false, loginError(denied)
 	}
 
 	c.mu.Lock()

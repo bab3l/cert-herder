@@ -70,7 +70,7 @@ it once it expires. Use one for development only.
 ## Rotate the secret ID
 
 A role can have several secret IDs, so rotation needs no downtime. With the setup above each one
-expires after 90 days, and deliveries then fail until there is a new one.
+expires after 90 days, and deliveries then wait until there is a new one.
 
 1. Create a new secret ID and note its accessor, which identifies it but cannot be used to log in:
 
@@ -95,6 +95,11 @@ too; the applications using them have to log in again, which cert-herder does by
 vault token revoke -mode=path auth/approle
 ```
 
+After a refused login cert-herder waits a minute before it tries again, unless its configuration
+changes. Vault itself locks a role out for 15 minutes after five refused logins, and then refuses a
+correct secret ID too. An administrator can end that early; the commands are under
+[Problems](#problems).
+
 ## What an entry contains
 
 | Field | Content |
@@ -108,6 +113,8 @@ vault token revoke -mode=path auth/approle
 | `fingerprint` | SHA-256 of the certificate, lower-case hex |
 | `certificate_id`, `version_id` | cert-herder's own identifiers |
 | `sequence` | Number of the version: 1 for a certificate's first, higher for later ones |
+
+Each PEM field that is not empty ends in exactly one newline, so fields can be joined as they are.
 
 There is no PFX: it would hold the same key, next to its own password. Make one where it is needed:
 
@@ -201,9 +208,18 @@ vault kv metadata put -mount=secret -max-versions=2 certs/web-team/www.example.c
 | `permission denied` | The policy does not cover the path. Check that it has `data/` |
 | `preflight capability check returned 403` | The mount does not exist, or the policy covers nothing in it |
 | `is not a KV version 2 mount` | The mount is version 1, another engine, or part of a longer mount path |
-| `invalid role or secret ID` | The secret ID is wrong, expired or destroyed. Create a new one |
+| `vault login failed` | Vault does not accept cert-herder's credentials. With `invalid role or secret ID`, the secret ID is wrong, expired or destroyed: create a new one. Deliveries are tried again, so none are lost |
 | `a newer version of the certificate is already there` | Expected for a late delivery of an old version. After a database restore, or if someone raised `sequence`, delete the entry |
 | `no readable sequence`, `with the same sequence` | See [existing entries](#how-cert-herder-treats-existing-entries) |
 | `Vault is sealed` | Unseal Vault. cert-herder keeps trying |
 | `unexpected redirect` | A standby server answered. Use the address of the load balancer or active server |
 | `certificate signed by unknown authority` | Give cert-herder the CA certificate that signed Vault's certificate |
+
+If Vault has locked the role out, the lock can be removed with the accessor of the auth method and
+the role ID:
+
+```sh
+vault read sys/locked-users
+vault read -field=accessor sys/auth/approle
+vault write -f sys/locked-users/<accessor>/unlock/<role_id>
+```

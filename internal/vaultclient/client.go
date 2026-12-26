@@ -49,7 +49,9 @@ type AppRole struct {
 	SecretID string
 }
 
-// Client calls Vault. It is safe for concurrent use and has nothing to close.
+// Client calls Vault. It is safe for concurrent use and has nothing to close. Share one client
+// between all users of a configuration, so that they share its login, and create a new one when the
+// configuration changes: that also ends the pause after a failed login.
 type Client struct {
 	base      *url.URL
 	namespace string
@@ -63,6 +65,11 @@ type Client struct {
 	pending *refresh
 	// suspected is when a token was last replaced on suspicion, unless that turned out to help.
 	suspected time.Time
+
+	// The last failed login, repeated to callers until loginAfter. Only login uses these, and
+	// logins never overlap.
+	loginErr   error
+	loginAfter time.Time
 }
 
 // New checks cfg without contacting Vault.
@@ -130,7 +137,8 @@ func New(cfg Config) (*Client, error) {
 
 // Do calls path, which is relative to /v1/ and not escaped, and decodes the "data" member of the
 // response into out. Body and out may be nil. An error response is returned as an [*Error]; if it
-// has data, out is filled as well, because KV v2 describes deleted secrets that way.
+// has data, out is filled as well, because KV v2 describes deleted secrets that way. If Vault does
+// not accept the client's credentials, the error wraps [ErrLogin] instead.
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
 	s, err := c.session(ctx)
 	if err != nil {

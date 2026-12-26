@@ -9,6 +9,17 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 )
 
+// ErrLogin means that Vault did not accept the client's own credentials: the login was refused, or
+// a fixed token is no longer valid. It does not wrap [port.ErrRejected], because the same request
+// succeeds once the credentials are replaced or the role is repaired.
+var ErrLogin = errors.New("vault login failed")
+
+// loginError wraps [ErrLogin] only. The cause is reduced to text, so that callers do not mistake
+// its status for an answer about the path they asked for.
+func loginError(cause error) error {
+	return fmt.Errorf("%w: %s", ErrLogin, cause.Error())
+}
+
 // Error is an error response from Vault. It wraps [port.ErrRejected] if repeating the request
 // cannot help.
 type Error struct {
