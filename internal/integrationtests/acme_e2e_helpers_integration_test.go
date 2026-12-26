@@ -88,10 +88,7 @@ func contactDomainForACME(domains []string) string {
 	if len(domains) == 0 {
 		return "example.com"
 	}
-	d := domains[0]
-	if strings.HasPrefix(d, "*.") {
-		d = strings.TrimPrefix(d, "*.")
-	}
+	d := strings.TrimPrefix(domains[0], "*.")
 	return strings.TrimSuffix(d, ".")
 }
 
@@ -240,7 +237,7 @@ func runACMEDNS01VaultE2E(t *testing.T, ctx context.Context, zoneID string, o ac
 		}
 		sum := sha256.Sum256(leafDB.Raw)
 		deliverToVault(t, dest, port.DeliveryRequest{
-			Path: path, CertificateID: reqID, VersionID: issRow.ID,
+			Path: path, CertificateID: reqID, VersionID: issRow.ID, Sequence: 1,
 			Names: leafDB.DNSNames, NotAfter: leafDB.NotAfter, Fingerprint: hex.EncodeToString(sum[:]),
 			Certificate: port.StoredCertificate{
 				CertificatePEM: issRow.LeafPEM, ChainPEM: issRow.ChainPEM, PrivateKeyPEM: issRow.PrivateKeyPEM,

@@ -62,6 +62,8 @@ type kvEntry struct {
 	Fingerprint   string   `json:"fingerprint"`
 	CertificateID string   `json:"certificate_id"`
 	VersionID     string   `json:"version_id"`
+	// Sequence is 0 if the field is missing or not a whole number.
+	Sequence int64 `json:"sequence"`
 }
 
 // kvSecret is the current state of a path. Version is 0 if it was never written.
@@ -80,7 +82,7 @@ func (v *VaultKV) Deliver(ctx context.Context, req port.DeliveryRequest) (port.D
 }
 
 func (v *VaultKV) deliver(ctx context.Context, req port.DeliveryRequest) (port.DeliveryState, error) {
-	want, leaf, err := newKVEntry(req)
+	want, err := newKVEntry(req)
 	if err != nil {
 		return port.DeliveryState{}, fmt.Errorf("%w: %w", err, port.ErrRejected)
 	}
@@ -93,7 +95,7 @@ func (v *VaultKV) deliver(ctx context.Context, req port.DeliveryRequest) (port.D
 			if reflect.DeepEqual(held.entry, want) {
 				return held.state(), nil
 			}
-			if err := mayReplace(held.entry, want, leaf); err != nil {
+			if err := mayReplace(held.entry, want); err != nil {
 				return held.state(), err
 			}
 		}
@@ -122,7 +124,7 @@ func (v *VaultKV) deliver(ctx context.Context, req port.DeliveryRequest) (port.D
 
 // Inspect reports the fingerprint of the certificate that is really stored. It is empty, with a
 // revision, if there is an entry that consumers could not use as delivered: the certificate is
-// unreadable, or the key or full chain does not belong to it.
+// unreadable, the key or full chain does not belong to it, or the sequence is unreadable.
 func (v *VaultKV) Inspect(ctx context.Context, path string) (port.DeliveryState, error) {
 	held, err := v.read(ctx, path)
 	if err != nil {
@@ -186,9 +188,12 @@ func (v *VaultKV) checkMount(ctx context.Context, path string) error {
 	return nil
 }
 
-func newKVEntry(req port.DeliveryRequest) (kvEntry, *x509.Certificate, error) {
+func newKVEntry(req port.DeliveryRequest) (kvEntry, error) {
 	if req.CertificateID == uuid.Nil || req.VersionID == uuid.Nil {
-		return kvEntry{}, nil, errors.New("certificate ID and version ID are required")
+		return kvEntry{}, errors.New("certificate ID and version ID are required")
+	}
+	if req.Sequence < 1 {
+		return kvEntry{}, fmt.Errorf("sequence %d is not positive", req.Sequence)
 	}
 	cert := req.Certificate
 	key := string(cert.PrivateKeyPEM)
@@ -202,20 +207,21 @@ func newKVEntry(req port.DeliveryRequest) (kvEntry, *x509.Certificate, error) {
 		Fingerprint:   req.Fingerprint,
 		CertificateID: req.CertificateID.String(),
 		VersionID:     req.VersionID.String(),
+		Sequence:      req.Sequence,
 	}
 	leaf := e.leaf()
 	switch {
 	case leaf == nil:
-		return kvEntry{}, nil, errors.New("the certificate is not valid PEM")
+		return kvEntry{}, errors.New("the certificate is not valid PEM")
 	case fingerprint(leaf) != req.Fingerprint:
-		return kvEntry{}, nil, errors.New("the fingerprint does not match the certificate")
+		return kvEntry{}, errors.New("the fingerprint does not match the certificate")
 	case !e.intact():
-		return kvEntry{}, nil, errors.New("the private key does not match the certificate")
+		return kvEntry{}, errors.New("the private key does not match the certificate")
 	}
-	return e, leaf, nil
+	return e, nil
 }
 
-func mayReplace(held, want kvEntry, leaf *x509.Certificate) error {
+func mayReplace(held, want kvEntry) error {
 	_, idErr := uuid.Parse(held.CertificateID)
 	_, versionErr := uuid.Parse(held.VersionID)
 	if idErr != nil || versionErr != nil {
@@ -227,11 +233,14 @@ func mayReplace(held, want kvEntry, leaf *x509.Certificate) error {
 	if held.VersionID == want.VersionID {
 		return nil // someone changed it: repair
 	}
-	// Versions are ordered by issue time. A certificate that is not the one recorded was put there
-	// by someone else and says nothing about which version was delivered.
-	heldLeaf := held.leaf()
-	if heldLeaf != nil && fingerprint(heldLeaf) == held.Fingerprint && leaf.NotBefore.Before(heldLeaf.NotBefore) {
-		return ErrSuperseded
+	switch {
+	case held.Sequence < 1:
+		// It could be newer. Redelivering the version it names repairs it.
+		return fmt.Errorf("the entry has no readable sequence, so its age is unknown; redeliver version %s or delete the entry: %w", held.VersionID, port.ErrRejected)
+	case held.Sequence == want.Sequence:
+		return fmt.Errorf("the entry is another version, %s, with the same sequence %d: %w", held.VersionID, held.Sequence, port.ErrRejected)
+	case held.Sequence > want.Sequence:
+		return fmt.Errorf("sequence %d, delivering %d: %w", held.Sequence, want.Sequence, ErrSuperseded)
 	}
 	return nil
 }
@@ -256,9 +265,10 @@ func (e kvEntry) leaf() *x509.Certificate {
 	return c
 }
 
-// intact reports whether the certificate, full chain and private key belong together.
+// intact reports whether the certificate, full chain and private key belong together and the
+// sequence is readable.
 func (e kvEntry) intact() bool {
-	if e.leaf() == nil || e.PrivateKey == nil || e.Fullchain != joinPEM(e.Certificate, e.Chain) {
+	if e.leaf() == nil || e.PrivateKey == nil || e.Sequence < 1 || e.Fullchain != joinPEM(e.Certificate, e.Chain) {
 		return false
 	}
 	if *e.PrivateKey == "" {

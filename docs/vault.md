@@ -107,6 +107,7 @@ vault token revoke -mode=path auth/approle
 | `not_after` | Expiry time, such as `2027-03-01T00:00:00Z` |
 | `fingerprint` | SHA-256 of the certificate, lower-case hex |
 | `certificate_id`, `version_id` | cert-herder's own identifiers |
+| `sequence` | Number of the version: 1 for a certificate's first, higher for later ones |
 
 There is no PFX: it would hold the same key, next to its own password. Make one where it is needed:
 
@@ -170,10 +171,17 @@ otherwise.
 | The same version, changed by someone | Written again |
 | An older version of the same certificate | Replaced |
 | A newer version of the same certificate | Refused |
+| A version of the same certificate whose `sequence` is missing or unreadable, or equal to that of the version being delivered | Refused |
 | Another certificate from cert-herder | Refused |
 | Anything cert-herder did not write | Refused |
 
-Versions of a certificate are compared by the start of their validity. Every write names the KV version
+`sequence` decides which version is newer, not the dates in the certificate, so an older certificate
+can be put back by delivering it as a new version. If `sequence` was damaged, cert-herder cannot
+tell whether it would replace something newer. Delivering the version named in `version_id` again
+repairs the entry; otherwise delete it as described below. Delete it too if cert-herder's database
+was restored from a backup and Vault holds a later version than the database knows.
+
+Every write names the KV version
 it replaces, so a change made at the same moment is noticed and the entry is read again.
 
 To let cert-herder take over a path, first look at what is there, then delete it with
@@ -194,6 +202,8 @@ vault kv metadata put -mount=secret -max-versions=2 certs/web-team/www.example.c
 | `preflight capability check returned 403` | The mount does not exist, or the policy covers nothing in it |
 | `is not a KV version 2 mount` | The mount is version 1, another engine, or part of a longer mount path |
 | `invalid role or secret ID` | The secret ID is wrong, expired or destroyed. Create a new one |
+| `a newer version of the certificate is already there` | Expected for a late delivery of an old version. After a database restore, or if someone raised `sequence`, delete the entry |
+| `no readable sequence`, `with the same sequence` | See [existing entries](#how-cert-herder-treats-existing-entries) |
 | `Vault is sealed` | Unseal Vault. cert-herder keeps trying |
 | `unexpected redirect` | A standby server answered. Use the address of the load balancer or active server |
 | `certificate signed by unknown authority` | Give cert-herder the CA certificate that signed Vault's certificate |
