@@ -15,6 +15,7 @@ import (
 )
 
 func TestRun_InvalidDBDriver(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
 	t.Setenv("CERT_HERDER_DB_DRIVER", "mysql")
 	err := run(RunDeps{})
 	if err == nil {
@@ -26,6 +27,7 @@ func TestRun_InvalidDBDriver(t *testing.T) {
 }
 
 func TestRun_OpenDatabaseFails(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
 	err := run(RunDeps{
 		OpenDatabase: func(_, _ string) (*sqlx.DB, error) { return nil, errors.New("db down") },
 	})
@@ -35,6 +37,7 @@ func TestRun_OpenDatabaseFails(t *testing.T) {
 }
 
 func TestRun_MigrateFails(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
 	err := run(RunDeps{
 		OpenDatabase: func(driver, dsn string) (*sqlx.DB, error) {
 			return sqlstore.Open("sqlite", "file:mem_migrate_fail?mode=memory&cache=shared")
@@ -47,6 +50,7 @@ func TestRun_MigrateFails(t *testing.T) {
 }
 
 func TestRun_BootstrapFails(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
 	t.Setenv("CERT_HERDER_API_BOOTSTRAP_JSON", "{")
 	t.Cleanup(func() { t.Setenv("CERT_HERDER_API_BOOTSTRAP_JSON", "") })
 	err := run(RunDeps{
@@ -60,6 +64,7 @@ func TestRun_BootstrapFails(t *testing.T) {
 }
 
 func TestRun_HTTPServerUsesInjectedHandler(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
 	var sawAddr string
 	// Isolate from default file:cert-herder.db, which races with other packages under -race.
 	memDSN := "file:mem_" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"

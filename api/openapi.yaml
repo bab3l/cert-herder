@@ -314,7 +314,7 @@ paths:
   /api/v1/cert-requests/{id}/renew:
     post:
       tags: [CertificateRequests]
-      summary: Renew ACME certificate now (reuses stored private key)
+      summary: Renew ACME certificate now (with a new private key)
       operationId: postCertRequestRenew
       security:
         - ApiKeyAuth: []

@@ -167,7 +167,7 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 
 	r53 := NewRoute53ClientForAWS(ctx, t)
 	solver := &dns.Route53Solver{API: r53, HostedZone: zoneID}
-	iss := acme.NewIssuer(st, solver, nil, st, acmeCfg)
+	iss := acme.NewIssuer(solver, nil, st, acmeCfg)
 	alog := &audit.Logger{Repo: st}
 	svc := &acmesvc.Service{
 		Repo:   st,

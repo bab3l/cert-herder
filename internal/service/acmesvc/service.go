@@ -49,7 +49,7 @@ func (s *Service) IssueACME(ctx context.Context, id uuid.UUID) error {
 	return s.runObtain(ctx, id, false, nil)
 }
 
-// RenewACME renews using the stored certificate private key.
+// RenewACME replaces the certificate, with a new private key.
 func (s *Service) RenewACME(ctx context.Context, id uuid.UUID) error {
 	return s.runObtain(ctx, id, true, nil)
 }

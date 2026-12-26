@@ -20,7 +20,6 @@ type GetACMEAccountByDirectoryParams struct {
 	EabKid       string `json:"eab_kid"`
 }
 
-// Hand-maintained sqlcgen: internal/store/sql/sqlcgen/*/acme_accounts.sql.go
 func (q *Queries) GetACMEAccountByDirectory(ctx context.Context, arg GetACMEAccountByDirectoryParams) (AcmeAccount, error) {
 	row := q.db.QueryRowContext(ctx, getACMEAccountByDirectory, arg.DirectoryUrl, arg.EabKid)
 	var i AcmeAccount

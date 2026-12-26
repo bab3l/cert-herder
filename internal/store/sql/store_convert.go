@@ -167,15 +167,16 @@ func domainAPIKeyFromList(id, name, kid, exp string, rev sql.NullString, created
 
 func issuanceFromSQLite(i sqlitec.CertRequestIssuance) (domain.CertificateIssuance, error) {
 	return issuanceFromRow(i.ID, i.RequestID, i.NotBefore, i.NotAfter,
-		i.LeafPem, i.ChainPem, i.PrivateKeyPem, i.ProviderKind, i.AcmeProvider, i.CustomAcmeUrl, i.ChallengeType, i.CreatedAt)
+		i.LeafPem, i.ChainPem, i.ProviderKind, i.AcmeProvider, i.CustomAcmeUrl, i.ChallengeType, i.CreatedAt)
 }
 
 func issuanceFromPG(i pgc.CertRequestIssuance) (domain.CertificateIssuance, error) {
 	return issuanceFromRow(i.ID, i.RequestID, i.NotBefore, i.NotAfter,
-		i.LeafPem, i.ChainPem, i.PrivateKeyPem, i.ProviderKind, i.AcmeProvider, i.CustomAcmeUrl, i.ChallengeType, i.CreatedAt)
+		i.LeafPem, i.ChainPem, i.ProviderKind, i.AcmeProvider, i.CustomAcmeUrl, i.ChallengeType, i.CreatedAt)
 }
 
-func issuanceFromRow(idStr, reqID, nb, na, leaf, chain, key, pk string, acme, custom, chal sql.NullString, created string) (domain.CertificateIssuance, error) {
+// issuanceFromRow leaves PrivateKeyPEM empty; the store decrypts it separately.
+func issuanceFromRow(idStr, reqID, nb, na, leaf, chain, pk string, acme, custom, chal sql.NullString, created string) (domain.CertificateIssuance, error) {
 	var out domain.CertificateIssuance
 	var err error
 	out.ID, err = uuid.Parse(idStr)
@@ -196,7 +197,6 @@ func issuanceFromRow(idStr, reqID, nb, na, leaf, chain, key, pk string, acme, cu
 	}
 	out.LeafPEM = []byte(leaf)
 	out.ChainPEM = []byte(chain)
-	out.PrivateKeyPEM = []byte(key)
 	out.ProviderKind = domain.ProviderKind(pk)
 	if acme.Valid {
 		out.ACMEProvider = domain.ACMEProviderName(acme.String)

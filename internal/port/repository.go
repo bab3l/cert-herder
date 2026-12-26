@@ -9,11 +9,6 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
-// LatestIssuanceReader loads the most recent issuance for a request (e.g. ACME renew key material).
-type LatestIssuanceReader interface {
-	GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*domain.CertificateIssuance, error)
-}
-
 // CertRequestRepository persists certificate requests and related metadata.
 type CertRequestRepository interface {
 	ListCertRequests(ctx context.Context) ([]domain.CertRequest, error)

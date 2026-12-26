@@ -15,6 +15,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/app"
 	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/keystore"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
@@ -72,6 +73,9 @@ func run(deps RunDeps) error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	st := sqlstore.New(db, cfg.DBDriver)
+	if err := enableEncryption(ctx, st, cfg); err != nil {
+		return fmt.Errorf("key encryption: %w", err)
+	}
 	if err := sqlstore.BootstrapAPIKeys(ctx, st, cfg.APIBootstrapJSON); err != nil {
 		return fmt.Errorf("api key bootstrap: %w", err)
 	}
@@ -87,6 +91,25 @@ func run(deps RunDeps) error {
 		startBG(schedCtx)
 	}
 	return deps.RunHTTPServer(cfg, h)
+}
+
+func enableEncryption(ctx context.Context, st *sqlstore.Store, cfg config.Config) error {
+	if cfg.MasterKey == "" {
+		slog.Warn("DEVELOPMENT MODE: private keys are stored unencrypted")
+		return nil
+	}
+	master, err := keystore.ParseMasterKey(cfg.MasterKey)
+	if err != nil {
+		return err
+	}
+	n, err := st.EnableEncryption(ctx, master)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		slog.Warn("encrypted private keys that were stored in plaintext; older database backups still contain them", "count", n)
+	}
+	return nil
 }
 
 func defaultRunHTTPServer(cfg config.Config, h http.Handler) error {
