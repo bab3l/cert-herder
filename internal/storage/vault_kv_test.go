@@ -322,6 +322,41 @@ func TestVaultKV_LeavesOtherEntriesAlone(t *testing.T) {
 	}
 }
 
+func TestVaultKV_PEMFieldsCanBeJoined(t *testing.T) {
+	for name, end := range map[string]string{"no newline": "", "one": "\n", "several": "\n\n\n", "CRLF": "\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			f, d := newFakeKV(t)
+			req := testDelivery(t, uuid.New(), 1)
+			want := req.Certificate
+			withEnd := func(b []byte) []byte { return append([]byte(strings.TrimSpace(string(b))), end...) }
+			req.Certificate.CertificatePEM = withEnd(want.CertificatePEM)
+			req.Certificate.ChainPEM = withEnd(want.ChainPEM)
+			req.Certificate.PrivateKeyPEM = withEnd(want.PrivateKeyPEM)
+
+			// An entry written before the fields were normalised.
+			old := map[string]any{
+				"certificate": string(req.Certificate.CertificatePEM), "chain": string(req.Certificate.ChainPEM),
+				"private_key": string(req.Certificate.PrivateKeyPEM), "names": req.Names,
+				"fullchain": string(req.Certificate.CertificatePEM) + "\n" + string(req.Certificate.ChainPEM),
+				"not_after": req.NotAfter.Format(time.RFC3339), "fingerprint": req.Fingerprint,
+				"certificate_id": req.CertificateID.String(), "version_id": req.VersionID.String(), "sequence": 1,
+			}
+			f.put("certs/app", old)
+			wantState(t, d, req.Fingerprint, "1") // not drift
+			for range 3 {
+				mustDeliver(t, d, req, "2") // rewritten once
+			}
+			wantState(t, d, req.Fingerprint, "2")
+
+			e := f.entry("certs/app")
+			cert, chain, key := string(want.CertificatePEM), string(want.ChainPEM), string(want.PrivateKeyPEM)
+			if e["certificate"] != cert || e["chain"] != chain || e["private_key"] != key || e["fullchain"] != cert+chain {
+				t.Fatal("a field does not end in exactly one newline")
+			}
+		})
+	}
+}
+
 // Without a usable sequence the entry could be the newer one, so only its own version may replace it.
 func TestVaultKV_UnclearOrder(t *testing.T) {
 	for name, sequence := range map[string]any{

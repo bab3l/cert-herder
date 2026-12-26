@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -196,11 +198,11 @@ func newKVEntry(req port.DeliveryRequest) (kvEntry, error) {
 		return kvEntry{}, fmt.Errorf("sequence %d is not positive", req.Sequence)
 	}
 	cert := req.Certificate
-	key := string(cert.PrivateKeyPEM)
+	key := endLine(cert.PrivateKeyPEM)
 	e := kvEntry{
-		Certificate:   string(cert.CertificatePEM),
-		Chain:         string(cert.ChainPEM),
-		Fullchain:     joinPEM(string(cert.CertificatePEM), string(cert.ChainPEM)),
+		Certificate:   endLine(cert.CertificatePEM),
+		Chain:         endLine(cert.ChainPEM),
+		Fullchain:     endLine(cert.CertificatePEM) + endLine(cert.ChainPEM),
 		PrivateKey:    &key,
 		Names:         append([]string{}, req.Names...),
 		NotAfter:      req.NotAfter.UTC().Format(time.RFC3339),
@@ -268,7 +270,8 @@ func (e kvEntry) leaf() *x509.Certificate {
 // intact reports whether the certificate, full chain and private key belong together and the
 // sequence is readable.
 func (e kvEntry) intact() bool {
-	if e.leaf() == nil || e.PrivateKey == nil || e.Sequence < 1 || e.Fullchain != joinPEM(e.Certificate, e.Chain) {
+	if e.leaf() == nil || e.PrivateKey == nil || e.Sequence < 1 ||
+		!slices.EqualFunc(pemBlocks(e.Fullchain), append(pemBlocks(e.Certificate), pemBlocks(e.Chain)...), bytes.Equal) {
 		return false
 	}
 	if *e.PrivateKey == "" {
@@ -283,13 +286,23 @@ func fingerprint(c *x509.Certificate) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func joinPEM(cert, chain string) string {
-	var b strings.Builder
-	for _, part := range []string{cert, chain} {
-		b.WriteString(part)
-		if part != "" && !strings.HasSuffix(part, "\n") {
-			b.WriteByte('\n')
-		}
+// endLine makes PEM text end in exactly one newline, so that consumers can join fields.
+func endLine(text []byte) string {
+	s := strings.TrimSpace(string(text))
+	if s == "" {
+		return ""
 	}
-	return b.String()
+	return s + "\n"
+}
+
+// pemBlocks returns the content of each block. Comparing it ignores differences in white space.
+func pemBlocks(text string) [][]byte {
+	var blocks [][]byte
+	for rest := []byte(text); ; {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			return blocks
+		}
+		blocks = append(blocks, block.Bytes)
+	}
 }
