@@ -29,6 +29,31 @@ var (
 	ErrIssuerUnsupported = errors.New("issuing through a configured issuer is not available yet")
 )
 
+// CheckPolicy reports whether the certificate's consumer and profile permit it as they are now. If not,
+// the error is a [domain.InvalidError].
+func CheckPolicy(ctx context.Context, store port.InventoryRepository, cert *domain.Certificate) error {
+	var consumer *domain.Consumer
+	var profile *domain.Profile
+	var err error
+	if cert.ConsumerID != nil {
+		if consumer, err = store.GetConsumer(ctx, *cert.ConsumerID); err != nil {
+			return err
+		}
+		if consumer == nil {
+			return port.ErrBadReference
+		}
+	}
+	if cert.ProfileID != nil {
+		if profile, err = store.GetProfile(ctx, *cert.ProfileID); err != nil {
+			return err
+		}
+		if profile == nil {
+			return port.ErrBadReference
+		}
+	}
+	return domain.CheckPolicy(cert, consumer, profile)
+}
+
 // Enqueue queues an issue or renewal requested by the caller. If one is already waiting, such as
 // for a retry, it runs now instead. It returns [ErrInProgress] if one has started.
 func (s *Service) Enqueue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, kind domain.JobKind) (*domain.Job, error) {
@@ -107,12 +132,13 @@ func (s *Service) obtainOnce(ctx context.Context, j *domain.Job, renew bool) err
 }
 
 func (s *Service) jobError(ctx context.Context, j *domain.Job, err error) error {
+	var invalid domain.InvalidError
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, ErrInProgress):
 		return jobs.Postpone(err, s.now().Add(busyDelay))
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNotACME), errors.Is(err, ErrIssuerUnsupported):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNotACME), errors.Is(err, ErrIssuerUnsupported), errors.As(err, &invalid):
 		return jobs.Permanent(err)
 	}
 	// Follow the certificate's own backoff, which allows for the current version's expiry.

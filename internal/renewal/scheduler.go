@@ -2,6 +2,7 @@ package renewal
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 )
 
 // jobRetention is how long finished jobs stay visible. The audit log is kept separately.
@@ -51,6 +53,21 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
+// blocked reports whether policy still forbids a certificate that has failed. The failure is already
+// visible, and trying again cannot succeed until someone changes the certificate or the policy.
+func (s *Scheduler) blocked(ctx context.Context, lg *slog.Logger, row domain.RenewalCandidate) bool {
+	store := s.Store.Tenant(row.TenantID)
+	cert, err := store.GetCertificate(ctx, row.CertificateID)
+	if err == nil && cert != nil {
+		err = acmesvc.CheckPolicy(ctx, store, cert)
+	}
+	var invalid domain.InvalidError
+	if err != nil && !errors.As(err, &invalid) {
+		lg.Error("check policy before renewal", "tenant_id", row.TenantID, "certificate_id", row.CertificateID, "error", err)
+	}
+	return err != nil || cert == nil
+}
+
 func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) {
 	rows, err := s.Repo.ListRenewalCandidates(ctx)
 	if err != nil {
@@ -62,6 +79,9 @@ func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) 
 	lead := s.Policy.DefaultLead
 	for _, row := range rows {
 		if !domain.ShouldRenewACME(row, now, lead, staleBefore) {
+			continue
+		}
+		if row.Status == domain.StatusFailed && s.blocked(ctx, lg, row) {
 			continue
 		}
 		queued, err := s.Store.Tenant(row.TenantID).EnqueueJobIfNone(ctx, &domain.Job{
