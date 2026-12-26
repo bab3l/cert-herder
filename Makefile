@@ -23,7 +23,7 @@ else
 endif
 
 templ:
-	go run github.com/a-h/templ/cmd/templ@latest generate ./internal/web
+	go run github.com/a-h/templ/cmd/templ@$$(go list -m -f '{{.Version}}' github.com/a-h/templ) generate ./internal/web
 
 fmt:
 	go fmt ./...
