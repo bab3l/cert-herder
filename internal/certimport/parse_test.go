@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 	"unicode/utf16"
 
@@ -454,5 +455,47 @@ func TestParseStopsWithContext(t *testing.T) {
 	cancel()
 	if _, err := Parse(ctx, Options{}, NewInput("a", samplePFX(t, pkcs12.Modern2023))); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestIterationBudgetCoversTheWholeImport(t *testing.T) {
+	const count = 10_000
+	c := leaf(t, nil, "budget.example")
+	data, err := pkcs12.Modern2023.WithIterations(count).Encode(c.key, c.cert, nil, fixturePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One file costs five times the count, so the budget is enough for one and a half.
+	opts := Options{Now: testNow, Passwords: NewPasswords(fixturePassword), Limits: Limits{KDFIterations: 7 * count}}
+	parsed := parse(t, opts, NewInput("a.p12", data), NewInput("b.p12", data))
+	scanned := scan(t, fstest.MapFS{"a.p12": {Data: data}, "b.p12": {Data: data}}, opts)
+	for name, report := range map[string]*Report{"Parse": parsed, "Scan": scanned} {
+		if len(report.Files) != 2 || report.Files[0].Keys != 1 {
+			t.Fatalf("%s: %+v", name, report)
+		}
+		wantFinding(t, report.Files[1].Findings, CodeLimit, Error)
+	}
+}
+
+func TestParseAcceptsFewFilesByDefault(t *testing.T) {
+	if _, err := Parse(context.Background(), Options{}, make([]Input, 21)...); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("got %v", err)
+	}
+	parse(t, Options{}, make([]Input, 20)...)
+}
+
+func TestParseStopsBetweenFiles(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reads := 0
+	first := Input{name: "a", reveal: func() []byte {
+		if reads++; reads == 2 { // the first read is for the size
+			cancel()
+		}
+		return nil
+	}}
+	second := Input{name: "b", reveal: func() []byte { return pemBlock("CERTIFICATE", nil) }}
+	if report, err := Parse(ctx, Options{}, first, second); !errors.Is(err, context.Canceled) || report != nil {
+		t.Errorf("got %v, %v", report, err)
 	}
 }

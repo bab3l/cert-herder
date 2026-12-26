@@ -221,11 +221,21 @@ func openPFX(ctx context.Context, der []byte, passwords []string, left *int64) (
 			return nil, errTooCostly
 		}
 		*left -= check
-		content, err := decodePFX(ctx, der, pw)
+		content, err := decodePFX(ctx, der, pw, keyAndChain)
 		if errors.Is(err, pkcs12.ErrIncorrectPassword) {
 			continue
 		}
 		*left -= cost.content
+		if err != nil && ctx.Err() == nil {
+			// It may be a Java trust store. If not, the first error says more.
+			if check+cost.content > *left {
+				return nil, errTooCostly
+			}
+			*left -= check + cost.content
+			if store, storeErr := decodePFX(ctx, der, pw, trustStore); storeErr == nil {
+				return store, nil
+			}
+		}
 		if err != nil && !cost.hasMAC && ctx.Err() == nil {
 			return nil, fmt.Errorf("%w; a file without a MAC can only be opened if its password is empty", err)
 		}
@@ -249,7 +259,7 @@ var pfxSlot = make(chan struct{}, 1)
 
 // decodePFX returns when ctx ends, but the library cannot be interrupted, so the slot
 // stays taken until it is really done.
-func decodePFX(ctx context.Context, der []byte, pw string) (*pfxContent, error) {
+func decodePFX(ctx context.Context, der []byte, pw string, decode decoder) (*pfxContent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -266,7 +276,7 @@ func decodePFX(ctx context.Context, der []byte, pw string) (*pfxContent, error) 
 	der = bytes.Clone(der) // the caller may reuse its buffer after ctx ends
 	go func() {
 		defer func() { <-pfxSlot }()
-		content, err := callPKCS12(der, pw)
+		content, err := callPKCS12(der, pw, decode)
 		done <- result{content, err}
 	}()
 	select {
@@ -277,24 +287,35 @@ func decodePFX(ctx context.Context, der []byte, pw string) (*pfxContent, error) 
 	}
 }
 
-func callPKCS12(der []byte, pw string) (content *pfxContent, err error) {
+func callPKCS12(der []byte, pw string, decode decoder) (content *pfxContent, err error) {
 	defer func() {
 		if recover() != nil { // golang.org/x/crypto/pbkdf2 panics on bad parameters
 			content, err = nil, errMalformed
 		}
 	}()
+	return decode(der, pw)
+}
+
+// decoder is one of the ways in which go-pkcs12 can read a file.
+type decoder func(der []byte, pw string) (*pfxContent, error)
+
+func keyAndChain(der []byte, pw string) (*pfxContent, error) {
 	key, cert, chain, err := pkcs12.DecodeChain(der, pw)
-	if err == nil {
-		return &pfxContent{certs: append([]*x509.Certificate{cert}, chain...), key: key}, nil
-	}
-	if errors.Is(err, pkcs12.ErrIncorrectPassword) {
+	if err != nil {
 		return nil, err
 	}
-	// It may be a Java trust store. If not, the first error says more.
-	if certs, storeErr := pkcs12.DecodeTrustStore(der, pw); storeErr == nil && len(certs) > 0 {
-		return &pfxContent{certs: certs}, nil
+	return &pfxContent{certs: append([]*x509.Certificate{cert}, chain...), key: key}, nil
+}
+
+func trustStore(der []byte, pw string) (*pfxContent, error) {
+	certs, err := pkcs12.DecodeTrustStore(der, pw)
+	if err == nil && len(certs) == 0 {
+		err = errMalformed
 	}
-	return nil, err
+	if err != nil {
+		return nil, err
+	}
+	return &pfxContent{certs: certs}, nil
 }
 
 // unmarshal parses exactly one DER value.

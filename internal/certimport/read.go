@@ -18,14 +18,13 @@ import (
 	"errors"
 	"math/big"
 	"path"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf16"
 )
 
 // maxRSABits is also the largest size crypto/tls accepts. The cost of checking a key
-// grows with the cube of the size.
+// or a signature grows with the square or cube of the size.
 const maxRSABits = 8192
 
 var oidRSA = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
@@ -54,6 +53,7 @@ type collector struct {
 	passwords []string              // the empty one first
 	certs     map[string]*foundCert // by fingerprint
 	keys      map[string]*foundKey  // by key ID
+	hashing   int64                 // password hashing iterations still allowed
 	full      bool                  // the limit for the whole import was reached
 	report    *Report
 }
@@ -61,6 +61,7 @@ type collector struct {
 func newCollector(opts Options) *collector {
 	return &collector{
 		opts:      opts,
+		hashing:   opts.Limits.KDFIterations,
 		passwords: append([]string{""}, opts.Passwords.all()...),
 		certs:     map[string]*foundCert{},
 		keys:      map[string]*foundKey{},
@@ -72,13 +73,15 @@ func newCollector(opts Options) *collector {
 type fileReader struct {
 	*collector
 	File
-	ctx     context.Context
-	hashing int64 // iterations still allowed
+	ctx context.Context
 }
 
 // read examines one file and records it if it is of interest. It fails only when ctx ends.
 func (c *collector) read(ctx context.Context, name string, data []byte) error {
-	r := &fileReader{collector: c, File: File{Path: name}, ctx: ctx, hashing: c.opts.Limits.KDFIterations}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := &fileReader{collector: c, File: File{Path: name}, ctx: ctx}
 	recognised := r.content(data)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -160,7 +163,7 @@ const pemBegin = "-----BEGIN "
 
 func (r *fileReader) pem(text []byte) bool {
 	damaged, blocks := 0, 0
-	for !r.full {
+	for !r.full && r.ctx.Err() == nil {
 		block, rest := pem.Decode(text)
 		if block == nil {
 			damaged += bytes.Count(text, []byte(pemBegin))
@@ -355,8 +358,9 @@ func (r *fileReader) room() bool {
 	return false
 }
 
+// addFileName skips repetitions within one file; assemble removes any others.
 func addFileName(files []string, name string) []string {
-	if slices.Contains(files, name) {
+	if n := len(files); n > 0 && files[n-1] == name {
 		return files
 	}
 	return append(files, name)
