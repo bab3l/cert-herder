@@ -2,7 +2,7 @@
 # Then: make integration-test   (loads .env if present; see .env.integration.example)
 #
 # Services (host ports): Jaeger OTLP 4317, LocalStack 4566, OpenLDAP 389, Postgres 5433,
-# Vault 8200, Redis 6379.
+# Vault 8200, Redis 6379, Pebble (ACME) 14000 with its DNS server on 8053 and 8055.
 services:
   jaeger:
     image: jaegertracing/all-in-one:1.76.0
@@ -64,3 +64,21 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+
+  # ACME test server, and the DNS server it validates against. The tests set the records.
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:2.10.3
+    command: ["-config", "test/config/pebble-config.json", "-strict", "-dnsserver", "challtestsrv:8053"]
+    environment:
+      PEBBLE_VA_NOSLEEP: "1"
+    ports:
+      - "14000:14000"
+    depends_on:
+      - challtestsrv
+
+  challtestsrv:
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3
+    command: ["-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", ""]
+    ports:
+      - "8053:8053/udp"
+      - "8055:8055"

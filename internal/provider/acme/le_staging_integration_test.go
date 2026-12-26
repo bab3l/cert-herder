@@ -89,10 +89,9 @@ func TestIntegration_LEStaging_DNS01_Certificate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := integrationtests.NewRoute53ClientForAWS(ctx, t)
-	solver := &dns.Route53Solver{
-		API:        svc,
-		HostedZone: zoneID,
+	solver, err := dns.NewRoute53Solver(integrationtests.AWSConfig(ctx, t), []dns.Route53Zone{{Domain: domainName, HostedZoneID: zoneID}})
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	var cleanupPairs [][2]string
@@ -134,8 +133,6 @@ func TestIntegration_LEStaging_DNS01_Certificate(t *testing.T) {
 			t.Fatal(err)
 		}
 		cleanupPairs = append(cleanupPairs, [2]string{fqdn, txt})
-
-		time.Sleep(8 * time.Second)
 
 		if _, err := client.Accept(ctx, chal); err != nil {
 			t.Fatal(err)
