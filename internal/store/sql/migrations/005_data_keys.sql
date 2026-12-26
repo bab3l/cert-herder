@@ -5,6 +5,7 @@ CREATE TABLE data_keys (
     version INTEGER NOT NULL,
     wrapped_key TEXT NOT NULL,
     master_key_id TEXT NOT NULL,
+    plaintext_removed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     UNIQUE (tenant_id, version)
 );
