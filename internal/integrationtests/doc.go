@@ -24,8 +24,11 @@
 //   - LE staging wildcard / multi-SAN: CERT_HERDER_INTEGRATION_LE_WILDCARD or _LE_MULTI_SAN.
 //
 // Unset CERT_HERDER_INTEGRATION_ROUTE53_LOCALSTACK for all of the above. Assertions cover SAN coverage,
-// hostname checks (including e2e.* under a wildcard), staging/Google issuer heuristics, DB + storage sink (Vault
-// PFX, Secrets Manager JSON+PFX, or ACM import).
+// hostname checks (including e2e.* under a wildcard), staging/Google issuer heuristics, DB + storage (Vault
+// entry, Secrets Manager JSON+PFX, or ACM import).
+//
+// Vault delivery and login: see vault_integration_test.go. VAULT_ADDR and VAULT_TOKEN (root) select another
+// server, which can be OpenBao. CERT_HERDER_INTEGRATION_SEALED_VAULT_ADDR enables the test against a sealed one.
 //
 // Lower-level ACME check (golang.org/x/crypto/acme only, no cert-herder issuer): see
 // internal/provider/acme/le_staging_integration_test.go.
