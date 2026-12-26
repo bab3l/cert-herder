@@ -31,8 +31,20 @@ const (
 
 var _ port.RenewalAdvisor = (*Issuer)(nil)
 
+// RenewalInfoError means the CA offers renewal advice, or may, but it could not be read. Keep any
+// earlier window until RetryAt, or without one renew by the certificate's lifetime.
+type RenewalInfoError struct {
+	Err     error
+	RetryAt time.Time
+}
+
+func (e *RenewalInfoError) Error() string { return "read ACME renewal information: " + e.Err.Error() }
+
+func (e *RenewalInfoError) Unwrap() error { return e.Err }
+
 // RenewalWindow asks the CA when to renew a certificate it issued (RFC 9773). It needs no ACME
-// account. It returns nil if the CA offers no advice.
+// account. It returns nil if the CA offers no advice. Failures are a [*RenewalInfoError], except
+// that a certificate which cannot be looked up is a plain error, not worth trying again.
 func (i *Issuer) RenewalWindow(ctx context.Context, directoryURL string, leafPEM, _ []byte) (*port.RenewalWindow, error) {
 	id, err := certID(leafPEM)
 	if err != nil {
@@ -43,25 +55,23 @@ func (i *Issuer) RenewalWindow(ctx context.Context, directoryURL string, leafPEM
 	client := newHTTPClient(ctx)
 
 	var dir acme.Directory
-	if _, err := i.getJSON(ctx, client, directoryURL, &dir); err != nil {
-		return nil, fmt.Errorf("read ACME directory: %w", err)
-	}
-	if dir.RenewalInfo == "" {
+	header, err := i.getJSON(ctx, client, directoryURL, &dir)
+	if err == nil && dir.RenewalInfo == "" {
 		return nil, nil
 	}
 	var info acme.RenewalInfoResponse
-	header, err := i.getJSON(ctx, client, strings.TrimRight(dir.RenewalInfo, "/")+"/"+id, &info)
-	if err != nil {
-		return nil, fmt.Errorf("read ACME renewal information: %w", err)
+	if err == nil {
+		header, err = i.getJSON(ctx, client, strings.TrimRight(dir.RenewalInfo, "/")+"/"+id, &info)
 	}
 	w := info.SuggestedWindow
-	if w.Start.IsZero() || !w.End.After(w.Start) {
-		return nil, fmt.Errorf("the CA suggested an invalid renewal window: %s to %s", w.Start, w.End)
+	if err == nil && (w.Start.IsZero() || !w.End.After(w.Start)) {
+		err = fmt.Errorf("the CA suggested an invalid window: %s to %s", w.Start, w.End)
 	}
-	return &port.RenewalWindow{
-		Start: w.Start.UTC(), End: w.End.UTC(),
-		CheckAgainAt: time.Now().UTC().Add(checkInterval(header.Get("Retry-After"))),
-	}, nil
+	again := time.Now().UTC().Add(checkInterval(header.Get("Retry-After")))
+	if err != nil {
+		return nil, &RenewalInfoError{Err: err, RetryAt: again}
+	}
+	return &port.RenewalWindow{Start: w.Start.UTC(), End: w.End.UTC(), CheckAgainAt: again}, nil
 }
 
 func checkInterval(retryAfter string) time.Duration {
@@ -77,9 +87,6 @@ func (i *Issuer) getJSON(ctx context.Context, client *http.Client, url string, o
 	if err != nil {
 		return nil, err
 	}
-	if req.URL.Scheme != "https" {
-		return nil, fmt.Errorf("HTTPS is required: %s", url)
-	}
 	req.Header.Set("User-Agent", i.UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
@@ -93,7 +100,7 @@ func (i *Issuer) getJSON(ctx context.Context, client *http.Client, url string, o
 	if resp.StatusCode != http.StatusOK {
 		var problem acme.ProblemDetails
 		_ = json.Unmarshal(body, &problem)
-		return nil, fmt.Errorf("%s answered %s %s", url, resp.Status, problem.Detail)
+		return resp.Header, fmt.Errorf("%s answered %s %s", url, resp.Status, problem.Detail)
 	}
 	return resp.Header, json.Unmarshal(body, out)
 }
