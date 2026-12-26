@@ -400,7 +400,7 @@ func (h *Handlers) generateCSR(w http.ResponseWriter, r *http.Request) {
 		ResourceID:   id.String(),
 	})
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write(bundle.PEM)
+	_, _ = w.Write(bundle.PEM) // #nosec G705 -- plain text
 }
 
 func toDTO(c domain.CertRequest) certRequestDTO {
