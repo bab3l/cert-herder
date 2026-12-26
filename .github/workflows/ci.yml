@@ -37,11 +37,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Includes golangci-lint, which must be rebuilt when the Go version changes.
       - name: Cache pre-commit
         uses: actions/cache@v6
         with:
           path: ~/.cache/pre-commit
-          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml', 'go.mod') }}
 
       - name: Install pre-commit and run hooks (commit stage)
         run: |
