@@ -16,7 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
+	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/provider/acme"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
@@ -126,9 +128,30 @@ func (f *accessFixture) do(key, route, body string) *httptest.ResponseRecorder {
 	method, path, _ := strings.Cut(route, " ")
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("X-API-Key", key)
+	if strings.HasPrefix(path, "/web/") {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
 	w := httptest.NewRecorder()
 	f.r.ServeHTTP(w, req)
 	return w
+}
+
+// has reports whether the tenant has the object that a web form creates.
+func (f *accessFixture) has(tenant domain.TenantID, route, name string) bool {
+	f.t.Helper()
+	st := f.st.Tenant(tenant)
+	if strings.HasSuffix(route, "/certificates") {
+		list, err := st.ListCertificates(f.t.Context())
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return slices.ContainsFunc(list, func(c domain.Certificate) bool { return c.Name == name })
+	}
+	list, err := st.ListCredentials(f.t.Context())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return slices.ContainsFunc(list, func(c domain.Credential) bool { return c.Name == name })
 }
 
 func (f *accessFixture) create(key, path, body string) string {
@@ -264,6 +287,41 @@ func TestAccess_tenantsAreIsolated(t *testing.T) {
 			if w.Code != want {
 				t.Errorf("%s: status %d, want %d: %s", route, w.Code, want, w.Body)
 			}
+		case route == "POST /web/certificates" || route == "POST /web/api-keys":
+			// The web user is in the default tenant, whatever the form or the key says.
+			form := "name=from-web&role=viewer&expires_at=2099-01-01&provider_kind=manual&domains=a.test&tenant_id=" + a.ids["/api/v1/tenants"]
+			if w := f.do(a.key, route, form); w.Code >= 400 {
+				t.Errorf("%s: status %d: %s", route, w.Code, w.Body)
+			}
+			for tenant, want := range map[domain.TenantID]bool{domain.DefaultTenant: true, domain.TenantID(a.ids["/api/v1/tenants"]): false} {
+				if got := f.has(tenant, route, "from-web"); got != want {
+					t.Errorf("%s: created in tenant %s: %v", route, tenant, got)
+				}
+			}
+		default:
+			t.Errorf("%s: the test does not cover this route", route)
+		}
+	}
+
+	// An object of one's own must not refer to another tenant's either.
+	own := f.populate(f.tenant("c"), "c")
+	for path, fields := range map[string]map[string]string{
+		"/api/v1/certificates": {"consumer_id": "/api/v1/consumers", "profile_id": "/api/v1/profiles", "issuer_id": "/api/v1/issuers", "destination_ids": "/api/v1/destinations"},
+		"/api/v1/consumers":    {"profile_ids": "/api/v1/profiles", "issuer_ids": "/api/v1/issuers"},
+	} {
+		for field, other := range fields {
+			value := `"` + a.ids[other] + `"`
+			if strings.HasSuffix(field, "s") {
+				value = "[" + value + "]"
+			}
+			body := `"` + field + `":` + value
+			if field == "issuer_id" {
+				body += `,"consumer_id":null` // whose policy would refuse it first
+			}
+			w := f.do(own.key, "PATCH "+path+"/"+own.ids[path], "{"+body+"}")
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "bad_reference") {
+				t.Errorf("PATCH %s, %s: status %d: %s", path, field, w.Code, w.Body)
+			}
 		}
 	}
 	// The same requests reach the objects when their owner sends them.
@@ -344,6 +402,21 @@ func TestAccess_consumerSeesOnlyItsCertificates(t *testing.T) {
 	}
 	if w := f.do(own.key, route, move); w.Code != http.StatusOK {
 		t.Errorf("admin: %d %s", w.Code, w.Body)
+	}
+}
+
+// The CA account in the environment is paid for by whoever runs this installation.
+func TestIssuers_environmentAccountIsForTheDefaultTenant(t *testing.T) {
+	_, st, cleanup := testAppDeps(t)
+	defer cleanup()
+	get := issuers(config.ACMEConfig{EABByDirectory: map[string]config.EABCredentials{"https://ca.test": {Kid: "k"}}}, st)
+	for _, tc := range []struct {
+		tenant domain.TenantID
+		want   int
+	}{{domain.DefaultTenant, 1}, {"other", 0}, {domain.DefaultTenant, 1}} {
+		if got := get(tc.tenant).(*acme.Issuer).EABByDir; len(got) != tc.want {
+			t.Errorf("%s: %v", tc.tenant, got)
+		}
 	}
 }
 
