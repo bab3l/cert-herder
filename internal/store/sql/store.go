@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"sync"
 
 	"github.com/google/uuid"
@@ -90,6 +91,18 @@ func convert[R, D any](rows []R, err error, f func(R) (D, error)) ([]D, error) {
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+// keepDamaged makes a conversion report a value that cannot be read in the log only, so that people can
+// still see the object and correct or delete it.
+func keepDamaged[R, D any](f func(R) (D, error)) func(R) (D, error) {
+	return func(r R) (D, error) {
+		d, err := f(r)
+		if err != nil {
+			slog.Error("damaged row", "error", err)
+		}
+		return d, nil
+	}
 }
 
 // one converts a single-row result; a missing row is nil without an error.

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // InvalidError describes input that breaks a rule. Its text is safe to show to the caller.
@@ -120,6 +121,15 @@ func checkCAs(field, s string) error {
 	}
 	if n == 0 || strings.TrimSpace(string(rest)) != "" {
 		return invalidf("%s must contain PEM certificates and nothing else", field)
+	}
+	return nil
+}
+
+// CheckTime rejects an optional time that cannot be written as RFC 3339 in UTC, and so could be stored
+// but not read again.
+func CheckTime(field string, t *time.Time) error {
+	if t != nil && (t.UTC().Year() < 1 || t.UTC().Year() > 9999) {
+		return invalidf("%s must be between the years 1 and 9999 in UTC", field)
 	}
 	return nil
 }

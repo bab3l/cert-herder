@@ -13,6 +13,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
@@ -34,7 +35,13 @@ func apiTestStore(t *testing.T) *sqlstore.Store {
 // serve runs the API for an administrator of the default tenant.
 func serve(t *testing.T, st *sqlstore.Store) *httptest.Server {
 	t.Helper()
-	h := (&Handlers{Stores: st, Tenants: st, Audit: &audit.Logger{Repo: st}, ACME: &acmesvc.Service{Store: st}}).Routes()
+	return serveStores(t, st, st)
+}
+
+// serveStores is serve with another way to reach the tenants' data.
+func serveStores(t *testing.T, st *sqlstore.Store, stores port.Stores) *httptest.Server {
+	t.Helper()
+	h := (&Handlers{Stores: stores, Tenants: st, Audit: &audit.Logger{Repo: st}, ACME: &acmesvc.Service{Store: st}}).Routes()
 	admin := domain.Principal{TenantID: domain.DefaultTenant, Role: domain.RoleAdmin, Actor: "alice"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), admin)))

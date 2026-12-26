@@ -14,6 +14,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 	"github.com/cert-herder/cert-herder/internal/storage"
 )
@@ -171,33 +172,30 @@ func (h *Handlers) apply(c *call, in certificateInput, cert *domain.Certificate)
 		return err
 	}
 
+	old := *cert
 	cert.Name, cert.ProviderKind, cert.ACMEProvider = in.Name, domain.ProviderKind(in.ProviderKind), domain.ACMEProviderName(in.ACMEProvider)
 	cert.CustomACMEURL, cert.ChallengeType = in.CustomACMEURL, domain.ChallengeType(in.ChallengeType)
 	cert.Domains, cert.Metadata = domains, in.Metadata
 	cert.ConsumerID, cert.ProfileID, cert.IssuerID = in.ConsumerID, in.ProfileID, in.IssuerID
 	cert.RenewalEnabled, cert.SunsetAt, cert.RenewalLeadSeconds = in.RenewalEnabled, sunset, in.RenewalLeadSeconds
-	if err := cert.ValidateSettings(h.DevMode); err != nil {
+	if cert.ID == uuid.Nil {
+		err = cert.ValidateSettings(h.DevMode)
+	} else {
+		err = cert.ValidateUpdate(&old, h.DevMode)
+	}
+	if err != nil {
 		return err
 	}
-	var consumer *domain.Consumer
-	if cert.ConsumerID != nil {
-		if consumer, err = c.store.GetConsumer(c.Context(), *cert.ConsumerID); err != nil {
-			return err
-		}
-		if consumer == nil {
-			return port.ErrBadReference
-		}
-	}
 	if policy {
-		if err := checkPolicy(c, cert, consumer); err != nil {
+		if err := acmesvc.CheckPolicy(c.Context(), c.store, cert); err != nil {
 			return err
 		}
 	}
-	return h.setDestinations(c, cert, consumer, uniqueIDs(in.DestinationIDs))
+	return h.setDestinations(c, cert, uniqueIDs(in.DestinationIDs))
 }
 
 // setDestinations works out where the certificate goes at each destination.
-func (h *Handlers) setDestinations(c *call, cert *domain.Certificate, consumer *domain.Consumer, ids []uuid.UUID) error {
+func (h *Handlers) setDestinations(c *call, cert *domain.Certificate, ids []uuid.UUID) error {
 	cert.Destinations = nil
 	if len(ids) == 0 {
 		return nil
@@ -216,8 +214,15 @@ func (h *Handlers) setDestinations(c *call, cert *domain.Certificate, consumer *
 		return port.ErrNotFound
 	}
 	values := storage.PathValues{Tenant: tenant.Name, Name: cert.Name, CertificateID: cert.ID}
-	if consumer != nil {
-		values.Consumer = consumer.Name
+	if cert.ConsumerID != nil {
+		consumer, err := c.store.GetConsumer(c.Context(), *cert.ConsumerID)
+		if err != nil {
+			return err
+		}
+		if consumer == nil {
+			return port.ErrBadReference
+		}
+		values.Consumer, cert.ConsumerRevision = consumer.Name, consumer.Revision
 	}
 	for _, id := range ids {
 		d, err := c.store.GetDestination(c.Context(), id)
@@ -235,23 +240,9 @@ func (h *Handlers) setDestinations(c *call, cert *domain.Certificate, consumer *
 		if err != nil {
 			return domain.InvalidError("destination " + d.Name + ": " + err.Error())
 		}
-		cert.Destinations = append(cert.Destinations, domain.CertificateDestination{ID: id, Path: path})
+		cert.Destinations = append(cert.Destinations, domain.CertificateDestination{ID: id, Path: path, Revision: d.Revision})
 	}
 	return nil
-}
-
-func checkPolicy(c *call, cert *domain.Certificate, consumer *domain.Consumer) error {
-	var profile *domain.Profile
-	var err error
-	if cert.ProfileID != nil {
-		if profile, err = c.store.GetProfile(c.Context(), *cert.ProfileID); err != nil {
-			return err
-		}
-		if profile == nil {
-			return port.ErrBadReference
-		}
-	}
-	return domain.CheckPolicy(cert, consumer, profile)
 }
 
 func (h *Handlers) listCertificates(c *call) error {

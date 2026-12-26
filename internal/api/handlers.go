@@ -131,6 +131,8 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 		return apierr.New(http.StatusBadRequest, "bad_reference", err.Error())
 	case errors.Is(err, port.ErrExists):
 		return apierr.New(http.StatusConflict, "exists", err.Error())
+	case errors.Is(err, port.ErrChanged):
+		return apierr.New(http.StatusConflict, "changed", err.Error())
 	case errors.Is(err, port.ErrInUse):
 		return apierr.New(http.StatusConflict, "in_use", err.Error())
 	case errors.Is(err, port.ErrJobRunning), errors.Is(err, acmesvc.ErrInProgress):

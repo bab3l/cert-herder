@@ -14,8 +14,9 @@ UPDATE dns_zones SET
     hosted_zone_id = sqlc.arg(hosted_zone_id),
     region = sqlc.arg(region),
     role_arn = sqlc.arg(role_arn),
-    updated_at = sqlc.arg(updated_at)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+    updated_at = sqlc.arg(updated_at),
+    revision = revision + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revision = sqlc.arg(revision);
 
 -- name: DeleteDNSZone :execrows
 DELETE FROM dns_zones WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

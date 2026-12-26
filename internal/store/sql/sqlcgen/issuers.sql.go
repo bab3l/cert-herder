@@ -27,7 +27,7 @@ func (q *Queries) DeleteIssuer(ctx context.Context, arg DeleteIssuerParams) (int
 }
 
 const getIssuer = `-- name: GetIssuer :one
-SELECT tenant_id, id, name, type, config_json, secrets, created_at, updated_at FROM issuers WHERE tenant_id = ?1 AND id = ?2
+SELECT tenant_id, id, name, type, config_json, secrets, created_at, updated_at, revision FROM issuers WHERE tenant_id = ?1 AND id = ?2
 `
 
 type GetIssuerParams struct {
@@ -47,6 +47,7 @@ func (q *Queries) GetIssuer(ctx context.Context, arg GetIssuerParams) (Issuer, e
 		&i.Secrets,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
@@ -82,7 +83,7 @@ func (q *Queries) InsertIssuer(ctx context.Context, arg InsertIssuerParams) erro
 }
 
 const listIssuers = `-- name: ListIssuers :many
-SELECT tenant_id, id, name, type, config_json, secrets, created_at, updated_at FROM issuers WHERE tenant_id = ?1 ORDER BY name
+SELECT tenant_id, id, name, type, config_json, secrets, created_at, updated_at, revision FROM issuers WHERE tenant_id = ?1 ORDER BY name
 `
 
 func (q *Queries) ListIssuers(ctx context.Context, tenantID string) ([]Issuer, error) {
@@ -103,6 +104,7 @@ func (q *Queries) ListIssuers(ctx context.Context, tenantID string) ([]Issuer, e
 			&i.Secrets,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -122,8 +124,9 @@ UPDATE issuers SET
     name = ?1,
     config_json = ?2,
     secrets = ?3,
-    updated_at = ?4
-WHERE tenant_id = ?5 AND id = ?6
+    updated_at = ?4,
+    revision = revision + 1
+WHERE tenant_id = ?5 AND id = ?6 AND revision = ?7
 `
 
 type UpdateIssuerParams struct {
@@ -133,6 +136,7 @@ type UpdateIssuerParams struct {
 	UpdatedAt  int64
 	TenantID   string
 	ID         string
+	Revision   int64
 }
 
 func (q *Queries) UpdateIssuer(ctx context.Context, arg UpdateIssuerParams) (int64, error) {
@@ -143,6 +147,7 @@ func (q *Queries) UpdateIssuer(ctx context.Context, arg UpdateIssuerParams) (int
 		arg.UpdatedAt,
 		arg.TenantID,
 		arg.ID,
+		arg.Revision,
 	)
 	if err != nil {
 		return 0, err

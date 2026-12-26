@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
@@ -111,7 +113,7 @@ func TestAPI_secretsAreWriteOnly(t *testing.T) {
 }
 
 func TestAPI_rejectsBadInput(t *testing.T) {
-	c, _ := newClient(t)
+	c, st := newClient(t)
 	for _, tc := range []struct{ path, body string }{
 		{"/consumers", `{"name":"x","name_patterns":["**"],"tenant_id":"other"}`},
 		{"/consumers", `{"name":"x"}`},
@@ -138,12 +140,102 @@ func TestAPI_rejectsBadInput(t *testing.T) {
 		{"/credentials", `{"name":"x","role":"consumer","expires_at":"2099-01-01T00:00:00Z"}`},
 		{"/credentials", `{"name":"x","role":"viewer","expires_at":"2001-01-01T00:00:00Z"}`},
 		{"/tenants", `{"name":""}`},
+		{"/tenants/default/credentials", `{"name":"x","expires_at":"2001-01-01T00:00:00Z"}`},
+		// These have another year in UTC, which cannot be written as RFC 3339.
+		{"/certificates", manualCert("a", `,"sunset_at":"9999-12-31T23:59:59-01:00"`)},
+		{"/certificates", manualCert("a", `,"sunset_at":"0001-01-01T00:00:00+01:00"`)},
+		{"/credentials", `{"name":"x","role":"viewer","expires_at":"9999-12-31T23:59:59-01:00"}`},
 	} {
 		c.do("POST", tc.path, tc.body, http.StatusBadRequest)
+	}
+	if events, err := st.ListRecent(t.Context(), domain.DefaultTenant, 10); err != nil || len(events) != 0 {
+		t.Errorf("logged something that did not happen: %+v %v", events, err)
 	}
 	c.do("POST", "/consumers", `{"name":"`+strings.Repeat("x", maxBody)+`"}`, http.StatusRequestEntityTooLarge)
 	c.do("GET", "/nothing", "", http.StatusNotFound)
 	c.do("PUT", "/consumers", "", http.StatusMethodNotAllowed)
+}
+
+// racingStores changes an object just after a request has read it.
+type racingStores struct {
+	port.Stores
+	afterRead func(port.TenantStore)
+}
+
+type racingStore struct {
+	port.TenantStore
+	afterRead func(port.TenantStore)
+}
+
+func (r racingStores) Tenant(id domain.TenantID) port.TenantStore {
+	return racingStore{r.Stores.Tenant(id), r.afterRead}
+}
+
+func (r racingStore) GetCertificate(ctx context.Context, id uuid.UUID) (*domain.Certificate, error) {
+	c, err := r.TenantStore.GetCertificate(ctx, id)
+	r.afterRead(r.TenantStore)
+	return c, err
+}
+
+func (r racingStore) GetProfile(ctx context.Context, id uuid.UUID) (*domain.Profile, error) {
+	p, err := r.TenantStore.GetProfile(ctx, id)
+	r.afterRead(r.TenantStore)
+	return p, err
+}
+
+// Without the check, an operator's change would give the old consumer its access back.
+func TestAPI_updateOfChangedObject(t *testing.T) {
+	c, st := newClient(t)
+	consumer := c.create("/consumers", `{"name":"shop","name_patterns":["**"]}`)
+	id := c.create("/certificates", manualCert("a", `,"consumer_id":"`+consumer+`"`))
+	profile := c.create("/profiles", `{"name":"web","usage":"server","key_type":"ec256","name_patterns":["**"]}`)
+	c.srv = serveStores(t, st, racingStores{st, func(s port.TenantStore) {
+		cert, err := s.GetCertificate(t.Context(), uuid.MustParse(id))
+		if err == nil {
+			cert.ConsumerID = nil
+			err = s.UpdateCertificate(t.Context(), cert)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		p, err := s.GetProfile(t.Context(), uuid.MustParse(profile))
+		if err == nil {
+			p.NamePatterns = []string{"a.test"}
+			err = s.UpdateProfile(t.Context(), p)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}})
+	for _, path := range []string{"/certificates/" + id, "/profiles/" + profile} {
+		body := `{"name":"b"}`
+		if got, _ := c.do("PATCH", path, body, http.StatusConflict); got["error"].(object)["code"] != "changed" {
+			t.Errorf("%s: %v", path, got)
+		}
+	}
+	cert, err := st.Tenant(domain.DefaultTenant).GetCertificate(t.Context(), uuid.MustParse(id))
+	if err != nil || cert.ConsumerID != nil || cert.Name != "a" {
+		t.Errorf("got %+v %v", cert, err)
+	}
+}
+
+func TestAPI_removedProvider(t *testing.T) {
+	c, st := newClient(t)
+	for _, provider := range []domain.ACMEProviderName{"", "buypass"} {
+		cert := &domain.Certificate{
+			Name: "old" + string(provider), ProviderKind: domain.ProviderKindACME, ACMEProvider: provider, Domains: []string{"a.test"},
+			Status: domain.StatusIssued, RenewalEnabled: true,
+		}
+		if err := st.Tenant(domain.DefaultTenant).CreateCertificate(t.Context(), cert); err != nil {
+			t.Fatal(err)
+		}
+		path := "/certificates/" + cert.ID.String()
+		c.do("PATCH", path, `{"metadata":{"a":"b"}}`, http.StatusBadRequest)
+		c.do("PATCH", path, `{"renewal_enabled":false}`, http.StatusOK)
+		c.do("PATCH", path, `{"renewal_enabled":true}`, http.StatusBadRequest)
+		c.do("PATCH", path, `{"acme_provider":"other"}`, http.StatusBadRequest)
+		c.do("PATCH", path, `{"renewal_enabled":true,"acme_provider":"letsencrypt"}`, http.StatusOK)
+	}
 }
 
 func TestAPI_deleteWhileReferenced(t *testing.T) {

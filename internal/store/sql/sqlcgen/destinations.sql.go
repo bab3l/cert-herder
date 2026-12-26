@@ -9,6 +9,23 @@ import (
 	"context"
 )
 
+const countDestinationPaths = `-- name: CountDestinationPaths :one
+SELECT COUNT(*) FROM certificate_destinations
+WHERE tenant_id = ?1 AND destination_id = ?2
+`
+
+type CountDestinationPathsParams struct {
+	TenantID      string
+	DestinationID string
+}
+
+func (q *Queries) CountDestinationPaths(ctx context.Context, arg CountDestinationPathsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDestinationPaths, arg.TenantID, arg.DestinationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteDestination = `-- name: DeleteDestination :execrows
 DELETE FROM destinations WHERE tenant_id = ?1 AND id = ?2
 `
@@ -27,7 +44,7 @@ func (q *Queries) DeleteDestination(ctx context.Context, arg DeleteDestinationPa
 }
 
 const getDestination = `-- name: GetDestination :one
-SELECT tenant_id, id, name, type, config_json, secrets, created_at, updated_at FROM destinations WHERE tenant_id = ?1 AND id = ?2
+SELECT tenant_id, id, name, type, config_json, secrets, created_at, updated_at, revision FROM destinations WHERE tenant_id = ?1 AND id = ?2
 `
 
 type GetDestinationParams struct {
@@ -47,6 +64,7 @@ func (q *Queries) GetDestination(ctx context.Context, arg GetDestinationParams) 
 		&i.Secrets,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
@@ -82,7 +100,7 @@ func (q *Queries) InsertDestination(ctx context.Context, arg InsertDestinationPa
 }
 
 const listDestinations = `-- name: ListDestinations :many
-SELECT tenant_id, id, name, type, config_json, secrets, created_at, updated_at FROM destinations WHERE tenant_id = ?1 ORDER BY name
+SELECT tenant_id, id, name, type, config_json, secrets, created_at, updated_at, revision FROM destinations WHERE tenant_id = ?1 ORDER BY name
 `
 
 func (q *Queries) ListDestinations(ctx context.Context, tenantID string) ([]Destination, error) {
@@ -103,6 +121,7 @@ func (q *Queries) ListDestinations(ctx context.Context, tenantID string) ([]Dest
 			&i.Secrets,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -117,13 +136,34 @@ func (q *Queries) ListDestinations(ctx context.Context, tenantID string) ([]Dest
 	return items, nil
 }
 
+const lockDestination = `-- name: LockDestination :execrows
+UPDATE destinations SET name = name
+WHERE tenant_id = ?1 AND id = ?2 AND revision = ?3
+`
+
+type LockDestinationParams struct {
+	TenantID string
+	ID       string
+	Revision int64
+}
+
+// Fails if it was changed since it was read, and otherwise keeps it unchanged until the transaction ends.
+func (q *Queries) LockDestination(ctx context.Context, arg LockDestinationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, lockDestination, arg.TenantID, arg.ID, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateDestination = `-- name: UpdateDestination :execrows
 UPDATE destinations SET
     name = ?1,
     config_json = ?2,
     secrets = ?3,
-    updated_at = ?4
-WHERE tenant_id = ?5 AND id = ?6
+    updated_at = ?4,
+    revision = revision + 1
+WHERE tenant_id = ?5 AND id = ?6 AND revision = ?7
 `
 
 type UpdateDestinationParams struct {
@@ -133,6 +173,7 @@ type UpdateDestinationParams struct {
 	UpdatedAt  int64
 	TenantID   string
 	ID         string
+	Revision   int64
 }
 
 func (q *Queries) UpdateDestination(ctx context.Context, arg UpdateDestinationParams) (int64, error) {
@@ -143,6 +184,7 @@ func (q *Queries) UpdateDestination(ctx context.Context, arg UpdateDestinationPa
 		arg.UpdatedAt,
 		arg.TenantID,
 		arg.ID,
+		arg.Revision,
 	)
 	if err != nil {
 		return 0, err

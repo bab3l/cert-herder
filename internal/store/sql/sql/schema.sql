@@ -16,6 +16,7 @@ CREATE TABLE profiles (
     name_patterns_json TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, name)
 );
@@ -30,6 +31,7 @@ CREATE TABLE issuers (
     secrets TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, name)
 );
@@ -44,6 +46,7 @@ CREATE TABLE dns_zones (
     role_arn TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, domain)
 );
@@ -57,6 +60,7 @@ CREATE TABLE destinations (
     secrets TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, name)
 );
@@ -68,6 +72,7 @@ CREATE TABLE consumers (
     name_patterns_json TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, name)
 );
@@ -106,6 +111,12 @@ CREATE TABLE credentials (
     CHECK ((role = 'consumer') = (consumer_id IS NOT NULL))
 );
 
+-- Keys from CERT_HERDER_API_BOOTSTRAP_JSON that were created once, so that one deleted since stays deleted.
+CREATE TABLE bootstrapped_keys (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    key_id TEXT PRIMARY KEY
+);
+
 CREATE TABLE certificates (
     tenant_id TEXT NOT NULL REFERENCES tenants (id),
     id TEXT NOT NULL,
@@ -131,6 +142,7 @@ CREATE TABLE certificates (
     renewal_next_attempt_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     FOREIGN KEY (tenant_id, consumer_id) REFERENCES consumers (tenant_id, id),
     FOREIGN KEY (tenant_id, profile_id) REFERENCES profiles (tenant_id, id),

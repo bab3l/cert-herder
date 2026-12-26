@@ -15,8 +15,11 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrExists means another object already has the name, or another unique value.
 	ErrExists = errors.New("already exists")
-	// ErrInUse means other objects still refer to the one being deleted.
+	// ErrInUse means other objects still depend on the one being deleted or changed.
 	ErrInUse = errors.New("still in use")
+	// ErrChanged means an object was changed or deleted after it was read, so an update based on the
+	// old state was refused.
+	ErrChanged = errors.New("changed by someone else in the meantime; read it again and retry")
 	// ErrBadReference means an object refers to one that the tenant does not have.
 	ErrBadReference = errors.New("refers to an object that does not exist")
 	// ErrInvalidCredential means the key is malformed, unknown, expired or revoked.
@@ -33,7 +36,8 @@ type Stores interface {
 // TenantStore is all data belonging to one tenant. Its methods cannot see or change other tenants'.
 //
 // Methods that get one object return nil without an error if there is none. Create methods fill in
-// the ID and times.
+// the ID, times and revision. Update methods return [ErrChanged] unless the object still has the
+// revision given.
 type TenantStore interface {
 	CertificateRepository
 	JobQueue
@@ -75,7 +79,8 @@ type CertificateRepository interface {
 }
 
 // InventoryRepository persists what certificates are made from and delivered to. Deleting an object
-// that others refer to returns [ErrInUse].
+// that others refer to returns [ErrInUse], and so does changing a consumer's name or a destination's
+// path template while certificates have delivery paths made from it.
 type InventoryRepository interface {
 	ListConsumers(ctx context.Context) ([]domain.Consumer, error)
 	GetConsumer(ctx context.Context, id uuid.UUID) (*domain.Consumer, error)
@@ -163,6 +168,7 @@ type AuditRepository interface {
 
 // SystemRepository reads across all tenants, for the scheduler and metrics.
 type SystemRepository interface {
+	// ListRenewalCandidates leaves out, and logs, a certificate whose data cannot be read.
 	ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error)
 	AllCertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
 }

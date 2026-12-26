@@ -56,18 +56,60 @@ func Open(driver, dsn string) (*sqlx.DB, error) {
 
 // Migrate applies embedded goose migrations, and the parts of them that need Go.
 func Migrate(ctx context.Context, db *sqlx.DB, driver string) error {
-	if err := migrateTo(ctx, db, driver, goose.MaxVersion); err != nil {
+	s := New(db, driver)
+	return s.exclusive(ctx, func() error { return s.migrate(ctx) })
+}
+
+// startupLock is the PostgreSQL advisory lock that replicas starting together take in turn.
+const startupLock = 0x63657274 // "cert"
+
+// exclusive runs one replica's startup work at a time. SQLite has no replicas.
+func (s *Store) exclusive(ctx context.Context, fn func() error) error {
+	if s.dialect != dialectPostgres {
+		return fn()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	s := New(db, driver)
+	defer func() { _ = tx.Rollback() }() // releases the lock
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", int64(startupLock)); err != nil {
+		return fmt.Errorf("wait for other replicas to start: %w", err)
+	}
+	return fn()
+}
+
+func (s *Store) migrate(ctx context.Context) error {
+	if err := migrateTo(ctx, s.db, s.dialect, goose.MaxVersion); err != nil {
+		return err
+	}
 	if err := s.fillVersionIdentity(ctx); err != nil {
 		return fmt.Errorf("fingerprint existing certificates: %w", err)
+	}
+	if err := s.reportOrphans(ctx); err != nil {
+		return err
 	}
 	n, err := s.q.CountNameConflicts(ctx)
 	if err == nil && n > 0 {
 		slog.Warn("certificates created by an older version share a name; rename them to make names unique", "count", n)
 	}
 	return err
+}
+
+// reportOrphans names what migration 007 set aside, until someone drops the tables' rows.
+func (s *Store) reportOrphans(ctx context.Context) error {
+	for _, table := range []string{"orphaned_versions", "orphaned_manual_csrs", "orphaned_manual_certs"} {
+		var ids []string
+		// #nosec G202 -- names are listed above
+		if err := s.db.SelectContext(ctx, &ids, "SELECT DISTINCT COALESCE(request_id, '') FROM "+table+" LIMIT 100"); err != nil {
+			return err
+		}
+		if len(ids) > 0 {
+			slog.Warn("found data of certificates that no longer exist; it is kept in a separate table, and can be deleted if not needed",
+				"table", table, "certificate_ids", ids)
+		}
+	}
+	return nil
 }
 
 func migrateTo(ctx context.Context, db *sqlx.DB, driver string, version int64) error {
@@ -164,6 +206,14 @@ func writeError(err error) error {
 		return port.ErrExists
 	}
 	return err
+}
+
+// changed translates the result of an update that must find the row at a given revision.
+func changed(n int64, err error) error {
+	if err == nil && n == 0 {
+		return port.ErrChanged
+	}
+	return writeError(err)
 }
 
 // updated translates the result of an update that must change one row.

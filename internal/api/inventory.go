@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -33,10 +32,6 @@ type resource[T, In any] struct {
 	apply func(In, *T, bool) error
 	// meta returns the fields that every object has.
 	meta func(*T) (id uuid.UUID, name string, created, updated time.Time)
-	// pinned, if set, returns the setting that certificates' delivery paths were built from, and uses
-	// whether a certificate has such a path. Changing it would leave certificates behind at old paths.
-	pinned func(In) string
-	uses   func(*domain.Certificate, uuid.UUID) bool
 	// secrets is nil if the object has none.
 	secrets func(*T) domain.Secrets
 }
@@ -161,17 +156,8 @@ func (rs *resource[T, In]) handleUpdate(h *Handlers, c *call) error {
 	if err != nil {
 		return err
 	}
-	pinned := ""
-	if rs.pinned != nil {
-		pinned = rs.pinned(in)
-	}
 	if err := c.decode(&in); err != nil {
 		return err
-	}
-	if rs.pinned != nil && rs.pinned(in) != pinned {
-		if err := rs.checkUnused(c, v); err != nil {
-			return err
-		}
 	}
 	if err := rs.apply(in, v, h.DevMode); err != nil {
 		return err
@@ -181,18 +167,6 @@ func (rs *resource[T, In]) handleUpdate(h *Handlers, c *call) error {
 	}
 	rs.log(h, c, "update", v)
 	return rs.send(c, http.StatusOK, v)
-}
-
-func (rs *resource[T, In]) checkUnused(c *call, v *T) error {
-	id, _, _, _ := rs.meta(v)
-	certs, err := c.store.ListCertificates(c.Context())
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(certs, func(cert domain.Certificate) bool { return rs.uses(&cert, id) }) {
-		return fmt.Errorf("%w: certificates have delivery paths made from the old value; remove their destinations first", port.ErrInUse)
-	}
-	return nil
 }
 
 func (rs *resource[T, In]) handleDelete(h *Handlers, c *call) error {
@@ -238,10 +212,6 @@ var consumers = &resource[domain.Consumer, consumerInput]{
 		c.Name, c.NamePatterns = in.Name, in.NamePatterns
 		c.ProfileIDs, c.IssuerIDs = uniqueIDs(in.ProfileIDs), uniqueIDs(in.IssuerIDs)
 		return c.Validate()
-	},
-	pinned: func(in consumerInput) string { return in.Name },
-	uses: func(cert *domain.Certificate, id uuid.UUID) bool {
-		return sameID(cert.ConsumerID, &id) && len(cert.Destinations) > 0
 	},
 	meta: func(c *domain.Consumer) (uuid.UUID, string, time.Time, time.Time) {
 		return c.ID, c.Name, c.CreatedAt, c.UpdatedAt
@@ -372,10 +342,6 @@ var destinations = &resource[domain.Destination, destinationInput]{
 		}
 		d.Name, d.Type, d.Secrets = in.Name, in.Type, in.Secrets.merge(d.Secrets)
 		return d.ValidateVaultKV(in.Config, dev)
-	},
-	pinned: func(in destinationInput) string { return in.Config.PathTemplate },
-	uses: func(cert *domain.Certificate, id uuid.UUID) bool {
-		return slices.ContainsFunc(cert.Destinations, func(d domain.CertificateDestination) bool { return d.ID == id })
 	},
 	meta: func(d *domain.Destination) (uuid.UUID, string, time.Time, time.Time) {
 		return d.ID, d.Name, d.CreatedAt, d.UpdatedAt

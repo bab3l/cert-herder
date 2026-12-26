@@ -50,6 +50,24 @@ func (q *Queries) GetCredentialByKeyID(ctx context.Context, keyID string) (Crede
 	return i, err
 }
 
+const insertBootstrappedKey = `-- name: InsertBootstrappedKey :execrows
+INSERT INTO bootstrapped_keys (tenant_id, key_id) VALUES (?1, ?2)
+ON CONFLICT DO NOTHING
+`
+
+type InsertBootstrappedKeyParams struct {
+	TenantID string
+	KeyID    string
+}
+
+func (q *Queries) InsertBootstrappedKey(ctx context.Context, arg InsertBootstrappedKeyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertBootstrappedKey, arg.TenantID, arg.KeyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertCredential = `-- name: InsertCredential :exec
 INSERT INTO credentials (tenant_id, id, name, key_id, secret_hash, role, consumer_id, expires_at, created_at)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)

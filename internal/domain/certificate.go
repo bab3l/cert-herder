@@ -30,15 +30,20 @@ type Certificate struct {
 	CustomACMEURL string
 	ChallengeType ChallengeType
 	Domains       []string
+	// Revision counts updates. An update must carry the revision that it is based on.
+	Revision int64
 	// Status changes only through the repository's SetStatus once the certificate exists.
 	Status   CertificateStatus
 	Metadata map[string]string
 
-	ConsumerID   *uuid.UUID
-	ProfileID    *uuid.UUID
-	IssuerID     *uuid.UUID // nil uses the ACME settings above and the environment
-	Destinations []CertificateDestination
-	Source       CertificateSource
+	ConsumerID *uuid.UUID
+	// ConsumerRevision is that of the consumer whose name is in the destinations' paths. The store refuses
+	// paths made from an older one. It is 0 when read from the store.
+	ConsumerRevision int64
+	ProfileID        *uuid.UUID
+	IssuerID         *uuid.UUID // nil uses the ACME settings above and the environment
+	Destinations     []CertificateDestination
+	Source           CertificateSource
 	// KeyExposed marks a private key that others may have, such as one that was kept in Git.
 	KeyExposed bool
 
@@ -61,11 +66,23 @@ type CertificateDestination struct {
 	// was saved. No other certificate has the same path there. Deliver to this path, rather than
 	// expanding the template again.
 	Path string
+	// Revision is that of the destination whose template Path was made from, and is used like
+	// ConsumerRevision.
+	Revision int64
 }
 
 // ValidateSettings checks everything except the names, which certificates created by older versions
 // may break.
-func (c *Certificate) ValidateSettings(dev bool) error {
+func (c *Certificate) ValidateSettings(dev bool) error { return c.validate(dev, false) }
+
+// ValidateUpdate is ValidateSettings for a change to old. A certificate from an older version may keep
+// a provider that no longer exists as long as it is not to be renewed.
+func (c *Certificate) ValidateUpdate(old *Certificate, dev bool) error {
+	return c.validate(dev, !c.RenewalEnabled && c.ProviderKind == old.ProviderKind && c.ACMEProvider == old.ACMEProvider &&
+		c.IssuerID == nil && old.IssuerID == nil)
+}
+
+func (c *Certificate) validate(dev, anyProvider bool) error {
 	if c.ProviderKind != ProviderKindACME && c.ProviderKind != ProviderKindManual {
 		return invalidf("provider_kind must be acme or manual")
 	}
@@ -75,7 +92,7 @@ func (c *Certificate) ValidateSettings(dev bool) error {
 		return invalidf("challenge_type must be dns-01 or http-01")
 	}
 	needsProvider := c.ProviderKind == ProviderKindACME && c.IssuerID == nil
-	if (needsProvider || c.ACMEProvider != "") && !KnownACMEProvider(c.ACMEProvider) {
+	if !anyProvider && (needsProvider || c.ACMEProvider != "") && !KnownACMEProvider(c.ACMEProvider) {
 		return invalidf("acme_provider must name an available ACME provider, such as letsencrypt")
 	}
 	if c.ACMEProvider == ACMECustom && c.CustomACMEURL == "" {
@@ -88,6 +105,9 @@ func (c *Certificate) ValidateSettings(dev bool) error {
 	}
 	if len(c.Destinations) > maxItems || len(c.Metadata) > maxItems {
 		return invalidf("at most %d destinations and metadata entries are allowed", maxItems)
+	}
+	if err := CheckTime("sunset_at", c.SunsetAt); err != nil {
+		return err
 	}
 	return checkSeconds("renewal_lead_seconds", c.RenewalLeadSeconds)
 }

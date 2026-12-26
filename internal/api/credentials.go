@@ -49,21 +49,30 @@ func (h *Handlers) createCredential(c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
-	return h.issueCredential(c, c.caller.TenantID, in)
-}
-
-func (h *Handlers) issueCredential(c *call, tenant domain.TenantID, in credentialInput) error {
-	expires, err := parseTime("expires_at", &in.ExpiresAt)
+	dto, err := h.newCredential(c, c.caller.TenantID, in)
 	if err != nil {
 		return err
 	}
+	return sendNewCredential(c, dto)
+}
+
+func sendNewCredential(c *call, dto credentialDTO) error {
+	c.w.Header().Set("Cache-Control", "no-store")
+	return c.json(http.StatusCreated, dto)
+}
+
+func (h *Handlers) newCredential(c *call, tenant domain.TenantID, in credentialInput) (credentialDTO, error) {
+	expires, err := parseTime("expires_at", &in.ExpiresAt)
+	if err != nil {
+		return credentialDTO{}, err
+	}
 	if expires == nil {
-		return domain.InvalidError("expires_at is required")
+		return credentialDTO{}, domain.InvalidError("expires_at is required")
 	}
 	cred := &domain.Credential{Name: in.Name, Role: in.Role, ConsumerID: in.ConsumerID, ExpiresAt: *expires}
 	key, err := h.Stores.Tenant(tenant).CreateCredential(c.Context(), cred)
 	if err != nil {
-		return err
+		return credentialDTO{}, err
 	}
 	details := map[string]string{"name": cred.Name, "role": string(cred.Role)}
 	if cred.ConsumerID != nil {
@@ -74,8 +83,7 @@ func (h *Handlers) issueCredential(c *call, tenant domain.TenantID, in credentia
 	})
 	dto := toCredentialDTO(*cred)
 	dto.Key = key
-	c.w.Header().Set("Cache-Control", "no-store")
-	return c.json(http.StatusCreated, dto)
+	return dto, nil
 }
 
 func (h *Handlers) revokeCredential(c *call) error {
@@ -160,6 +168,10 @@ func (h *Handlers) createTenantCredential(c *call) error {
 	if t == nil {
 		return apierr.ErrNotFound
 	}
-	_ = h.audit(c, domain.AuditCredentialCreate, "tenant", string(id), map[string]string{"name": in.Name})
-	return h.issueCredential(c, id, credentialInput{Name: in.Name, Role: domain.RoleAdmin, ExpiresAt: in.ExpiresAt})
+	dto, err := h.newCredential(c, id, credentialInput{Name: in.Name, Role: domain.RoleAdmin, ExpiresAt: in.ExpiresAt})
+	if err != nil {
+		return err
+	}
+	_ = h.audit(c, domain.AuditCredentialCreate, "tenant", string(id), map[string]string{"name": in.Name, "credential_id": dto.ID})
+	return sendNewCredential(c, dto)
 }

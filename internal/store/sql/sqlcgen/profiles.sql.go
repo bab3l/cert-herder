@@ -28,7 +28,7 @@ func (q *Queries) DeleteProfile(ctx context.Context, arg DeleteProfileParams) (i
 }
 
 const getProfile = `-- name: GetProfile :one
-SELECT tenant_id, id, name, usage, key_type, lifetime_seconds, renewal_lead_seconds, reuse_key, name_patterns_json, created_at, updated_at FROM profiles WHERE tenant_id = ?1 AND id = ?2
+SELECT tenant_id, id, name, usage, key_type, lifetime_seconds, renewal_lead_seconds, reuse_key, name_patterns_json, created_at, updated_at, revision FROM profiles WHERE tenant_id = ?1 AND id = ?2
 `
 
 type GetProfileParams struct {
@@ -51,6 +51,7 @@ func (q *Queries) GetProfile(ctx context.Context, arg GetProfileParams) (Profile
 		&i.NamePatternsJson,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
@@ -92,7 +93,7 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) er
 }
 
 const listProfiles = `-- name: ListProfiles :many
-SELECT tenant_id, id, name, usage, key_type, lifetime_seconds, renewal_lead_seconds, reuse_key, name_patterns_json, created_at, updated_at FROM profiles WHERE tenant_id = ?1 ORDER BY name
+SELECT tenant_id, id, name, usage, key_type, lifetime_seconds, renewal_lead_seconds, reuse_key, name_patterns_json, created_at, updated_at, revision FROM profiles WHERE tenant_id = ?1 ORDER BY name
 `
 
 func (q *Queries) ListProfiles(ctx context.Context, tenantID string) ([]Profile, error) {
@@ -116,6 +117,7 @@ func (q *Queries) ListProfiles(ctx context.Context, tenantID string) ([]Profile,
 			&i.NamePatternsJson,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -139,8 +141,9 @@ UPDATE profiles SET
     renewal_lead_seconds = ?5,
     reuse_key = ?6,
     name_patterns_json = ?7,
-    updated_at = ?8
-WHERE tenant_id = ?9 AND id = ?10
+    updated_at = ?8,
+    revision = revision + 1
+WHERE tenant_id = ?9 AND id = ?10 AND revision = ?11
 `
 
 type UpdateProfileParams struct {
@@ -154,6 +157,7 @@ type UpdateProfileParams struct {
 	UpdatedAt          int64
 	TenantID           string
 	ID                 string
+	Revision           int64
 }
 
 func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (int64, error) {
@@ -168,6 +172,7 @@ func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (i
 		arg.UpdatedAt,
 		arg.TenantID,
 		arg.ID,
+		arg.Revision,
 	)
 	if err != nil {
 		return 0, err

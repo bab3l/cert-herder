@@ -7,7 +7,26 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
+
+const countConsumerPaths = `-- name: CountConsumerPaths :one
+SELECT COUNT(*) FROM certificate_destinations d
+INNER JOIN certificates c ON c.tenant_id = d.tenant_id AND c.id = d.certificate_id
+WHERE c.tenant_id = ?1 AND c.consumer_id = ?2
+`
+
+type CountConsumerPathsParams struct {
+	TenantID   string
+	ConsumerID sql.NullString
+}
+
+func (q *Queries) CountConsumerPaths(ctx context.Context, arg CountConsumerPathsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countConsumerPaths, arg.TenantID, arg.ConsumerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
 
 const deleteConsumer = `-- name: DeleteConsumer :execrows
 DELETE FROM consumers WHERE tenant_id = ?1 AND id = ?2
@@ -55,7 +74,7 @@ func (q *Queries) DeleteConsumerProfiles(ctx context.Context, arg DeleteConsumer
 }
 
 const getConsumer = `-- name: GetConsumer :one
-SELECT tenant_id, id, name, name_patterns_json, created_at, updated_at FROM consumers WHERE tenant_id = ?1 AND id = ?2
+SELECT tenant_id, id, name, name_patterns_json, created_at, updated_at, revision FROM consumers WHERE tenant_id = ?1 AND id = ?2
 `
 
 type GetConsumerParams struct {
@@ -73,6 +92,7 @@ func (q *Queries) GetConsumer(ctx context.Context, arg GetConsumerParams) (Consu
 		&i.NamePatternsJson,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
@@ -198,7 +218,7 @@ func (q *Queries) ListConsumerProfiles(ctx context.Context, tenantID string) ([]
 }
 
 const listConsumers = `-- name: ListConsumers :many
-SELECT tenant_id, id, name, name_patterns_json, created_at, updated_at FROM consumers WHERE tenant_id = ?1 ORDER BY name
+SELECT tenant_id, id, name, name_patterns_json, created_at, updated_at, revision FROM consumers WHERE tenant_id = ?1 ORDER BY name
 `
 
 func (q *Queries) ListConsumers(ctx context.Context, tenantID string) ([]Consumer, error) {
@@ -217,6 +237,7 @@ func (q *Queries) ListConsumers(ctx context.Context, tenantID string) ([]Consume
 			&i.NamePatternsJson,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -231,12 +252,33 @@ func (q *Queries) ListConsumers(ctx context.Context, tenantID string) ([]Consume
 	return items, nil
 }
 
+const lockConsumer = `-- name: LockConsumer :execrows
+UPDATE consumers SET name = name
+WHERE tenant_id = ?1 AND id = ?2 AND revision = ?3
+`
+
+type LockConsumerParams struct {
+	TenantID string
+	ID       string
+	Revision int64
+}
+
+// Fails if it was changed since it was read, and otherwise keeps it unchanged until the transaction ends.
+func (q *Queries) LockConsumer(ctx context.Context, arg LockConsumerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, lockConsumer, arg.TenantID, arg.ID, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateConsumer = `-- name: UpdateConsumer :execrows
 UPDATE consumers SET
     name = ?1,
     name_patterns_json = ?2,
-    updated_at = ?3
-WHERE tenant_id = ?4 AND id = ?5
+    updated_at = ?3,
+    revision = revision + 1
+WHERE tenant_id = ?4 AND id = ?5 AND revision = ?6
 `
 
 type UpdateConsumerParams struct {
@@ -245,6 +287,7 @@ type UpdateConsumerParams struct {
 	UpdatedAt        int64
 	TenantID         string
 	ID               string
+	Revision         int64
 }
 
 func (q *Queries) UpdateConsumer(ctx context.Context, arg UpdateConsumerParams) (int64, error) {
@@ -254,6 +297,7 @@ func (q *Queries) UpdateConsumer(ctx context.Context, arg UpdateConsumerParams) 
 		arg.UpdatedAt,
 		arg.TenantID,
 		arg.ID,
+		arg.Revision,
 	)
 	if err != nil {
 		return 0, err

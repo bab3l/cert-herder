@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,8 +25,10 @@ const (
 	labelDestinationSecrets = "destination-secrets"
 )
 
+type secretColumn struct{ table, idColumn, column, label string }
+
 // encryptedColumns lists every column holding private keys or other secrets.
-var encryptedColumns = []struct{ table, idColumn, column, label string }{
+var encryptedColumns = []secretColumn{
 	{"certificate_versions", "id", "private_key_pem", labelVersionKey},
 	{"manual_csrs", "certificate_id", "private_key_pem", labelManualCSRKey},
 	{"manual_certs", "certificate_id", "key_pem", labelManualCertKey},
@@ -34,12 +37,24 @@ var encryptedColumns = []struct{ table, idColumn, column, label string }{
 	{"destinations", "id", "secrets", labelDestinationSecrets},
 }
 
+// orphanedColumns are the same in what migration 007 set aside.
+var orphanedColumns = []secretColumn{
+	{"orphaned_versions", "id", "private_key_pem", labelVersionKey},
+	{"orphaned_manual_csrs", "request_id", "private_key_pem", labelManualCSRKey},
+	{"orphaned_manual_certs", "request_id", "key_pem", labelManualCertKey},
+}
+
 // EnableEncryption makes the store encrypt private keys, with one data key per tenant that is
 // created on first use. It also encrypts keys stored before encryption was enabled and returns how
 // many there were. Call it before the store is shared between goroutines.
 func (s *Store) EnableEncryption(ctx context.Context, master *keystore.MasterKey) (int, error) {
 	s.master = master
-	return s.encryptExisting(ctx)
+	n := 0
+	err := s.exclusive(ctx, func() (err error) {
+		n, err = s.encryptExisting(ctx)
+		return err
+	})
+	return n, err
 }
 
 // sealer returns the tenant's data key, creating it if necessary.
@@ -89,7 +104,7 @@ func (s *Store) encryptExisting(ctx context.Context) (int, error) {
 		if _, err := s.sealer(ctx, t.ID); err != nil {
 			return total, err
 		}
-		for _, c := range encryptedColumns {
+		for _, c := range slices.Concat(encryptedColumns, orphanedColumns) {
 			n, err := s.encryptColumn(ctx, t.ID, c.table, c.idColumn, c.column, c.label)
 			if err != nil {
 				return total, fmt.Errorf("encrypt %s: %w", c.table, err)
@@ -117,7 +132,7 @@ func (s *Store) encryptColumn(ctx context.Context, tenant domain.TenantID, table
 		Value string `db:"value"`
 	}
 	var rows []row
-	// #nosec G201 -- names come from encryptedColumns
+	// #nosec G201 -- names come from the lists above
 	q := fmt.Sprintf(`SELECT %s AS id, %s AS value FROM %s WHERE tenant_id = ? AND %s <> '' AND %s NOT LIKE 'enc:v1:%%'`,
 		idColumn, column, table, column, column)
 	if err := s.db.SelectContext(ctx, &rows, s.db.Rebind(q), string(tenant)); err != nil {
@@ -129,7 +144,7 @@ func (s *Store) encryptColumn(ctx context.Context, tenant domain.TenantID, table
 	if _, err := s.db.ExecContext(ctx, s.db.Rebind(`UPDATE data_keys SET plaintext_removed = 0 WHERE tenant_id = ?`), string(tenant)); err != nil {
 		return 0, err
 	}
-	// #nosec G201 -- names come from encryptedColumns
+	// #nosec G201 -- names come from the lists above
 	upd := s.db.Rebind(fmt.Sprintf(`UPDATE %s SET %s = ? WHERE tenant_id = ? AND %s = ? AND %s = ?`, table, column, idColumn, column))
 	for _, r := range rows {
 		sealed, err := s.seal(ctx, tenant, []byte(r.Value), label, r.ID)
