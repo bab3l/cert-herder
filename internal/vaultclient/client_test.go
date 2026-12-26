@@ -1,0 +1,480 @@
+package vaultclient
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/cert-herder/cert-herder/internal/port"
+)
+
+const testSecretID = "the-secret-id"
+
+// fakeVault implements the token endpoints and one readable path, secret/ok. Anything else is
+// denied by policy.
+type fakeVault struct {
+	mu        sync.Mutex
+	valid     map[string]bool
+	logins    int
+	renewals  int
+	ttl       int
+	renewTTL  int  // ttl granted by a renewal
+	explicit  bool // name the invalid token in errors, as newer Vault versions do
+	noLookup  bool // the policy denies lookup-self
+	loginFail func(w http.ResponseWriter) bool
+	renewFail func(w http.ResponseWriter) bool
+}
+
+func vaultError(w http.ResponseWriter, status int, msg string) {
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"errors": []string{msg}})
+}
+
+func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	auth := func(token string, ttl int) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{
+			"client_token": token, "lease_duration": ttl, "renewable": true,
+		}})
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/v1/")
+	if path == "auth/approle/login" {
+		f.logins++
+		if f.loginFail != nil && f.loginFail(w) {
+			return
+		}
+		token := fmt.Sprintf("token-%d", f.logins)
+		f.valid[token] = true
+		auth(token, f.ttl)
+		return
+	}
+	token := r.Header.Get("X-Vault-Token")
+	if !f.valid[token] {
+		if f.explicit {
+			vaultError(w, 403, "2 errors occurred:\n\t* permission denied\n\t* invalid token\n\n")
+		} else {
+			vaultError(w, 403, "permission denied")
+		}
+		return
+	}
+	switch {
+	case path == "auth/token/renew-self":
+		f.renewals++
+		if f.renewFail != nil && f.renewFail(w) {
+			return
+		}
+		auth(token, f.renewTTL)
+	case path == "auth/token/lookup-self" && !f.noLookup:
+		_, _ = fmt.Fprintf(w, `{"data":{"ttl":%d,"renewable":true}}`, f.ttl)
+	case path == "secret/ok":
+		_, _ = io.WriteString(w, `{"data":{"value":"v"}}`)
+	default:
+		vaultError(w, 403, "1 error occurred:\n\t* permission denied\n\n")
+	}
+}
+
+func (f *fakeVault) revokeAll() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	clear(f.valid)
+}
+
+func (f *fakeVault) counts() (logins, renewals int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.logins, f.renewals
+}
+
+// clock is a settable time source.
+type clock struct{ offset atomic.Int64 }
+
+func (c *clock) now() time.Time          { return time.Unix(1_800_000_000+c.offset.Load(), 0) }
+func (c *clock) advance(d time.Duration) { c.offset.Add(int64(d / time.Second)) }
+
+func newFake(t *testing.T) (*fakeVault, *Client, *clock) {
+	t.Helper()
+	f := &fakeVault{valid: map[string]bool{}, ttl: 3600, renewTTL: 3600}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	c := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, AppRole: &AppRole{RoleID: "the-role-id", SecretID: testSecretID}})
+	clk := &clock{}
+	c.now = clk.now
+	return f, c, clk
+}
+
+func mustNew(t *testing.T, cfg Config) *Client {
+	t.Helper()
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func get(c *Client, path string) error {
+	return c.Do(context.Background(), http.MethodGet, path, nil, nil)
+}
+
+func wantOK(t *testing.T, c *Client) {
+	t.Helper()
+	var out struct{ Value string }
+	if err := c.Do(context.Background(), http.MethodGet, "secret/ok", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Value != "v" {
+		t.Fatalf("value %q", out.Value)
+	}
+}
+
+func wantCounts(t *testing.T, f *fakeVault, logins, renewals int) {
+	t.Helper()
+	l, r := f.counts()
+	if l != logins || r != renewals {
+		t.Fatalf("logins %d, renewals %d; want %d, %d", l, r, logins, renewals)
+	}
+}
+
+func TestNew_Validation(t *testing.T) {
+	role := &AppRole{RoleID: "r", SecretID: testSecretID}
+	for name, cfg := range map[string]Config{
+		"no address":         {Token: "t"},
+		"plain http":         {Address: "http://vault:8200", Token: "t"},
+		"other scheme":       {Address: "ftp://vault", Token: "t", AllowHTTP: true},
+		"no scheme":          {Address: "vault:8200", Token: "t"},
+		"credentials in URL": {Address: "https://u:hunter2@vault", Token: "t"},
+		"bad URL":            {Address: "https://u:hunter2@va ult", Token: "t"},
+		"no login":           {Address: "https://vault"},
+		"two logins":         {Address: "https://vault", Token: "t", AppRole: role},
+		"no secret ID":       {Address: "https://vault", AppRole: &AppRole{RoleID: "r"}},
+		"mount traversal":    {Address: "https://vault", AppRole: &AppRole{Mount: "a/../b", RoleID: "r", SecretID: "s"}},
+		"bad CA":             {Address: "https://vault", Token: "t", CACertPEM: []byte("nonsense")},
+	} {
+		_, err := New(cfg)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), testSecretID) {
+			t.Errorf("%s: secret in error: %v", name, err)
+		}
+	}
+}
+
+func TestConcurrentCallersShareOneLogin(t *testing.T) {
+	f, c, _ := newFake(t)
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			if err := get(c, "secret/ok"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	wantCounts(t, f, 1, 0)
+
+	f.revokeAll()
+	for range 50 {
+		wg.Go(func() {
+			if err := get(c, "secret/ok"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	wantCounts(t, f, 2, 0)
+}
+
+func TestCancelledCallerDoesNotFailOthers(t *testing.T) {
+	f, c, _ := newFake(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	f.loginFail = func(http.ResponseWriter) bool { close(entered); <-release; return false }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- c.Do(ctx, http.MethodGet, "secret/ok", nil, nil) }()
+	<-entered
+	go func() { second <- get(c, "secret/ok") }()
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled caller got %v", err)
+	}
+	close(release)
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	wantCounts(t, f, 1, 0)
+}
+
+func TestRenewsThenReplacesToken(t *testing.T) {
+	f, c, clk := newFake(t)
+	wantOK(t, c)
+	clk.advance(29 * time.Minute)
+	wantOK(t, c)
+	wantCounts(t, f, 1, 0)
+	clk.advance(2 * time.Minute)
+	wantOK(t, c)
+	wantOK(t, c)
+	wantCounts(t, f, 1, 1)
+
+	// Close to the maximum TTL a renewal grants only what is left.
+	f.renewTTL = 600
+	clk.advance(31 * time.Minute)
+	wantOK(t, c)
+	wantCounts(t, f, 2, 2)
+
+	// Unused for longer than its lifetime: no pointless renewal.
+	clk.advance(2 * time.Hour)
+	wantOK(t, c)
+	wantCounts(t, f, 3, 2)
+}
+
+func TestRenewalRefused_LogsIn(t *testing.T) {
+	f, c, clk := newFake(t)
+	f.renewFail = func(w http.ResponseWriter) bool { vaultError(w, 403, "permission denied"); return true }
+	wantOK(t, c)
+	clk.advance(31 * time.Minute)
+	wantOK(t, c)
+	wantCounts(t, f, 2, 1)
+}
+
+func TestRenewalUnavailable_KeepsValidToken(t *testing.T) {
+	f, c, clk := newFake(t)
+	down := func(w http.ResponseWriter) bool { vaultError(w, 500, "internal error"); return true }
+	f.renewFail, f.loginFail = down, nil
+	wantOK(t, c)
+	clk.advance(31 * time.Minute)
+	wantOK(t, c)
+	wantOK(t, c)
+	wantCounts(t, f, 1, 1) // tried once, and not again on every call
+	clk.advance(16 * time.Minute)
+	wantOK(t, c)
+	wantCounts(t, f, 1, 2)
+}
+
+func TestRevokedToken(t *testing.T) {
+	for _, explicit := range []bool{true, false} {
+		t.Run(fmt.Sprintf("explicit=%v", explicit), func(t *testing.T) {
+			f, c, _ := newFake(t)
+			f.explicit = explicit
+			wantOK(t, c)
+			for i := range 3 { // however often it happens
+				f.revokeAll()
+				wantOK(t, c)
+				wantCounts(t, f, 2+i, 0)
+			}
+		})
+	}
+}
+
+func TestDeniedByPolicy_NoLoginStorm(t *testing.T) {
+	for _, noLookup := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noLookup=%v", noLookup), func(t *testing.T) {
+			f, c, clk := newFake(t)
+			f.noLookup = noLookup
+			var wg sync.WaitGroup
+			for range 20 {
+				wg.Go(func() {
+					if err := get(c, "secret/other"); !errors.Is(err, port.ErrRejected) {
+						t.Errorf("got %v, want rejected", err)
+					}
+				})
+			}
+			wg.Wait()
+			if !noLookup {
+				wantCounts(t, f, 1, 0)
+				return
+			}
+			// Here a denial looks the same as a revoked token, so one login per minute is allowed.
+			wantCounts(t, f, 2, 0)
+			clk.advance(2 * time.Minute)
+			f.revokeAll()
+			wantOK(t, c)
+			wantCounts(t, f, 3, 0)
+		})
+	}
+}
+
+func TestStaticToken(t *testing.T) {
+	f, roleClient, clk := newFake(t)
+	f.valid["fixed"] = true
+	c := mustNew(t, Config{Address: roleClient.base.String(), AllowHTTP: true, Token: " fixed\n"})
+	c.now = clk.now
+	wantOK(t, c)
+	clk.advance(31 * time.Minute)
+	wantOK(t, c)
+	wantCounts(t, f, 0, 1)
+	f.revokeAll()
+	err := get(c, "secret/ok")
+	if !errors.Is(err, port.ErrRejected) || strings.Contains(err.Error(), "fixed") {
+		t.Fatalf("got %v", err)
+	}
+	wantCounts(t, f, 0, 1)
+}
+
+func TestErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		status   int
+		msg      string
+		rejected bool
+	}{
+		{400, "invalid request", true},
+		{400, "Upgrading from non-versioned to versioned data. This backend will be unavailable for a brief period and will resume service shortly.", false},
+		{403, "permission denied", true},
+		{404, "no handler for route", true},
+		{412, "required index state not present", false},
+		{429, "request path: rate limit quota exceeded", false},
+		{500, "internal error", false},
+		{503, "Vault is sealed", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { vaultError(w, tc.status, tc.msg) }))
+		// The same rules hold for the login and for the request itself.
+		role := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, AppRole: &AppRole{RoleID: "r", SecretID: testSecretID}})
+		token := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"})
+		for _, c := range []*Client{role, token} {
+			err := get(c, "secret/ok")
+			if err == nil || errors.Is(err, port.ErrRejected) != tc.rejected {
+				t.Errorf("%d %s: got %v, want rejected=%v", tc.status, tc.msg, err, tc.rejected)
+			}
+		}
+		srv.Close()
+		if err := get(token, "secret/ok"); err == nil || errors.Is(err, port.ErrRejected) {
+			t.Errorf("connection refused: got %v, want a retryable error", err)
+		}
+	}
+}
+
+func TestTLSIsVerified(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	defer srv.Close()
+	srv.Config.ErrorLog = nil
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := get(mustNew(t, Config{Address: srv.URL, Token: "t0ken", CACertPEM: ca}), "x"); err != nil {
+		t.Fatalf("right CA: %v", err)
+	}
+	err := get(mustNew(t, Config{Address: srv.URL, Token: "t0ken"}), "x")
+	if err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("unknown CA: got %v", err)
+	}
+}
+
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var leaked atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Store(true) }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	err := get(mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"}), "x")
+	if err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("got %v", err)
+	}
+	if leaked.Load() {
+		t.Fatal("the request was sent to another host")
+	}
+}
+
+func TestEnvironmentIsIgnored(t *testing.T) {
+	for k, v := range map[string]string{
+		"VAULT_ADDR": "https://wrong.invalid", "VAULT_TOKEN": "env-token", "VAULT_NAMESPACE": "env-ns",
+		"VAULT_CACERT": "/does/not/exist", "VAULT_SKIP_VERIFY": "true",
+	} {
+		t.Setenv(k, v)
+	}
+	var header http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { header = r.Header.Clone() }))
+	defer srv.Close()
+	if err := get(mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"}), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if header.Get("X-Vault-Token") != "t0ken" || header.Get("X-Vault-Namespace") != "" {
+		t.Fatalf("headers %v", header)
+	}
+	if err := get(mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken", Namespace: "team/a/"}), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := header.Get("X-Vault-Namespace"); got != "team/a" {
+		t.Fatalf("namespace %q", got)
+	}
+}
+
+func TestErrorsContainNoSecrets(t *testing.T) {
+	// A server or proxy that repeats what it was sent, as an error and as a malformed success.
+	for _, status := range []int{400, 200} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			w.WriteHeader(status)
+			if status == 200 {
+				_, _ = fmt.Fprintf(w, "%s %s", r.Header.Get("X-Vault-Token"), body)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []string{r.Header.Get("X-Vault-Token"), string(body)}})
+		}))
+		role := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, AppRole: &AppRole{RoleID: "the-role-id", SecretID: testSecretID}})
+		token := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"})
+		body := map[string]string{"key": "-----BEGIN PRIVATE " + "KEY-----\nMATERIAL"}
+		for _, c := range []*Client{role, token} {
+			err := c.Do(context.Background(), http.MethodPost, "x", body, nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, secret := range []string{testSecretID, "the-role-id", "t0ken", "MATERIAL"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("status %d: %q in error %v", status, secret, err)
+				}
+			}
+		}
+		srv.Close()
+	}
+}
+
+func TestTimeoutAndCancellation(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	c := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := c.Do(ctx, http.MethodGet, "x", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
+	}
+	if c.http.Timeout != requestTimeout {
+		t.Fatal("requests have no time limit")
+	}
+	c = mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"})
+	c.http.Timeout = 20 * time.Millisecond
+	if err := get(c, "x"); err == nil || errors.Is(err, port.ErrRejected) {
+		t.Fatalf("got %v, want a retryable error", err)
+	}
+}
+
+func TestPathsAreCheckedAndEscaped(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.RequestURI }))
+	defer srv.Close()
+	c := mustNew(t, Config{Address: srv.URL + "/prefix/", AllowHTTP: true, Token: "t0ken"})
+	for _, p := range []string{"", "/a", "a/", "a//b", "a/../b", "a/./b", ".."} {
+		if err := get(c, p); err == nil {
+			t.Errorf("path %q accepted", p)
+		}
+	}
+	if err := get(c, "a/b?c#d%2e"); err != nil {
+		t.Fatal(err)
+	}
+	if got != "/prefix/v1/a/b%3Fc%23d%252e" {
+		t.Fatalf("request URI %q", got)
+	}
+}
