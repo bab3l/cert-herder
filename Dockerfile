@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26-bookworm AS build
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+# Runs on the build machine and cross-compiles; emulating another CPU here is many times slower.
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
+# No defaults here: they would override the platform being built.
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /src
 
 COPY go.mod go.sum ./

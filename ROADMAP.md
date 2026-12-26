@@ -26,13 +26,13 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 ### Phase 1: Foundation
 
-- [ ] Renewal safety: per-request lock, retry backoff, lifetime-aware timing, recovery after a crash
-- [ ] Encrypt private keys at rest, with a required master key; new key on renewal by default
-- [ ] Login required by default; LDAP over TLS; login rate limit
+- [x] Renewal safety: per-request lock, retry backoff, lifetime-aware timing, recovery after a crash
+- [x] Encrypt private keys at rest, with a required master key; new key on renewal by default
+- [x] Login required by default; LDAP over TLS; login rate limit
 - [ ] Tenants, consumers, scoped credentials, issuers, profiles, zones, destinations
 - [ ] Durable job queue for issuing and delivery
 - [ ] Traces, metrics and logs for jobs and outgoing calls
-- [ ] README and configuration reference
+- [x] README and configuration reference
 
 ### Phase 2: Public certificates and import (first usable release)
 

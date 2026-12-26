@@ -4,17 +4,26 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups: # one pull request, so one CI run
+      all:
+        patterns: ["*"]
     open-pull-requests-limit: 10
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups: # one pull request, so one CI run
+      all:
+        patterns: ["*"]
 
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: weekly
+    groups: # one pull request, so one CI run
+      all:
+        patterns: ["*"]
     allow:
       - dependency-name: pre-commit
       - dependency-name: detect-secrets
@@ -23,3 +32,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups: # one pull request, so one CI run
+      all:
+        patterns: ["*"]
