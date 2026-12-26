@@ -1,9 +1,12 @@
 package acme
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/jobs"
 )
 
 func TestDirectoryURL_AllBuiltins(t *testing.T) {
@@ -18,7 +21,6 @@ func TestDirectoryURL_AllBuiltins(t *testing.T) {
 		{domain.ACMEGoogleTrust, URLGoogleTrust, ""},
 		{domain.ACMEGoogleTrustTest, URLGoogleTrustTest, ""},
 		{domain.ACMESectigoDV, URLSectigoDV, ""},
-		{domain.ACMEBuypass, URLBuypass, ""},
 		{domain.ACMESSLcomDV_RSA, URLSSLcomDV_RSA, ""},
 		{domain.ACMEDigiCert, URLDigiCert, ""},
 		{domain.ACMECustom, "https://ca.example/acme", "https://ca.example/acme"},
@@ -45,5 +47,13 @@ func TestDirectoryURL_CustomRequiresURL(t *testing.T) {
 	_, err := DirectoryURL(domain.ACMECustom, "")
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestIssuer_buypass_isPermanent(t *testing.T) {
+	req := &domain.Certificate{ProviderKind: domain.ProviderKindACME, ACMEProvider: "buypass", Domains: []string{"x.com"}}
+	_, err := newTestIssuer(&recorder{}).Renew(t.Context(), req)
+	if reflect.TypeOf(err) != reflect.TypeOf(jobs.Permanent(err)) || !strings.Contains(err.Error(), "buypass no longer issues") {
+		t.Fatalf("got %v", err)
 	}
 }

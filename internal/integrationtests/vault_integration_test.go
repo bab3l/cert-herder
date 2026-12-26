@@ -155,8 +155,10 @@ func newKVDestination(t *testing.T, c *vaultclient.Client, mount string) *storag
 	return d
 }
 
-func vaultDelivery(t *testing.T, certificateID uuid.UUID, path string, notBefore time.Time) port.DeliveryRequest {
+func vaultDelivery(t *testing.T, certificateID uuid.UUID, path string, sequence int64) port.DeliveryRequest {
 	t.Helper()
+	// Later versions have earlier dates, to show that dates do not decide.
+	notBefore := time.Now().Truncate(time.Second).Add(-time.Duration(sequence) * time.Minute)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +177,7 @@ func vaultDelivery(t *testing.T, certificateID uuid.UUID, path string, notBefore
 	}
 	sum := sha256.Sum256(der)
 	return port.DeliveryRequest{
-		Path: path, CertificateID: certificateID, VersionID: uuid.New(),
+		Path: path, CertificateID: certificateID, VersionID: uuid.New(), Sequence: sequence,
 		Names: tpl.DNSNames, NotAfter: tpl.NotAfter, Fingerprint: hex.EncodeToString(sum[:]),
 		Certificate: port.StoredCertificate{
 			CertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
@@ -208,8 +210,8 @@ func TestIntegration_VaultKV_DocumentedPolicyIsEnough(t *testing.T) {
 	ctx := context.Background()
 	const path = "certs/web-team/app"
 
-	id, now := uuid.New(), time.Now().Truncate(time.Second)
-	v1, v2 := vaultDelivery(t, id, path, now.Add(-time.Hour)), vaultDelivery(t, id, path, now)
+	id := uuid.New()
+	v1, v2 := vaultDelivery(t, id, path, 1), vaultDelivery(t, id, path, 2)
 	deliverToVault(t, d, v1, "1")
 	deliverToVault(t, d, v1, "1")
 	deliverToVault(t, d, v2, "2")
@@ -229,7 +231,7 @@ func TestIntegration_VaultKV_DocumentedPolicyIsEnough(t *testing.T) {
 	// Someone else's entry, and a place outside the policy.
 	vaultDo(t, admin, http.MethodPost, mount+"/data/certs/theirs", map[string]any{"data": map[string]string{"a": "b"}}, nil)
 	for _, p := range []string{"certs/theirs", "elsewhere/app"} {
-		if _, err := d.Deliver(ctx, vaultDelivery(t, id, p, now)); !errors.Is(err, port.ErrRejected) {
+		if _, err := d.Deliver(ctx, vaultDelivery(t, id, p, 2)); !errors.Is(err, port.ErrRejected) {
 			t.Errorf("%s: got %v, want rejected", p, err)
 		}
 	}
@@ -245,7 +247,7 @@ func TestIntegration_VaultKV_WrongMount(t *testing.T) {
 	for _, mount := range []string{v1, "no-such-mount"} {
 		role := newVaultRole(t, admin, mount, nil)
 		d := newKVDestination(t, role.client, mount)
-		_, err := d.Deliver(context.Background(), vaultDelivery(t, uuid.New(), "certs/app", time.Now()))
+		_, err := d.Deliver(context.Background(), vaultDelivery(t, uuid.New(), "certs/app", 1))
 		if !errors.Is(err, port.ErrRejected) {
 			t.Errorf("%s: got %v, want rejected", mount, err)
 		}
@@ -263,8 +265,8 @@ func TestIntegration_VaultKV_Concurrent(t *testing.T) {
 	mount := newKVMount(t, admin, "2")
 	role := newVaultRole(t, admin, mount, nil)
 	d := newKVDestination(t, role.client, mount)
-	id, now := uuid.New(), time.Now().Truncate(time.Second)
-	older, newer := vaultDelivery(t, id, "certs/app", now.Add(-time.Hour)), vaultDelivery(t, id, "certs/app", now)
+	id := uuid.New()
+	older, newer := vaultDelivery(t, id, "certs/app", 1), vaultDelivery(t, id, "certs/app", 2)
 	var wg sync.WaitGroup
 	for range 15 {
 		wg.Go(func() {
@@ -319,7 +321,7 @@ func TestIntegration_VaultClient_TokenLifecycle(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			role := newVaultRole(t, admin, mount, settings)
 			d := newKVDestination(t, role.client, mount)
-			req := vaultDelivery(t, uuid.New(), "certs/"+uuid.NewString(), time.Now())
+			req := vaultDelivery(t, uuid.New(), "certs/"+uuid.NewString(), 1)
 			deliverToVault(t, d, req, "1")
 			role.revokeTokens(t)
 			deliverToVault(t, d, req, "1")

@@ -216,6 +216,7 @@ func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCand
 		var p reader
 		return domain.RenewalCandidate{
 			TenantID: domain.TenantID(r.TenantID), CertificateID: p.id(r.ID),
+			Status: domain.CertificateStatus(r.Status), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 			NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter), SunsetAt: p.nullTime(r.SunsetAt),
 			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), RenewalStartedAt: p.nullTime(r.RenewalStartedAt),
 			NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),

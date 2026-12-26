@@ -40,7 +40,7 @@ func (f *keyFixture) write(t *testing.T, s testStore) {
 	f.id = uuid.New()
 	key := []byte(testKeyMarker)
 	secrets := domain.Secrets{"s": testKeyMarker}
-	req := &domain.Certificate{ID: f.id, Name: "k", ProviderKind: domain.ProviderKindACME, Domains: []string{"k.test"}, Status: domain.StatusIssued}
+	req := &domain.Certificate{ID: f.id, Name: f.id.String(), ProviderKind: domain.ProviderKindACME, Domains: []string{"k.test"}, Status: domain.StatusIssued}
 	now := time.Now().UTC()
 	for _, err := range []error{
 		s.CreateCertificate(ctx, req),

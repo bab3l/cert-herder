@@ -1,6 +1,7 @@
 package acme
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
@@ -15,7 +16,6 @@ const (
 	URLGoogleTrust        = "https://dv.acme-v02.api.pki.goog/directory"
 	URLGoogleTrustTest    = "https://dv.acme-v02.test-api.pki.goog/directory"
 	URLSectigoDV          = "https://acme.sectigo.com/v2/DV"
-	URLBuypass            = "https://api.buypass.com/acme/directory" // #nosec G101 -- public ACME directory URL (gosec false positive)
 	URLSSLcomDV_RSA       = "https://acme.ssl.com/sslcom-dv-rsa"
 	// DigiCert ACME is often account-specific; this is a common entry pattern—override with custom URL.
 	URLDigiCert = "https://acme.digicert.com/v2/acme/directory"
@@ -42,12 +42,12 @@ func DirectoryURL(name domain.ACMEProviderName, custom string) (string, error) {
 		return URLGoogleTrustTest, nil
 	case domain.ACMESectigoDV:
 		return URLSectigoDV, nil
-	case domain.ACMEBuypass:
-		return URLBuypass, nil
 	case domain.ACMESSLcomDV_RSA:
 		return URLSSLcomDV_RSA, nil
 	case domain.ACMEDigiCert:
 		return URLDigiCert, nil
+	case "buypass": // offered until 2026; stored requests may still name it
+		return "", errors.New("ACME provider buypass no longer issues certificates; choose another provider for this request")
 	default:
 		return "", fmt.Errorf("unknown ACME provider %q", name)
 	}

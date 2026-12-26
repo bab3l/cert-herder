@@ -19,11 +19,21 @@ const (
 	// ACMEGoogleTrustTest is Google's public ACME test directory (untrusted); see catalog URL.
 	ACMEGoogleTrustTest ACMEProviderName = "google_trust_test"
 	ACMESectigoDV       ACMEProviderName = "sectigo_dv"
-	ACMEBuypass         ACMEProviderName = "buypass"
 	ACMESSLcomDV_RSA    ACMEProviderName = "sslcom_dv_rsa"
 	ACMEDigiCert        ACMEProviderName = "digicert"
 	ACMECustom          ACMEProviderName = "custom"
 )
+
+// KnownACMEProvider reports whether certificates can be ordered from the provider. Certificates
+// created by older versions may name one that has since been removed.
+func KnownACMEProvider(name ACMEProviderName) bool {
+	switch name {
+	case ACMELetsEncrypt, ACMELetsEncryptStaging, ACMEZeroSSL, ACMEGoogleTrust, ACMEGoogleTrustTest,
+		ACMESectigoDV, ACMESSLcomDV_RSA, ACMEDigiCert, ACMECustom:
+		return true
+	}
+	return false
+}
 
 // ChallengeType is used for ACME domain validation.
 type ChallengeType string

@@ -74,6 +74,13 @@ func (c *Certificate) ValidateSettings(dev bool) error {
 	default:
 		return invalidf("challenge_type must be dns-01 or http-01")
 	}
+	needsProvider := c.ProviderKind == ProviderKindACME && c.IssuerID == nil
+	if (needsProvider || c.ACMEProvider != "") && !KnownACMEProvider(c.ACMEProvider) {
+		return invalidf("acme_provider must name an available ACME provider, such as letsencrypt")
+	}
+	if c.ACMEProvider == ACMECustom && c.CustomACMEURL == "" {
+		return invalidf("custom_acme_url is required for the custom provider")
+	}
 	if c.CustomACMEURL != "" {
 		if err := checkURL("custom_acme_url", c.CustomACMEURL, dev); err != nil {
 			return err

@@ -76,7 +76,7 @@ func (f *accessFixture) routes() []string {
 		if path == "/metrics" {
 			method = "*"
 		}
-		found[method+" "+path] = true
+		found[method+" "+strings.ReplaceAll(path, "/*/", "/")] = true // chi reports mounts as a segment
 		return nil
 	})
 	if err != nil {
@@ -161,7 +161,7 @@ func (f *accessFixture) populate(tenant domain.TenantID, name string) objects {
 		`"path_template":"{name}","auth":{"method":"token"}},"secrets":{"token":"t"}}`)
 	consumer := add("/consumers", `{"name":"`+name+`","name_patterns":["**"],"profile_ids":["`+profile+`"],"issuer_ids":["`+issuer+`"]}`)
 	add("/credentials", `{"name":"`+name+`","role":"consumer","consumer_id":"`+consumer+`","expires_at":"2099-01-01T00:00:00Z"}`)
-	cert := add("/certificates", `{"name":"`+name+`","provider_kind":"acme","domains":["a.test"],"consumer_id":"`+consumer+
+	cert := add("/certificates", `{"name":"`+name+`","provider_kind":"acme","acme_provider":"letsencrypt","domains":["a.test"],"consumer_id":"`+consumer+
 		`","profile_id":"`+profile+`","destination_ids":["`+dest+`"]}`)
 
 	certID, now := uuid.MustParse(cert), time.Now()

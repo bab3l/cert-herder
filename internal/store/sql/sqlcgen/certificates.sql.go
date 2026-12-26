@@ -407,7 +407,7 @@ func (q *Queries) ListDestinationsOfCertificate(ctx context.Context, arg ListDes
 }
 
 const listRenewalCandidates = `-- name: ListRenewalCandidates :many
-SELECT c.tenant_id, c.id, c.sunset_at, c.renewal_lead_seconds, c.renewal_started_at,
+SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.sunset_at, c.renewal_lead_seconds, c.renewal_started_at,
        c.renewal_next_attempt_at, v.not_before, v.not_after
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
@@ -425,6 +425,8 @@ WHERE c.provider_kind = 'acme'
 type ListRenewalCandidatesRow struct {
 	TenantID             string
 	ID                   string
+	Status               string
+	AcmeProvider         sql.NullString
 	SunsetAt             sql.NullString
 	RenewalLeadSeconds   sql.NullInt64
 	RenewalStartedAt     sql.NullString
@@ -447,6 +449,8 @@ func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandi
 		if err := rows.Scan(
 			&i.TenantID,
 			&i.ID,
+			&i.Status,
+			&i.AcmeProvider,
 			&i.SunsetAt,
 			&i.RenewalLeadSeconds,
 			&i.RenewalStartedAt,

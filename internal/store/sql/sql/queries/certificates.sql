@@ -98,7 +98,7 @@ GROUP BY provider_kind, status, acme_provider, challenge_type;
 -- name: ListRenewalCandidates :many
 -- Covers every tenant. 'renewing' is included so that work abandoned by a crash is retried once its lock is
 -- stale. Whether renewal is due is decided in Go. Certificates with a configured issuer cannot be renewed yet.
-SELECT c.tenant_id, c.id, c.sunset_at, c.renewal_lead_seconds, c.renewal_started_at,
+SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.sunset_at, c.renewal_lead_seconds, c.renewal_started_at,
        c.renewal_next_attempt_at, v.not_before, v.not_after
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id

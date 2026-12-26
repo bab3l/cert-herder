@@ -170,10 +170,10 @@ func TestHandlers_createCertificate_renewalFields(t *testing.T) {
 		defer func() { _ = res.Body.Close() }()
 		return res.StatusCode
 	}
-	if got := post(`{"name":"bad","provider_kind":"acme","domains":["x"],"sunset_at":"tomorrow"}`); got != http.StatusBadRequest {
+	if got := post(`{"name":"bad","provider_kind":"acme","acme_provider":"letsencrypt","domains":["x"],"sunset_at":"tomorrow"}`); got != http.StatusBadRequest {
 		t.Fatalf("invalid sunset_at: status %d", got)
 	}
-	if got := post(`{"name":"off","provider_kind":"acme","domains":["x"],"renewal_enabled":false}`); got != http.StatusCreated {
+	if got := post(`{"name":"off","provider_kind":"acme","acme_provider":"letsencrypt","domains":["x"],"renewal_enabled":false}`); got != http.StatusCreated {
 		t.Fatalf("status %d", got)
 	}
 	list, err := st.Tenant(domain.DefaultTenant).ListCertificates(t.Context())

@@ -51,7 +51,7 @@ templ IndexPage(certs []domain.Certificate, actor string, sessionAuth bool) {
 						<option value="manual">Manual / external CA</option>
 					</select>
 				</label>
-				<label>ACME provider (optional) <input name="acme_provider" placeholder="letsencrypt"/></label>
+				<label>ACME provider <input name="acme_provider" value="letsencrypt"/></label>
 				<label>Challenge (ACME) <input name="challenge_type" placeholder="dns-01"/></label>
 				<button type="submit">Create</button>
 			</form>

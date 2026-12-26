@@ -35,18 +35,35 @@ recovered. With both, anyone can read them all.
 Put a TLS reverse proxy in front and set `CERT_HERDER_PUBLIC_URL` to the `https://` address, so
 that session cookies are sent only over TLS.
 
-**Stop every replica before upgrading** from a version without key encryption. Older versions
-cannot read encrypted keys and would keep writing plaintext ones.
+**Back up the database and stop every replica before upgrading.** Older versions cannot use the new
+tables, and the upgrade cannot be undone.
 
 When stopping, the service waits up to 40 seconds for certificates being issued. Give the container
 a stop timeout of a minute (`docker stop -t 60`, or `stop_grace_period: 1m` in Compose).
 
 ## Issuing
 
-`POST /api/v1/cert-requests/{id}/issue` and `/renew` queue a job and return at once. Follow it at
+`POST /api/v1/certificates/{id}/issue` and `/renew` queue a job and return at once. Follow it at
 `GET /api/v1/jobs/{id}`. A job that fails is retried with growing delays, up to 12 attempts, and a
 job interrupted by a restart is picked up again. Posting again while a job waits for a retry runs
 it immediately.
+
+## Access
+
+Each API key has a role:
+
+| Role | May |
+|---|---|
+| `admin` | do everything, including reading private keys |
+| `operator` | manage certificates, and read the configuration |
+| `viewer` | read everything except private keys and API keys |
+| `consumer` | read the certificates of one consumer, with their private keys |
+
+Create keys in the web interface, or a consumer's key with `POST /api/v1/credentials`. Everyone who
+can log in to the web interface is an administrator. Every private key download is audited.
+
+The API also manages consumers, profiles, issuers, DNS zones and destinations. Issuing does not use
+them yet, apart from the names a consumer or profile permits.
 
 ## Settings
 
@@ -76,8 +93,7 @@ it immediately.
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | off | OTLP gRPC `host:port` (unencrypted) |
 | `OTEL_SERVICE_NAME` | `cert-herder` | Service name in telemetry |
 
-The HTTP API is described in [api/openapi.yaml](api/openapi.yaml). Create API keys in the web
-interface.
+The HTTP API is described in [api/openapi.yaml](api/openapi.yaml).
 
 ## Development
 

@@ -41,12 +41,12 @@ Every row except `tenant` has a `tenant_id`.
 | Certificate | The managed item: names, profile, issuer, owner |
 | Certificate version | One issued or imported certificate with its encrypted key. Never edited |
 | Destination | Where to deliver: Vault KV, AWS, Azure, or the built-in store only |
-| Delivery | State of one version at one destination: pending, delivered, failed, drifted |
+| Delivery | State of one version at one destination: pending, delivered, failed, drifted, superseded |
 | DNS zone | A zone and the credentials used for DNS-01 |
 | Job | A unit of work with lock, attempt count and next attempt time |
 
-The current `cert_requests` and `cert_request_issuances` tables become certificates and
-certificate versions. Existing rows move to the `default` tenant.
+Certificate requests and issuances from older versions became certificates and certificate
+versions of the `default` tenant.
 
 ### Tenant isolation
 

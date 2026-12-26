@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
@@ -25,9 +27,9 @@ func TestScheduler_queuesDueRenewalsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	add := func(id domain.TenantID, expiresIn time.Duration) *domain.Certificate {
+	add := func(id domain.TenantID, provider domain.ACMEProviderName, expiresIn time.Duration) *domain.Certificate {
 		req := &domain.Certificate{
-			Name: "x", ProviderKind: domain.ProviderKindACME, Domains: []string{"x.test"},
+			Name: uuid.NewString(), ACMEProvider: provider, ProviderKind: domain.ProviderKindACME, Domains: []string{"x.test"},
 			Status: domain.StatusIssued, RenewalEnabled: true,
 		}
 		if err := st.Tenant(id).CreateCertificate(t.Context(), req); err != nil {
@@ -40,8 +42,8 @@ func TestScheduler_queuesDueRenewalsOnce(t *testing.T) {
 		}
 		return req
 	}
-	due, fresh := add(domain.DefaultTenant, 24*time.Hour), add(domain.DefaultTenant, 80*24*time.Hour)
-	otherDue := add(other.ID, 24*time.Hour)
+	due, fresh := add(domain.DefaultTenant, domain.ACMELetsEncrypt, 24*time.Hour), add(domain.DefaultTenant, domain.ACMELetsEncrypt, 80*24*time.Hour)
+	otherDue := add(other.ID, domain.ACMELetsEncrypt, 24*time.Hour)
 
 	wakes := 0
 	s := &Scheduler{Repo: st, Store: st, Jobs: st, Wake: func() { wakes++ }, Policy: Policy{
@@ -61,5 +63,24 @@ func TestScheduler_queuesDueRenewalsOnce(t *testing.T) {
 	}
 	if list, err := st.Tenant(domain.DefaultTenant).ListJobs(t.Context(), fresh.ID); err != nil || len(list) != 0 {
 		t.Fatalf("jobs for a fresh certificate: %+v %v", list, err)
+	}
+}
+
+// A provider that was removed fails once, visibly, and is then left alone until someone changes it.
+func TestScheduler_removedProviderIsTriedOnce(t *testing.T) {
+	row := domain.RenewalCandidate{
+		Status: domain.StatusIssued, ACMEProvider: "buypass", NotBefore: time.Now().Add(-90 * 24 * time.Hour), NotAfter: time.Now(),
+	}
+	due := func() bool { return domain.ShouldRenewACME(row, time.Now(), time.Hour, time.Now()) }
+	if !due() {
+		t.Error("never tried, so nobody learns of the problem")
+	}
+	row.Status = domain.StatusFailed
+	if due() {
+		t.Error("tried again after it failed")
+	}
+	row.ACMEProvider = domain.ACMELetsEncrypt
+	if !due() {
+		t.Error("not tried after the provider was changed")
 	}
 }

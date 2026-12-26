@@ -56,14 +56,17 @@ func testCertificate(t *testing.T, notBefore time.Time) (cert, key []byte, leaf 
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), leaf
 }
 
-func testDelivery(t *testing.T, certificateID uuid.UUID, notBefore time.Time) port.DeliveryRequest {
+func testDelivery(t *testing.T, certificateID uuid.UUID, sequence int64) port.DeliveryRequest {
 	t.Helper()
+	// Later versions have earlier dates, to show that dates do not decide.
+	notBefore := issued.Add(-time.Duration(sequence) * time.Hour)
 	cert, key, leaf := testCertificate(t, notBefore)
 	chain, _, _ := testCertificate(t, notBefore.Add(-time.Hour))
 	return port.DeliveryRequest{
 		Path:          "certs/app",
 		CertificateID: certificateID,
 		VersionID:     uuid.New(),
+		Sequence:      sequence,
 		Names:         leaf.DNSNames,
 		NotAfter:      leaf.NotAfter,
 		Fingerprint:   fingerprint(leaf),
@@ -212,7 +215,7 @@ func TestVaultKV_DeliverAndRepeat(t *testing.T) {
 	f, d := newFakeKV(t)
 	wantState(t, d, "", "")
 	id := uuid.New()
-	v1 := testDelivery(t, id, issued)
+	v1 := testDelivery(t, id, 1)
 	mustDeliver(t, d, v1, "1")
 	mustDeliver(t, d, v1, "1")
 	wantState(t, d, v1.Fingerprint, "1")
@@ -221,18 +224,21 @@ func TestVaultKV_DeliverAndRepeat(t *testing.T) {
 	cert, chain := string(v1.Certificate.CertificatePEM), string(v1.Certificate.ChainPEM)
 	for field, want := range map[string]string{
 		"certificate": cert, "chain": chain, "fullchain": cert + chain,
-		"private_key": string(v1.Certificate.PrivateKeyPEM), "not_after": "2027-03-01T00:00:00Z",
+		"private_key": string(v1.Certificate.PrivateKeyPEM), "not_after": "2027-02-28T23:00:00Z",
 		"fingerprint": v1.Fingerprint, "certificate_id": id.String(), "version_id": v1.VersionID.String(),
 	} {
 		if e[field] != want {
 			t.Errorf("%s: got %v", field, e[field])
 		}
 	}
-	if len(e) != 9 {
+	if e["sequence"] != 1.0 {
+		t.Errorf("sequence: got %v", e["sequence"])
+	}
+	if len(e) != 10 {
 		t.Errorf("unexpected fields in %d-field entry", len(e))
 	}
 
-	v2 := testDelivery(t, id, issued.Add(time.Hour))
+	v2 := testDelivery(t, id, 2)
 	mustDeliver(t, d, v2, "2")
 	state, err := d.Deliver(context.Background(), v1)
 	if !errors.Is(err, ErrSuperseded) || !errors.Is(err, port.ErrRejected) {
@@ -246,11 +252,10 @@ func TestVaultKV_DeliverAndRepeat(t *testing.T) {
 
 func TestVaultKV_RepairsTampering(t *testing.T) {
 	f, d := newFakeKV(t)
-	v1 := testDelivery(t, uuid.New(), issued)
+	v1 := testDelivery(t, uuid.New(), 1)
 	mustDeliver(t, d, v1, "1")
 	good := f.entry("certs/app")
-	// A certificate issued later must not count as a newer delivery.
-	other := testDelivery(t, uuid.New(), issued.Add(time.Hour))
+	other := testDelivery(t, uuid.New(), 2)
 	otherCert := string(other.Certificate.CertificatePEM)
 
 	revision := 1
@@ -267,6 +272,8 @@ func TestVaultKV_RepairsTampering(t *testing.T) {
 		"full chain only":   {map[string]any{"fullchain": otherCert}, ""},
 		"not a certificate": {map[string]any{"certificate": "x"}, ""},
 		"wrong type":        {map[string]any{"certificate": 5}, ""},
+		"sequence removed":  {map[string]any{"sequence": nil}, ""},
+		"sequence raised":   {map[string]any{"sequence": 99}, v1.Fingerprint},
 		"fingerprint field": {map[string]any{"fingerprint": other.Fingerprint}, v1.Fingerprint},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -285,7 +292,7 @@ func TestVaultKV_RepairsTampering(t *testing.T) {
 	bad := maps.Clone(good)
 	bad["certificate"] = otherCert
 	f.put("certs/app", bad)
-	next := testDelivery(t, v1.CertificateID, issued.Add(time.Minute))
+	next := testDelivery(t, v1.CertificateID, 2)
 	mustDeliver(t, d, next, itoa(revision+2))
 }
 
@@ -293,7 +300,7 @@ func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestVaultKV_LeavesOtherEntriesAlone(t *testing.T) {
 	f, d := newFakeKV(t)
-	req := testDelivery(t, uuid.New(), issued)
+	req := testDelivery(t, uuid.New(), 1)
 	for name, data := range map[string]map[string]any{
 		"foreign":           {"password": "hunter2"},
 		"empty":             {},
@@ -315,9 +322,30 @@ func TestVaultKV_LeavesOtherEntriesAlone(t *testing.T) {
 	}
 }
 
+// Without a usable sequence the entry could be the newer one, so only its own version may replace it.
+func TestVaultKV_UnclearOrder(t *testing.T) {
+	for name, sequence := range map[string]any{
+		"missing": nil, "zero": 0, "negative": -1, "text": "1", "fraction": 1.5, "too large": 1e30, "same as ours": 2,
+	} {
+		f, d := newFakeKV(t)
+		v1, v2 := testDelivery(t, uuid.New(), 1), testDelivery(t, uuid.New(), 2)
+		v2.CertificateID = v1.CertificateID
+		mustDeliver(t, d, v1, "1")
+		changed := f.entry("certs/app")
+		changed["sequence"] = sequence
+		f.put("certs/app", changed)
+		_, err := d.Deliver(context.Background(), v2)
+		if !errors.Is(err, port.ErrRejected) || errors.Is(err, ErrSuperseded) || !strings.Contains(err.Error(), v1.VersionID.String()) {
+			t.Errorf("%s: got %v", name, err)
+		}
+		mustDeliver(t, d, v1, "3")
+		mustDeliver(t, d, v2, "4")
+	}
+}
+
 func TestVaultKV_DeletedEntry(t *testing.T) {
 	f, d := newFakeKV(t)
-	req := testDelivery(t, uuid.New(), issued)
+	req := testDelivery(t, uuid.New(), 1)
 	mustDeliver(t, d, req, "1")
 	f.secrets["certs/app"].deleted = true
 	wantState(t, d, "", "")
@@ -326,9 +354,9 @@ func TestVaultKV_DeletedEntry(t *testing.T) {
 
 func TestVaultKV_WriteConflict(t *testing.T) {
 	f, d := newFakeKV(t)
-	req := testDelivery(t, uuid.New(), issued)
+	req := testDelivery(t, uuid.New(), 1)
 	mustDeliver(t, d, req, "1")
-	next := testDelivery(t, req.CertificateID, issued.Add(time.Hour))
+	next := testDelivery(t, req.CertificateID, 2)
 
 	// Another writer changes the entry once: read again and succeed.
 	calls := 0
@@ -341,7 +369,7 @@ func TestVaultKV_WriteConflict(t *testing.T) {
 
 	// It never stops: give up, but let the caller retry later.
 	f.beforeWrite = func() { f.secrets["certs/app"].version++ }
-	_, err := d.Deliver(context.Background(), testDelivery(t, req.CertificateID, issued.Add(2*time.Hour)))
+	_, err := d.Deliver(context.Background(), testDelivery(t, req.CertificateID, 3))
 	if err == nil || errors.Is(err, port.ErrRejected) {
 		t.Fatalf("got %v, want a retryable error", err)
 	}
@@ -350,7 +378,7 @@ func TestVaultKV_WriteConflict(t *testing.T) {
 func TestVaultKV_ConcurrentVersions(t *testing.T) {
 	f, d := newFakeKV(t)
 	id := uuid.New()
-	older, newer := testDelivery(t, id, issued), testDelivery(t, id, issued.Add(time.Hour))
+	older, newer := testDelivery(t, id, 1), testDelivery(t, id, 2)
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
@@ -381,7 +409,7 @@ func TestVaultKV_WrongMount(t *testing.T) {
 	} {
 		f, d := newFakeKV(t)
 		f.mount = mount
-		if _, err := d.Deliver(context.Background(), testDelivery(t, uuid.New(), issued)); !errors.Is(err, port.ErrRejected) {
+		if _, err := d.Deliver(context.Background(), testDelivery(t, uuid.New(), 1)); !errors.Is(err, port.ErrRejected) {
 			t.Errorf("%s: deliver got %v", name, err)
 		}
 		if _, err := d.Inspect(context.Background(), "certs/app"); !errors.Is(err, port.ErrRejected) {
@@ -400,16 +428,17 @@ func TestVaultKV_WrongMount(t *testing.T) {
 
 func TestVaultKV_BadRequest(t *testing.T) {
 	f, d := newFakeKV(t)
-	other := testDelivery(t, uuid.New(), issued)
+	other := testDelivery(t, uuid.New(), 1)
 	for name, change := range map[string]func(*port.DeliveryRequest){
 		"traversal":         func(r *port.DeliveryRequest) { r.Path = "certs/../other" },
 		"empty path":        func(r *port.DeliveryRequest) { r.Path = "" },
 		"no certificate":    func(r *port.DeliveryRequest) { r.Certificate.CertificatePEM = nil },
 		"wrong fingerprint": func(r *port.DeliveryRequest) { r.Fingerprint = other.Fingerprint },
 		"wrong key":         func(r *port.DeliveryRequest) { r.Certificate.PrivateKeyPEM = other.Certificate.PrivateKeyPEM },
+		"no sequence":       func(r *port.DeliveryRequest) { r.Sequence = 0 },
 		"no version":        func(r *port.DeliveryRequest) { r.VersionID = uuid.Nil },
 	} {
-		req := testDelivery(t, uuid.New(), issued)
+		req := testDelivery(t, uuid.New(), 1)
 		change(&req)
 		_, err := d.Deliver(context.Background(), req)
 		if !errors.Is(err, port.ErrRejected) {
@@ -426,7 +455,7 @@ func TestVaultKV_BadRequest(t *testing.T) {
 
 func TestVaultKV_NoPrivateKey(t *testing.T) {
 	_, d := newFakeKV(t)
-	req := testDelivery(t, uuid.New(), issued)
+	req := testDelivery(t, uuid.New(), 1)
 	req.Certificate.PrivateKeyPEM = nil
 	req.Certificate.ChainPEM = nil
 	mustDeliver(t, d, req, "1")
@@ -440,7 +469,7 @@ func TestVaultKV_ServerErrors(t *testing.T) {
 	}{{403, true}, {429, false}, {500, false}, {503, false}} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			f, d := newFakeKV(t)
-			req := testDelivery(t, uuid.New(), issued)
+			req := testDelivery(t, uuid.New(), 1)
 			f.fail = func(w http.ResponseWriter, r *http.Request) bool {
 				if r.Method != method || !strings.HasPrefix(r.URL.Path, "/v1/kv/") {
 					return false

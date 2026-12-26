@@ -19,7 +19,8 @@ func TestIntegration_Route53_PresentTXT(t *testing.T) {
 	integrationtests.RequireTCP(t, "tcp", "127.0.0.1:4566")
 
 	ctx := context.Background()
-	svc := integrationtests.NewRoute53ClientForLocalstack(ctx, t)
+	cfg := integrationtests.LocalstackConfig(ctx, t)
+	svc := route53.NewFromConfig(cfg)
 
 	ref := "int-" + time.Now().UTC().Format("20060102150405.000000000")
 	out, err := svc.CreateHostedZone(ctx, &route53.CreateHostedZoneInput{
@@ -31,9 +32,9 @@ func TestIntegration_Route53_PresentTXT(t *testing.T) {
 	}
 	zoneID := aws.ToString(out.HostedZone.Id)
 
-	solver := &Route53Solver{
-		API:        svc,
-		HostedZone: zoneID,
+	solver, err := NewRoute53Solver(cfg, []Route53Zone{{Domain: "int.test", HostedZoneID: zoneID}})
+	if err != nil {
+		t.Fatal(err)
 	}
 	fqdn := "_acme-challenge.x.int.test."
 	val := "integration-txt-token"
@@ -62,7 +63,8 @@ func TestIntegration_Route53_CleanUpTXT(t *testing.T) {
 	integrationtests.RequireTCP(t, "tcp", "127.0.0.1:4566")
 
 	ctx := context.Background()
-	svc := integrationtests.NewRoute53ClientForLocalstack(ctx, t)
+	cfg := integrationtests.LocalstackConfig(ctx, t)
+	svc := route53.NewFromConfig(cfg)
 
 	ref := "cleanup-" + time.Now().UTC().Format("20060102150405.000000000")
 	out, err := svc.CreateHostedZone(ctx, &route53.CreateHostedZoneInput{
@@ -74,9 +76,9 @@ func TestIntegration_Route53_CleanUpTXT(t *testing.T) {
 	}
 	zoneID := aws.ToString(out.HostedZone.Id)
 
-	solver := &Route53Solver{
-		API:        svc,
-		HostedZone: zoneID,
+	solver, err := NewRoute53Solver(cfg, []Route53Zone{{Domain: "cleanup.int.test", HostedZoneID: zoneID}})
+	if err != nil {
+		t.Fatal(err)
 	}
 	fqdn := "_acme-challenge.x.cleanup.int.test."
 	val := "cleanup-token-xyz"

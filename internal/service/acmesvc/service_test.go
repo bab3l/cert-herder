@@ -99,7 +99,7 @@ func testSQLiteStore(t *testing.T) (testStore, func()) {
 func acmeTestRequest(id uuid.UUID) *domain.Certificate {
 	return &domain.Certificate{
 		ID:             id,
-		Name:           "t",
+		Name:           id.String(),
 		ProviderKind:   domain.ProviderKindACME,
 		ACMEProvider:   domain.ACMELetsEncryptStaging,
 		ChallengeType:  domain.ChallengeDNS01,

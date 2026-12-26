@@ -9,17 +9,28 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
+	legoacme "github.com/go-acme/lego/v4/acme"
+	"github.com/go-acme/lego/v4/acme/api"
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
-	"github.com/go-acme/lego/v4/lego"
+	"github.com/go-acme/lego/v4/challenge"
 	"github.com/go-acme/lego/v4/registration"
 
 	"github.com/cert-herder/cert-herder/internal/config"
 	cryptox "github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
+)
+
+const (
+	// finishTimeout limits finalizing the order and downloading the certificate.
+	finishTimeout = 2 * time.Minute
+	saveTimeout   = 30 * time.Second
 )
 
 // ErrNotConfigured indicates ACME credentials, DNS solver, HTTP store, or account setup is missing.
@@ -52,15 +63,27 @@ func NewIssuer(dns port.DNS01Solver, http port.HTTP01TokenStore, acct port.ACMEA
 }
 
 func (i *Issuer) Issue(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
-	return i.obtain(ctx, req)
+	return i.obtain(ctx, req, "")
 }
 
 // Renew obtains a replacement with a new private key, so an exposed key does not outlive its certificate.
 func (i *Issuer) Renew(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
-	return i.obtain(ctx, req)
+	return i.obtain(ctx, req, "")
 }
 
-func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
+// RenewReplacing is Renew, and also tells the CA which certificate the new one replaces. CAs may
+// exempt such orders from rate limits.
+func (i *Issuer) RenewReplacing(ctx context.Context, req *domain.Certificate, leafPEM []byte) (*port.IssuedCertificate, error) {
+	id, err := certID(leafPEM)
+	if err != nil {
+		slog.Warn("renewing without naming the certificate being replaced", "error", err)
+	}
+	return i.obtain(ctx, req, id)
+}
+
+// obtain stops soon after ctx ends, unless the names are already validated. From then on the CA
+// may issue at any moment, so the order gets finishTimeout to complete, whatever happens to ctx.
+func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces string) (*port.IssuedCertificate, error) {
 	if req.ProviderKind != domain.ProviderKindACME {
 		return nil, fmt.Errorf("expected ACME provider kind")
 	}
@@ -69,21 +92,24 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate) (*port.Iss
 	}
 	directoryURL, err := DirectoryURL(req.ACMEProvider, req.CustomACMEURL)
 	if err != nil {
-		return nil, err
+		return nil, jobs.Permanent(err)
 	}
 	ch := req.ChallengeType
 	if ch == "" {
 		ch = domain.ChallengeDNS01
 	}
+	var answer responder
 	switch ch {
 	case domain.ChallengeDNS01:
 		if i.DNS == nil {
 			return nil, fmt.Errorf("%w: DNS solver required for dns-01", ErrNotConfigured)
 		}
+		answer = dnsResponder{i.DNS}
 	case domain.ChallengeHTTP01:
 		if i.HTTPStore == nil {
 			return nil, fmt.Errorf("%w: HTTP-01 token store required for http-01", ErrNotConfigured)
 		}
+		answer = httpResponder{i.HTTPStore}
 	default:
 		return nil, fmt.Errorf("unsupported challenge %q", ch)
 	}
@@ -99,36 +125,11 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate) (*port.Iss
 		return nil, err
 	}
 
-	legoCfg := lego.NewConfig(user)
-	legoCfg.CADirURL = directoryURL
-	legoCfg.UserAgent = i.UserAgent
-	legoCfg.Certificate.KeyType = certcrypto.EC256
-
-	client, err := lego.NewClient(legoCfg)
+	certRes, err := i.order(ctx, req.Domains, replaces, directoryURL, user, eab, challenge.Type(ch), answer)
 	if err != nil {
-		return nil, err
-	}
-
-	if err := i.ensureRegistered(ctx, client, user, directoryURL, eabRowKid, eab); err != nil {
-		return nil, err
-	}
-
-	switch ch {
-	case domain.ChallengeDNS01:
-		if err := client.Challenge.SetDNS01Provider(newDNS01Adapter(ctx, i.DNS)); err != nil {
-			return nil, err
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("issuance stopped: %w (%w)", context.Cause(ctx), err)
 		}
-	case domain.ChallengeHTTP01:
-		if err := client.Challenge.SetHTTP01Provider(newHTTP01Adapter(ctx, i.HTTPStore)); err != nil {
-			return nil, err
-		}
-	}
-
-	certRes, err := client.Certificate.Obtain(certificate.ObtainRequest{
-		Domains: req.Domains,
-		Bundle:  true,
-	})
-	if err != nil {
 		return nil, err
 	}
 
@@ -141,6 +142,52 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate) (*port.Iss
 		ChainPEM:       chainPEM,
 		PrivateKeyPEM:  certRes.PrivateKey,
 	}, nil
+}
+
+func (i *Issuer) order(ctx context.Context, domains []string, replaces, directoryURL string, user *legoUser,
+	eab *config.EABCredentials, kind challenge.Type, answer responder,
+) (*certificate.Resource, error) {
+	httpCtx, stopHTTP := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer stopHTTP(nil)
+	detach := context.AfterFunc(ctx, func() { stopHTTP(context.Cause(ctx)) })
+	defer detach()
+
+	kid := ""
+	if user.registration != nil {
+		kid = user.registration.URI
+	}
+	core, err := api.New(newHTTPClient(httpCtx), i.UserAgent, directoryURL, kid, user.key)
+	if err != nil {
+		return nil, err
+	}
+	if err := i.ensureRegistered(ctx, core, user, directoryURL, eab); err != nil {
+		return nil, err
+	}
+
+	s := &solver{ctx: ctx, core: core, kind: kind, responder: answer, validated: func() error {
+		if !detach() {
+			return context.Cause(ctx)
+		}
+		t := time.AfterFunc(finishTimeout, func() { stopHTTP(errors.New("the CA took too long to issue the certificate")) })
+		context.AfterFunc(httpCtx, func() { t.Stop() })
+		return nil
+	}}
+	certifier := certificate.NewCertifier(core, s, certificate.CertifierOptions{
+		KeyType: certcrypto.EC256,
+		Timeout: finishTimeout * 3 / 4,
+	})
+	r := certificate.ObtainRequest{Domains: domains, Bundle: true, ReplacesCertID: replaces}
+	res, err := certifier.Obtain(r)
+	// The CA can refuse to link the certificates, for example if another account ordered the old
+	// one. That must not prevent renewal. lego handles only "already replaced".
+	var problem *legoacme.ProblemDetails
+	var limited *legoacme.RateLimitedError
+	if err != nil && replaces != "" && !s.started && errors.As(err, &problem) && !errors.As(err, &limited) {
+		slog.Warn("the CA refused an order naming the certificate it replaces; ordering without", "error", err)
+		r.ReplacesCertID = ""
+		res, err = certifier.Obtain(r)
+	}
+	return res, err
 }
 
 func splitLeafChainPEM(bundle []byte) (leaf, chain []byte, err error) {
@@ -221,30 +268,33 @@ func (i *Issuer) persistUser(ctx context.Context, directoryURL, eabRowKid string
 	return i.Accounts.SaveACMEAccountKeyEnc(ctx, directoryURL, eabRowKid, enc)
 }
 
-func (i *Issuer) ensureRegistered(ctx context.Context, client *lego.Client, user *legoUser, directoryURL, eabRowKid string, eab *config.EABCredentials) error {
+func (i *Issuer) ensureRegistered(ctx context.Context, core *api.Core, user *legoUser, directoryURL string, eab *config.EABCredentials) error {
 	if user.registration != nil && user.registration.URI != "" {
 		return nil
 	}
-	needEAB := client.GetExternalAccountRequired() || eab != nil
-	if needEAB {
-		if eab == nil {
-			return fmt.Errorf("%w: CA requires EAB; configure CERT_HERDER_ACME_EAB_JSON for %s", ErrNotConfigured, directoryURL)
-		}
-		reg, err := client.Registration.RegisterWithExternalAccountBinding(registration.RegisterEABOptions{
+	registrar := registration.NewRegistrar(core, user)
+	var reg *registration.Resource
+	var err error
+	eabRowKid := ""
+	switch {
+	case eab != nil:
+		eabRowKid = eab.Kid
+		reg, err = registrar.RegisterWithExternalAccountBinding(registration.RegisterEABOptions{
 			TermsOfServiceAgreed: true,
 			Kid:                  eab.Kid,
 			HmacEncoded:          eab.HMACKeyBase64,
 		})
-		if err != nil {
-			return fmt.Errorf("acme register (eab): %w", err)
-		}
-		user.registration = reg
-		return i.persistUser(ctx, directoryURL, eabRowKid, user)
+	case core.GetDirectory().Meta.ExternalAccountRequired:
+		return fmt.Errorf("%w: CA requires EAB; configure CERT_HERDER_ACME_EAB_JSON for %s", ErrNotConfigured, directoryURL)
+	default:
+		reg, err = registrar.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 	}
-	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 	if err != nil {
 		return fmt.Errorf("acme register: %w", err)
 	}
 	user.registration = reg
-	return i.persistUser(ctx, directoryURL, eabRowKid, user)
+	// The CA has the account now, so keep its key even if ctx has just ended.
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
+	defer cancel()
+	return i.persistUser(sctx, directoryURL, eabRowKid, user)
 }

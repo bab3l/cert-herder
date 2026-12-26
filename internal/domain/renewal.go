@@ -10,6 +10,8 @@ import (
 type RenewalCandidate struct {
 	TenantID           TenantID
 	CertificateID      uuid.UUID
+	Status             CertificateStatus
+	ACMEProvider       ACMEProviderName
 	NotBefore          time.Time
 	NotAfter           time.Time
 	SunsetAt           *time.Time
@@ -20,6 +22,10 @@ type RenewalCandidate struct {
 
 // ShouldRenewACME returns true if the row is due for renewal at now using defaultLead when RenewalLeadSeconds is nil.
 func ShouldRenewACME(r RenewalCandidate, now time.Time, defaultLead time.Duration, staleRenewalBefore time.Time) bool {
+	// The first attempt shows the user what is wrong. More cannot succeed until someone changes it.
+	if r.Status == StatusFailed && !KnownACMEProvider(r.ACMEProvider) {
+		return false
+	}
 	if r.SunsetAt != nil && !now.Before(*r.SunsetAt) {
 		return false
 	}

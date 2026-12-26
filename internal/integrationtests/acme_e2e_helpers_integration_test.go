@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,10 +89,7 @@ func contactDomainForACME(domains []string) string {
 	if len(domains) == 0 {
 		return "example.com"
 	}
-	d := domains[0]
-	if strings.HasPrefix(d, "*.") {
-		d = strings.TrimPrefix(d, "*.")
-	}
+	d := strings.TrimPrefix(domains[0], "*.")
 	return strings.TrimSuffix(d, ".")
 }
 
@@ -167,8 +165,18 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		EABByDirectory:       nil,
 	}
 
-	r53 := NewRoute53ClientForAWS(ctx, t)
-	solver := &dns.Route53Solver{API: r53, HostedZone: zoneID}
+	// The zone's own domain is not known here, so each name stands in for it.
+	var zones []dns.Route53Zone
+	for _, d := range o.Domains {
+		z := dns.Route53Zone{Domain: strings.TrimPrefix(d, "*."), HostedZoneID: zoneID}
+		if !slices.Contains(zones, z) {
+			zones = append(zones, z)
+		}
+	}
+	solver, err := dns.NewRoute53Solver(AWSConfig(ctx, t), zones)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tenant := st.Tenant(domain.DefaultTenant)
 	iss := acme.NewIssuer(solver, nil, tenant, acmeCfg)
 	alog := &audit.Logger{Repo: st}

@@ -2,8 +2,19 @@ openapi: 3.0.3
 info:
   title: cert-herder HTTP API
   description: |
-    JSON API for certificate request automation (`/api/v1`). All `/api/v1/*` operations require an API key via
-    `X-API-Key` or `Authorization: Bearer <key>`.
+    JSON API for certificates (`/api/v1`). All `/api/v1/*` operations require an API key via `X-API-Key` or
+    `Authorization: Bearer <key>`. What a key may do depends on its role:
+
+    - `admin`: everything, including reading private keys
+    - `operator`: manage certificates, and read the configuration
+    - `viewer`: read everything except private keys and API keys
+    - `consumer`: read the certificates of one consumer, with their private keys
+
+    An operation outside the role gives 403. An object that belongs to someone else gives 404, as if it did not
+    exist. Every error has the form of the `Error` schema.
+
+    Request bodies are limited to 1 MiB, and unknown fields are rejected. `PATCH` changes only the fields sent;
+    `null` clears an optional one. Lists and `metadata` are replaced as a whole.
 
     Operational endpoints (`/health`, `/metrics`, ACME http-01 challenge) are unauthenticated.
   version: 1.0.0
@@ -20,10 +31,18 @@ tags:
     description: Health, metrics, and ACME HTTP-01 challenge token responses
   - name: Stats
     description: Inventory and monitoring aggregates
-  - name: CertificateRequests
-    description: Certificate request lifecycle (ACME or manual)
+  - name: Certificates
+    description: Managed certificates (ACME or manual), their versions and deliveries
   - name: Jobs
     description: Background issuing and renewal
+  - name: Configuration
+    description: |
+      Consumers, profiles, issuers, DNS zones and destinations. They are stored and checked, but issuing does not use
+      issuers, profiles or zones yet, and nothing is delivered yet. An object still in use cannot be deleted.
+  - name: Credentials
+    description: API keys
+  - name: Tenants
+    description: Separate sets of all of the above. Only for administrators of the default tenant.
 
 paths:
   /health:
@@ -74,67 +93,56 @@ paths:
               schema:
                 type: string
 
+
   /api/v1/stats:
     get:
       tags: [Stats]
-      summary: Certificate request inventory snapshot
-      operationId: getCertRequestStats
+      summary: Certificate counts
+      operationId: getStats
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
-          description: Aggregated counts
+          description: OK
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/StatsResponse"
         "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/ServerError"
 
-  /api/v1/cert-requests:
+  /api/v1/certificates:
     get:
-      tags: [CertificateRequests]
-      summary: List certificate requests
-      operationId: listCertRequests
+      tags: [Certificates]
+      summary: List certificates
+      operationId: listCertificates
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
-          description: All requests, newest first (implementation-defined order)
+          description: All certificates that the caller may see, newest first
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/CertRequest"
+                  $ref: "#/components/schemas/Certificate"
         "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/ServerError"
     post:
-      tags: [CertificateRequests]
-      summary: Create certificate request
-      operationId: createCertRequest
+      tags: [Certificates]
+      summary: Create a certificate
+      operationId: createCertificate
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -143,369 +151,226 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CertRequestCreate"
+              $ref: "#/components/schemas/CertificateCreate"
       responses:
         "201":
           description: Created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CertRequest"
+                $ref: "#/components/schemas/Certificate"
         "400":
-          description: Invalid JSON or validation error
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/BadRequest"
         "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
         "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/ServerError"
 
-  /api/v1/cert-requests/{id}:
+  /api/v1/certificates/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
     get:
-      tags: [CertificateRequests]
-      summary: Get certificate request by ID
-      operationId: getCertRequest
+      tags: [Certificates]
+      summary: Get a certificate
+      operationId: getCertificate
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
       responses:
         "200":
-          description: Found (includes latest_issuance when present)
+          description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CertRequestDetail"
+                $ref: "#/components/schemas/CertificateDetail"
         "400":
-          description: Invalid UUID
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/BadRequest"
         "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
-          description: Not found
+          $ref: "#/components/responses/NotFound"
         "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/ServerError"
     patch:
-      tags: [CertificateRequests]
-      summary: Update certificate request fields
-      operationId: patchCertRequest
+      tags: [Certificates]
+      summary: Update a certificate
+      operationId: patchCertificate
+      description: |
+        Giving a certificate to another consumer lets that consumer read its private keys, so only an administrator may do it.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CertRequestPatch"
+              $ref: "#/components/schemas/CertificatePatch"
       responses:
         "200":
-          description: Updated
+          description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CertRequest"
+                $ref: "#/components/schemas/Certificate"
         "400":
-          description: Invalid input
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/BadRequest"
         "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
-          description: Not found
-        "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
-
-  /api/v1/cert-requests/{id}/issue:
-    post:
-      tags: [CertificateRequests]
-      summary: Queue issuing of an ACME certificate
-      operationId: postCertRequestIssue
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "202":
-          description: |
-            Queued. Follow the job at the `Location` URL. If a job was already waiting for a retry,
-            it runs now instead.
-          headers:
-            Location:
-              description: URL of the job
-              schema:
-                type: string
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Job"
-        "400":
-          description: Invalid id, or not an ACME request
-          content:
-            text/plain:
-              schema:
-                type: string
-        "404":
-          description: No such certificate request
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/NotFound"
         "409":
-          description: A job for this request is already running
-          content:
-            text/plain:
-              schema:
-                type: string
-        "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
-        "503":
-          description: ACME service unavailable
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
         "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
-
-  /api/v1/cert-requests/{id}/renew:
-    post:
-      tags: [CertificateRequests]
-      summary: Queue renewal of an ACME certificate, with a new private key
-      operationId: postCertRequestRenew
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "202":
-          description: |
-            Queued. Follow the job at the `Location` URL. If a job was already waiting for a retry,
-            it runs now instead.
-          headers:
-            Location:
-              description: URL of the job
-              schema:
-                type: string
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Job"
-        "400":
-          description: Invalid id, or not an ACME request
-          content:
-            text/plain:
-              schema:
-                type: string
-        "404":
-          description: No such certificate request
-          content:
-            text/plain:
-              schema:
-                type: string
-        "409":
-          description: A job for this request is already running
-          content:
-            text/plain:
-              schema:
-                type: string
-        "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
-        "503":
-          description: ACME service unavailable
-          content:
-            text/plain:
-              schema:
-                type: string
-        "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
-
-  /api/v1/cert-requests/{id}/jobs:
-    get:
-      tags: [Jobs]
-      summary: List a certificate request's 50 newest jobs
-      operationId: listCertRequestJobs
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "200":
-          description: Jobs, newest first. Finished jobs are deleted after 30 days.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/Job"
-        "400":
-          description: Invalid id
-          content:
-            text/plain:
-              schema:
-                type: string
-        "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
-        "404":
-          description: No such certificate request
-          content:
-            text/plain:
-              schema:
-                type: string
-        "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
-
-  /api/v1/jobs/{id}:
-    get:
-      tags: [Jobs]
-      summary: Get a job
-      operationId: getJob
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "200":
-          description: The job
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Job"
-        "400":
-          description: Invalid id
-          content:
-            text/plain:
-              schema:
-                type: string
-        "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
-        "404":
-          description: No such job
-          content:
-            text/plain:
-              schema:
-                type: string
-        "500":
-          description: Server error
-          content:
-            text/plain:
-              schema:
-                type: string
-
-  /api/v1/cert-requests/{id}/csr:
-    post:
-      tags: [CertificateRequests]
-      summary: Generate CSR (manual provider only)
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags: [Certificates]
+      summary: Delete a certificate
+      operationId: deleteCertificate
       description: |
-        Returns PEM-encoded CSR. Request must have `provider_kind=manual`. Private key is stored server-side.
-        Empty or omitted `key_type` defaults to `ec256`.
-      operationId: postCertRequestCSR
+        Also deletes its versions and private keys. Copies already delivered stay where they are.
+        Gives 409 while a job is working on the certificate.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/issue:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Certificates]
+      summary: Queue issuing of an ACME certificate
+      operationId: issueCertificate
+      description: |
+        Gives 409 while a job is working on the certificate, and 501 if it has an `issuer_id`, which is not supported yet.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "202":
+          description: Queued. Follow the job at the `Location` URL. A job already waiting for a retry runs now instead.
+          headers:
+            Location:
+              description: URL of the job
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/certificates/{id}/renew:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Certificates]
+      summary: Queue renewal of an ACME certificate, with a new private key
+      operationId: renewCertificate
+      description: |
+        Gives 409 while a job is working on the certificate, and 501 if it has an `issuer_id`, which is not supported yet.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "202":
+          description: Queued. Follow the job at the `Location` URL. A job already waiting for a retry runs now instead.
+          headers:
+            Location:
+              description: URL of the job
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/certificates/{id}/csr:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Certificates]
+      summary: Generate a CSR (manual provider only)
+      operationId: generateCSR
+      description: |
+        The private key is stored by the server. `key_type` defaults to `ec256`.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
       requestBody:
         required: false
         content:
@@ -520,31 +385,1179 @@ paths:
               schema:
                 type: string
         "400":
-          description: Invalid id, not manual, or unsupported key type
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/BadRequest"
         "401":
-          description: Missing or invalid API key
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
-          description: Request not found
-        "503":
-          description: Manual service unavailable
-          content:
-            text/plain:
-              schema:
-                type: string
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/TooLarge"
         "500":
-          description: Server error
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/jobs:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Jobs]
+      summary: List a certificate's 50 newest jobs
+      operationId: listCertificateJobs
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Jobs, newest first. Finished jobs are deleted after 30 days.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/deliveries:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Certificates]
+      summary: List where each version was delivered
+      operationId: listDeliveries
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Delivery"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/versions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Certificates]
+      summary: List a certificate's versions
+      operationId: listVersions
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Versions, newest first, without PEM data
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CertificateVersion"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/versions/{version_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version_id
+        in: path
+        required: true
+        description: A version's ID, or `latest`
+        schema:
+          type: string
+    get:
+      tags: [Certificates]
+      summary: Get a version with its certificate and chain
+      operationId: getVersion
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificateVersion"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/versions/{version_id}/private-key:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version_id
+        in: path
+        required: true
+        description: A version's ID, or `latest`
+        schema:
+          type: string
+    get:
+      tags: [Certificates]
+      summary: Download a version's private key
+      operationId: getPrivateKey
+      description: |
+        Every download is recorded in the audit log.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: PEM private key
           content:
             text/plain:
               schema:
                 type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/jobs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Jobs]
+      summary: Get a job
+      operationId: getJob
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/consumers:
+    get:
+      tags: [Configuration]
+      summary: List consumers
+      operationId: listConsumers
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Consumer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags: [Configuration]
+      summary: Create a consumer
+      operationId: createConsumer
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConsumerInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consumer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/consumers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Configuration]
+      summary: Get a consumer
+      operationId: getConsumer
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consumer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    patch:
+      tags: [Configuration]
+      summary: Update a consumer
+      operationId: patchConsumer
+      description: |
+        The name cannot change while certificates of the consumer have destinations.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConsumerPatch"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consumer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags: [Configuration]
+      summary: Delete a consumer
+      operationId: deleteConsumer
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/profiles:
+    get:
+      tags: [Configuration]
+      summary: List profiles
+      operationId: listProfiles
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Profile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags: [Configuration]
+      summary: Create a profile
+      operationId: createProfile
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProfileInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Profile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/profiles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Configuration]
+      summary: Get a profile
+      operationId: getProfile
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Profile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    patch:
+      tags: [Configuration]
+      summary: Update a profile
+      operationId: patchProfile
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProfilePatch"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Profile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags: [Configuration]
+      summary: Delete a profile
+      operationId: deleteProfile
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers:
+    get:
+      tags: [Configuration]
+      summary: List issuers
+      operationId: listIssuers
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Issuer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags: [Configuration]
+      summary: Create an issuer
+      operationId: createIssuer
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssuerInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Issuer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Configuration]
+      summary: Get an issuer
+      operationId: getIssuer
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Issuer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    patch:
+      tags: [Configuration]
+      summary: Update an issuer
+      operationId: patchIssuer
+      description: |
+        `type` cannot change. Changing the directory URL discards the stored secrets, so send them again.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssuerPatch"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Issuer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags: [Configuration]
+      summary: Delete an issuer
+      operationId: deleteIssuer
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/dns-zones:
+    get:
+      tags: [Configuration]
+      summary: List DNS zones
+      operationId: listDNSZones
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DNSZone"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags: [Configuration]
+      summary: Create a DNS zone
+      operationId: createDNSZone
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DNSZoneInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DNSZone"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/dns-zones/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Configuration]
+      summary: Get a DNS zone
+      operationId: getDNSZone
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DNSZone"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    patch:
+      tags: [Configuration]
+      summary: Update a DNS zone
+      operationId: patchDNSZone
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DNSZonePatch"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DNSZone"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags: [Configuration]
+      summary: Delete a DNS zone
+      operationId: deleteDNSZone
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/destinations:
+    get:
+      tags: [Configuration]
+      summary: List destinations
+      operationId: listDestinations
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Destination"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags: [Configuration]
+      summary: Create a destination
+      operationId: createDestination
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DestinationInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/destinations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Configuration]
+      summary: Get a destination
+      operationId: getDestination
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    patch:
+      tags: [Configuration]
+      summary: Update a destination
+      operationId: patchDestination
+      description: |
+        `type` cannot change, nor can `path_template` while certificates use the destination. Changing the address or
+        login method discards the stored secrets, so send them again.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DestinationPatch"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags: [Configuration]
+      summary: Delete a destination
+      operationId: deleteDestination
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/credentials:
+    get:
+      tags: [Credentials]
+      summary: List API keys
+      operationId: listCredentials
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Credential"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags: [Credentials]
+      summary: Create an API key
+      operationId: createCredential
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CredentialInput"
+      responses:
+        "201":
+          description: Created. This is the only time the key is shown.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/credentials/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      tags: [Credentials]
+      summary: Delete an API key
+      operationId: deleteCredential
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/credentials/{id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Credentials]
+      summary: Revoke an API key, keeping it in the list
+      operationId: revokeCredential
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Revoked
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/tenants:
+    get:
+      tags: [Tenants]
+      summary: List tenants
+      operationId: listTenants
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Tenant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags: [Tenants]
+      summary: Create a tenant
+      operationId: createTenant
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TenantInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/tenants/{id}/credentials:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Tenants]
+      summary: Create an administrator's API key for a tenant
+      operationId: createTenantCredential
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TenantCredentialInput"
+      responses:
+        "201":
+          description: Created. This is the only time the key is shown.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
 components:
   securitySchemes:
@@ -557,189 +1570,379 @@ components:
       scheme: bearer
       description: Raw API key value (same as X-API-Key), not a JWT.
 
+  responses:
+    BadRequest:
+      description: Invalid ID or input, or a reference to an object that does not exist
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid API key
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: The key's role does not permit this
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: No such object, or not visible to the caller
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: The name or delivery path is taken, or the object is in use
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooLarge:
+      description: The request body is too large
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServerError:
+      description: Server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotImplemented:
+      description: Not supported yet
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
   schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: object, required: [code, message], properties: {code: {type: string, description: "Stable, for programs"}, message: {type: string, description: "For people"}}}
+
+    ObjectName:
+      type: string
+      maxLength: 253
+      pattern: '^(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'
+      description: A name that can be part of a delivery path. It must not start with `_wildcard.`.
+
     Job:
       type: object
-      required: [id, kind, cert_request_id, state, attempts, max_attempts, requested_by, created_at, updated_at]
+      required: [id, kind, certificate_id, state, attempts, max_attempts, requested_by, created_at, updated_at]
       properties:
-        id:
-          type: string
-          format: uuid
-        kind:
-          type: string
-          enum: [cert.issue, cert.renew, cert.renew_due]
-        cert_request_id:
-          type: string
-          format: uuid
-        state:
-          type: string
-          enum: [queued, running, succeeded, failed]
-          description: A job waiting to be retried is `queued` and has a `last_error`.
-        attempts:
-          type: integer
-        max_attempts:
-          type: integer
-        next_attempt_at:
-          type: string
-          format: date-time
-        last_error:
-          type: string
-        requested_by:
-          type: string
-        created_at:
-          type: string
-          format: date-time
-        updated_at:
-          type: string
-          format: date-time
-        finished_at:
-          type: string
-          format: date-time
-    CertRequest:
-      type: object
-      description: Certificate request resource (RFC3339 nanosecond timestamps).
-      required:
-        - id
-        - name
-        - provider_kind
-        - domains
-        - status
-        - created_at
-        - updated_at
-      properties:
-        id:
-          type: string
-          format: uuid
-        name:
-          type: string
-        provider_kind:
-          $ref: "#/components/schemas/ProviderKind"
-        acme_provider:
-          type: string
-          description: Built-in ACME directory name when provider_kind is acme (e.g. letsencrypt, letsencrypt_staging, google_trust_services, google_trust_test, zerossl, custom)
-        custom_acme_url:
-          type: string
-          description: Directory URL when acme_provider is custom
-        challenge_type:
-          $ref: "#/components/schemas/ChallengeType"
-        domains:
-          type: array
-          items:
-            type: string
-        status:
-          $ref: "#/components/schemas/CertRequestStatus"
-        metadata:
-          type: object
-          additionalProperties:
-            type: string
-        created_at:
-          type: string
-          format: date-time
-        updated_at:
-          type: string
-          format: date-time
-        renewal_enabled:
-          type: boolean
-          description: When false, automated renewal is skipped
-        sunset_at:
-          type: string
-          format: date-time
-          description: Stop automated renewal on or after this instant (RFC3339)
-        renewal_lead_seconds:
-          type: integer
-          description: Per-request renewal lead override; omit to use server default
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [cert.issue, cert.renew, cert.renew_due]}
+        certificate_id: {type: string, format: uuid}
+        state: {type: string, enum: [queued, running, succeeded, failed], description: "A job waiting to be retried is queued and has a last_error"}
+        attempts: {type: integer}
+        max_attempts: {type: integer}
+        next_attempt_at: {type: string, format: date-time}
+        last_error: {type: string}
+        requested_by: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
 
-    CertRequestDetail:
+    CertificatePatch:
+      type: object
+      properties:
+        name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
+        provider_kind: {$ref: "#/components/schemas/ProviderKind"}
+        acme_provider: {$ref: "#/components/schemas/ACMEProvider"}
+        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom"}
+        challenge_type: {$ref: "#/components/schemas/ChallengeType"}
+        domains: {type: array, minItems: 1, items: {type: string}, description: Host names and IP addresses}
+        metadata: {type: object, additionalProperties: {type: string}}
+        consumer_id: {type: string, format: uuid, nullable: true, description: "Owner. Its rules limit the names, profile and issuer"}
+        profile_id: {type: string, format: uuid, nullable: true}
+        issuer_id: {type: string, format: uuid, nullable: true, description: "Not supported for issuing yet"}
+        destination_ids: {type: array, items: {type: string, format: uuid}}
+        renewal_enabled: {type: boolean, description: "Defaults to true. When false, automated renewal is skipped"}
+        sunset_at: {type: string, format: date-time, nullable: true, description: "Stop automated renewal from this time"}
+        renewal_lead_seconds: {type: integer, nullable: true, description: "How long before expiry to renew; omit for the server default"}
+
+    CertificateCreate:
       allOf:
-        - $ref: "#/components/schemas/CertRequest"
+        - $ref: "#/components/schemas/CertificatePatch"
+        - type: object
+          required: [name, domains, provider_kind]
+          description: acme_provider is also required for ACME, unless there is an issuer_id.
+
+    Certificate:
+      allOf:
+        - $ref: "#/components/schemas/CertificatePatch"
+        - type: object
+          required: [id, name, provider_kind, domains, status, source, key_exposed, created_at, updated_at]
+          properties:
+            id: {type: string, format: uuid}
+            status: {$ref: "#/components/schemas/CertificateStatus"}
+            source: {type: string, enum: [acme, manual, imported]}
+            key_exposed: {type: boolean, description: "Others may have the private key, for example because it was kept in Git"}
+            delivery_paths: {type: object, additionalProperties: {type: string}, description: Path at each destination by destination ID}
+            created_at: {type: string, format: date-time}
+            updated_at: {type: string, format: date-time}
+
+    CertificateDetail:
+      allOf:
+        - $ref: "#/components/schemas/Certificate"
         - type: object
           properties:
-            latest_issuance:
-              $ref: "#/components/schemas/LatestIssuance"
+            latest_version: {$ref: "#/components/schemas/CertificateVersion"}
 
-    LatestIssuance:
+    CertificateVersion:
+      type: object
+      required: [id, sequence, not_before, not_after, has_private_key, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        sequence: {type: integer, description: "1 for the first version of the certificate, higher for later ones"}
+        not_before: {type: string, format: date-time}
+        not_after: {type: string, format: date-time}
+        fingerprint: {type: string, description: "Lower-case hex SHA-256 of the certificate"}
+        serial: {type: string, description: "Lower-case hex"}
+        renew_after: {type: string, format: date-time, description: "When the CA suggests renewing"}
+        has_private_key: {type: boolean}
+        certificate_pem: {type: string, description: "Only when getting one version"}
+        chain_pem: {type: string, description: "Only when getting one version"}
+        created_at: {type: string, format: date-time}
+
+    Delivery:
+      type: object
+      required: [id, version_id, destination_id, state, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        version_id: {type: string, format: uuid}
+        destination_id: {type: string, format: uuid}
+        state: {type: string, enum: [pending, delivered, failed, drifted, superseded], description: "drifted means the destination no longer holds what was delivered; superseded means a newer version took its place"}
+        revision: {type: string, description: "The destination's own version of the entry"}
+        last_error: {type: string}
+        delivered_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    ConsumerPatch:
       type: object
       properties:
-        not_before:
-          type: string
-          format: date-time
-        not_after:
-          type: string
-          format: date-time
-        created_at:
-          type: string
-          format: date-time
+        name: {$ref: "#/components/schemas/ObjectName"}
+        name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
+        profile_ids: {type: array, items: {type: string, format: uuid}}
+        issuer_ids: {type: array, items: {type: string, format: uuid}}
 
-    CertRequestPatch:
-      type: object
-      description: Partial update; only sent fields are applied. Use empty string for sunset_at to clear.
-      properties:
-        name:
-          type: string
-        provider_kind:
-          $ref: "#/components/schemas/ProviderKind"
-        acme_provider:
-          type: string
-        custom_acme_url:
-          type: string
-        challenge_type:
-          $ref: "#/components/schemas/ChallengeType"
-        domains:
-          type: array
-          minItems: 1
-          items:
-            type: string
-        status:
-          $ref: "#/components/schemas/CertRequestStatus"
-        metadata:
-          type: object
-          additionalProperties:
-            type: string
-        renewal_enabled:
-          type: boolean
-        sunset_at:
-          type: string
-          format: date-time
-        renewal_lead_seconds:
-          type: integer
+    ConsumerInput:
+      allOf:
+        - $ref: "#/components/schemas/ConsumerPatch"
+        - type: object
+          required: [name, name_patterns]
 
-    CertRequestCreate:
+    Consumer:
       type: object
-      required:
-        - name
-        - domains
-        - provider_kind
+      required: [id, name, name_patterns, created_at, updated_at]
       properties:
-        name:
-          type: string
-        provider_kind:
-          $ref: "#/components/schemas/ProviderKind"
-        acme_provider:
-          type: string
-        custom_acme_url:
-          type: string
-        challenge_type:
-          $ref: "#/components/schemas/ChallengeType"
-        domains:
-          type: array
-          minItems: 1
-          items:
-            type: string
-        status:
-          $ref: "#/components/schemas/CertRequestStatus"
-          description: Defaults to draft when omitted
-        metadata:
-          type: object
-          additionalProperties:
-            type: string
-        renewal_enabled:
-          type: boolean
-          description: Defaults true when omitted
-        sunset_at:
-          type: string
-          format: date-time
-        renewal_lead_seconds:
-          type: integer
+        id: {type: string, format: uuid}
+        name: {$ref: "#/components/schemas/ObjectName"}
+        name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
+        profile_ids: {type: array, items: {type: string, format: uuid}}
+        issuer_ids: {type: array, items: {type: string, format: uuid}}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    ProfilePatch:
+      type: object
+      properties:
+        name: {$ref: "#/components/schemas/ObjectName"}
+        usage: {type: string, enum: [server, client, both]}
+        key_type: {type: string, enum: [ec256, ec384, rsa2048]}
+        lifetime_seconds: {type: integer, minimum: 1, nullable: true}
+        renewal_lead_seconds: {type: integer, minimum: 1, nullable: true}
+        reuse_key: {type: boolean, description: "Keep the private key at renewal"}
+        name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
+
+    ProfileInput:
+      allOf:
+        - $ref: "#/components/schemas/ProfilePatch"
+        - type: object
+          required: [name, usage, key_type, name_patterns]
+
+    Profile:
+      type: object
+      required: [id, name, usage, key_type, name_patterns, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {$ref: "#/components/schemas/ObjectName"}
+        usage: {type: string, enum: [server, client, both]}
+        key_type: {type: string, enum: [ec256, ec384, rsa2048]}
+        lifetime_seconds: {type: integer, minimum: 1, nullable: true}
+        renewal_lead_seconds: {type: integer, minimum: 1, nullable: true}
+        reuse_key: {type: boolean, description: "Keep the private key at renewal"}
+        name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    IssuerPatch:
+      type: object
+      properties:
+        name: {$ref: "#/components/schemas/ObjectName"}
+        type: {type: string, enum: [acme]}
+        config: {$ref: "#/components/schemas/ACMEIssuerConfig"}
+        secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {eab_hmac: {type: string, nullable: true}}}
+
+    IssuerInput:
+      allOf:
+        - $ref: "#/components/schemas/IssuerPatch"
+        - type: object
+          required: [name, type, config]
+
+    Issuer:
+      type: object
+      required: [id, name, type, config, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {$ref: "#/components/schemas/ObjectName"}
+        type: {type: string, enum: [acme]}
+        config: {$ref: "#/components/schemas/ACMEIssuerConfig"}
+        secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    ACMEIssuerConfig:
+      type: object
+      required: [directory_url]
+      properties:
+        directory_url: {type: string, format: uri}
+        contact_email: {type: string, format: email}
+        eab_key_id: {type: string, description: "External account binding; needs the secret eab_hmac"}
+
+    DNSZonePatch:
+      type: object
+      properties:
+        provider: {type: string, enum: [route53]}
+        domain: {type: string}
+        hosted_zone_id: {type: string}
+        region: {type: string}
+        role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
+
+    DNSZoneInput:
+      allOf:
+        - $ref: "#/components/schemas/DNSZonePatch"
+        - type: object
+          required: [provider, domain, hosted_zone_id]
+
+    DNSZone:
+      type: object
+      required: [id, provider, domain, hosted_zone_id, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        provider: {type: string, enum: [route53]}
+        domain: {type: string}
+        hosted_zone_id: {type: string}
+        region: {type: string}
+        role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    DestinationPatch:
+      type: object
+      properties:
+        name: {$ref: "#/components/schemas/ObjectName"}
+        type: {type: string, enum: [vault_kv]}
+        config: {$ref: "#/components/schemas/VaultKVConfig"}
+        secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {token: {type: string, nullable: true}, secret_id: {type: string, nullable: true}}}
+
+    DestinationInput:
+      allOf:
+        - $ref: "#/components/schemas/DestinationPatch"
+        - type: object
+          required: [name, type, config, secrets]
+
+    Destination:
+      type: object
+      required: [id, name, type, config, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {$ref: "#/components/schemas/ObjectName"}
+        type: {type: string, enum: [vault_kv]}
+        config: {$ref: "#/components/schemas/VaultKVConfig"}
+        secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    VaultKVConfig:
+      type: object
+      required: [address, mount, path_template, auth]
+      properties:
+        address: {type: string, format: uri}
+        namespace: {type: string}
+        mount: {type: string}
+        path_template: {type: string, description: "Path below the mount, such as certs/{consumer}/{name}. Placeholders are {tenant}, {consumer}, {name} and {certificate_id}, at most one between slashes, and one of the last two is required"}
+        auth: {$ref: "#/components/schemas/VaultAuth"}
+        ca_pem: {type: string, description: "CA certificates to trust for this server"}
+
+    VaultAuth:
+      type: object
+      required: [method]
+      properties:
+        method: {type: string, enum: [approle, token], description: "approle needs the secret secret_id, and token the secret token"}
+        mount: {type: string, description: "For approle; defaults to approle"}
+        role_id: {type: string, description: "For approle"}
+
+    CredentialInput:
+      type: object
+      required: [name, role, expires_at]
+      properties:
+        name: {type: string}
+        role: {type: string, enum: [admin, operator, viewer, consumer]}
+        consumer_id: {type: string, format: uuid, description: "Required for the consumer role, and only allowed there"}
+        expires_at: {type: string, format: date-time}
+
+    Credential:
+      allOf:
+        - $ref: "#/components/schemas/CredentialInput"
+        - type: object
+          required: [id, key_id, created_at]
+          properties:
+            id: {type: string, format: uuid}
+            key_id: {type: string, description: "Public part of the key"}
+            revoked_at: {type: string, format: date-time}
+            created_at: {type: string, format: date-time}
+
+    CredentialCreated:
+      allOf:
+        - $ref: "#/components/schemas/Credential"
+        - type: object
+          required: [key]
+          properties:
+            key: {type: string}
+
+    TenantInput:
+      type: object
+      required: [name]
+      properties:
+        name: {$ref: "#/components/schemas/ObjectName"}
+
+    Tenant:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        created_at: {type: string, format: date-time}
+
+    TenantCredentialInput:
+      type: object
+      required: [name, expires_at]
+      properties:
+        name: {type: string}
+        expires_at: {type: string, format: date-time}
+
+    ACMEProvider:
+      type: string
+      enum: [letsencrypt, letsencrypt_staging, zerossl, google_trust_services, google_trust_test, sectigo_dv, sslcom_dv_rsa, digicert, custom]
 
     ProviderKind:
       type: string
@@ -753,7 +1956,7 @@ components:
         - dns-01
         - http-01
 
-    CertRequestStatus:
+    CertificateStatus:
       type: string
       enum:
         - draft
@@ -774,7 +1977,7 @@ components:
             - ec384
             - rsa2048
 
-    CertRequestStatsBreakdown:
+    StatsBreakdown:
       type: object
       properties:
         provider_kind:
@@ -807,7 +2010,7 @@ components:
         breakdowns:
           type: array
           items:
-            $ref: "#/components/schemas/CertRequestStatsBreakdown"
+            $ref: "#/components/schemas/StatsBreakdown"
         by_status:
           type: object
           additionalProperties:
