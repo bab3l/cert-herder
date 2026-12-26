@@ -24,12 +24,15 @@ func (h *Handlers) LoginGET(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const maxLoginBody = 64 << 10
+
 // LoginPOST validates credentials and establishes a session.
 func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	if h.Session == nil || h.AuthCfg.Mode == "disabled" {
 		http.NotFound(w, r)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
@@ -52,6 +55,9 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	err := auth.ValidateCredentials(r.Context(), h.AuthCfg, user, pass, auditRepo, h.AuthOpts...)
 	if err != nil {
 		if errors.Is(err, auth.ErrAuthUnavailable) || errors.Is(err, auth.ErrLDAPDown) || errors.Is(err, auth.ErrLDAPMisconfigured) {
+			if h.Limiter != nil {
+				h.Limiter.Cancel(r, user)
+			}
 			// The detail may name internal hosts, so it goes to the log only.
 			slog.Error("login backend", "error", err)
 			http.Error(w, "Sign-in is temporarily unavailable", http.StatusServiceUnavailable)
@@ -94,9 +100,11 @@ func (h *Handlers) LogoutPOST(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/web/login", http.StatusSeeOther)
 }
 
+// safeNext allows only paths on this site. Browsers read a backslash as a slash and drop control
+// characters, so either could turn a path into another host.
 func safeNext(v string) string {
-	v = strings.TrimSpace(v)
-	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
+	bad := strings.ContainsFunc(v, func(c rune) bool { return c == '\\' || c < ' ' || c == 0x7f })
+	if bad || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
 		return "/"
 	}
 	return v

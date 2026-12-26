@@ -35,6 +35,9 @@ recovered. With both, anyone can read them all.
 Put a TLS reverse proxy in front and set `CERT_HERDER_PUBLIC_URL` to the `https://` address, so
 that session cookies are sent only over TLS.
 
+**Stop every replica before upgrading** from a version without key encryption. Older versions
+cannot read encrypted keys and would keep writing plaintext ones.
+
 ## Settings
 
 | Variable | Default | Purpose |

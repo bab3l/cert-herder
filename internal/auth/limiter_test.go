@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -49,5 +50,47 @@ func TestLoginLimiter_manyUsernames(t *testing.T) {
 	}
 	if l.Attempt(r, "someone-new") {
 		t.Fatal("expected the address to be blocked")
+	}
+}
+
+func TestLoginLimiter_memoryIsBounded(t *testing.T) {
+	l := NewLoginLimiter()
+	r := httptest.NewRequest("POST", "/web/login", nil)
+	for i := range 5000 {
+		l.Attempt(r, fmt.Sprint("user", i))
+	}
+	if len(l.m) > maxFailuresPerAddr+1 {
+		t.Fatalf("a blocked address created %d entries", len(l.m))
+	}
+	for i := range 3 * maxLimiterEntries {
+		r.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:1", i>>16, i>>8&255, i&255)
+		l.Attempt(r, "x")
+		if len(l.m) > maxLimiterEntries {
+			t.Fatalf("%d entries", len(l.m))
+		}
+	}
+}
+
+func TestLoginLimiter_ipv6PrefixIsShared(t *testing.T) {
+	l := NewLoginLimiter()
+	r := httptest.NewRequest("POST", "/web/login", nil)
+	for i := range maxFailuresPerUser {
+		r.RemoteAddr = fmt.Sprintf("[2001:db8:1:2::%x]:1", i+1)
+		l.Attempt(r, "alice")
+	}
+	r.RemoteAddr = "[2001:db8:1:2::ffff]:1"
+	if l.Attempt(r, "alice") {
+		t.Fatal("expected the /64 to be limited as one address")
+	}
+}
+
+func TestLoginLimiter_Cancel(t *testing.T) {
+	l := NewLoginLimiter()
+	r := httptest.NewRequest("POST", "/web/login", nil)
+	for range 3 * maxFailuresPerUser {
+		if !l.Attempt(r, "alice") {
+			t.Fatal("cancelled attempts must not count")
+		}
+		l.Cancel(r, "alice")
 	}
 }
