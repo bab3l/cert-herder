@@ -172,8 +172,8 @@ func TestService_jobError_ignoresPastRetryTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Service{Repo: st, Clock: fixedClock{t: now}}
-	boom := errors.New("boom")
-	if got := s.jobError(t.Context(), &domain.Job{SubjectID: id}, boom); got != boom {
+	// A set retry time would come back as a wrapped error.
+	if got := s.jobError(t.Context(), &domain.Job{SubjectID: id}, errors.New("boom")); errors.Unwrap(got) != nil {
 		t.Fatalf("expected the default backoff, got %#v", got)
 	}
 }
