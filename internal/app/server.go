@@ -54,6 +54,7 @@ func NewHandler(cfg config.Config, data AppData, man *manual.Service, tokens por
 			Session:  sessionManager,
 			AuthCfg:  cfg.Auth,
 			AuthOpts: authOptSlice,
+			Limiter:  auth.NewLoginLimiter(),
 		}
 		pr.Get("/web/login", webH.LoginGET)
 		pr.Post("/web/login", webH.LoginPOST)

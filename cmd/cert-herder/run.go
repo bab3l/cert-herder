@@ -14,6 +14,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/app"
+	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/keystore"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
@@ -56,6 +57,14 @@ func run(deps RunDeps) error {
 		return fmt.Errorf("config: %w", err)
 	}
 
+	if cfg.Auth.Mode == "disabled" {
+		slog.Warn("DEVELOPMENT MODE: no login is required; anyone who can reach this service controls it")
+	}
+	if cfg.Auth.Mode == "basic" {
+		if _, err := auth.LoadBcryptUsers(cfg.Auth.BasicUsersFile); err != nil {
+			return fmt.Errorf("users file: %w", err)
+		}
+	}
 	ctx := context.Background()
 	shutdownOTel, err := deps.SetupTelemetry(ctx, cfg)
 	if err != nil {

@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -36,6 +37,14 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	user := strings.TrimSpace(r.FormValue("username"))
 	pass := r.FormValue("password")
 	next := safeNext(r.FormValue("next"))
+	if h.Limiter != nil && !h.Limiter.Attempt(r, user) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		if err := LoginPage(next, "Too many failed attempts. Try again in 15 minutes.").Render(r.Context(), w); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
 	auditRepo := port.AuditRepository(nil)
 	if h.Audit != nil {
 		auditRepo = h.Audit.Repo
@@ -43,7 +52,9 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	err := auth.ValidateCredentials(r.Context(), h.AuthCfg, user, pass, auditRepo, h.AuthOpts...)
 	if err != nil {
 		if errors.Is(err, auth.ErrAuthUnavailable) || errors.Is(err, auth.ErrLDAPDown) || errors.Is(err, auth.ErrLDAPMisconfigured) {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			// The detail may name internal hosts, so it goes to the log only.
+			slog.Error("login backend", "error", err)
+			http.Error(w, "Sign-in is temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -52,6 +63,9 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 		return
+	}
+	if h.Limiter != nil {
+		h.Limiter.Succeeded(r, user)
 	}
 	if err := h.Session.RenewToken(r.Context()); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

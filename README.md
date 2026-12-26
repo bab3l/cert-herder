@@ -1,0 +1,74 @@
+# cert-herder
+
+Issues, renews and will deliver TLS certificates. Early development: see
+[ROADMAP.md](ROADMAP.md) for what works. HTTP-01 is currently the only usable validation method,
+and issued certificates are not yet delivered anywhere.
+
+## Run it locally
+
+    docker compose up -d --build
+
+Then open <http://127.0.0.1:8080>. This demo has no login and stores keys unencrypted.
+
+## Run it properly
+
+The service refuses to start without a master key and a login method.
+
+    docker build -t cert-herder .
+    docker run --rm cert-herder generate-master-key > master.key
+    printf 'admin:' > users.txt
+    docker run --rm -i cert-herder hash-password >> users.txt   # type a password, then Enter
+    chmod 644 master.key users.txt                              # must be readable by the container user
+
+    docker run -d -p 127.0.0.1:8080:8080 \
+      -v cert-herder-data:/data \
+      -v "$PWD/master.key:/run/secrets/master.key:ro" \
+      -v "$PWD/users.txt:/run/secrets/users.txt:ro" \
+      -e CERT_HERDER_MASTER_KEY_FILE=/run/secrets/master.key \
+      -e CERT_HERDER_AUTH_MODE=basic \
+      -e CERT_HERDER_BASIC_USERS_FILE=/run/secrets/users.txt \
+      cert-herder
+
+**Back up the master key separately from the database.** Without it, no stored private key can be
+recovered. With both, anyone can read them all.
+
+Put a TLS reverse proxy in front and set `CERT_HERDER_PUBLIC_URL` to the `https://` address, so
+that session cookies are sent only over TLS.
+
+## Settings
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CERT_HERDER_MASTER_KEY` or `_FILE` | required | Encrypts private keys in the database |
+| `CERT_HERDER_AUTH_MODE` | required | `basic` or `ldap` |
+| `CERT_HERDER_BASIC_USERS_FILE` | | Lines of `username:hash`, for `basic` |
+| `CERT_HERDER_LDAP_HOST`, `_PORT` | port 389 or 636 | LDAP server |
+| `CERT_HERDER_LDAP_TLS` | `starttls` | `starttls` or `ldaps` |
+| `CERT_HERDER_LDAP_CA_FILE` | system roots | CA bundle for the LDAP server |
+| `CERT_HERDER_LDAP_BIND_DN`, `_BIND_PASSWORD`, `_BASE_DN` | | Search account and search base |
+| `CERT_HERDER_LDAP_USER_FILTER` | `(uid=%s)` | Finds the user by name |
+| `CERT_HERDER_DEV_MODE` | `false` | Permits no master key, no login and unencrypted LDAP |
+| `CERT_HERDER_LISTEN` | `:8080` | Listen address |
+| `CERT_HERDER_PUBLIC_URL` | `http://127.0.0.1:8080` | External address |
+| `CERT_HERDER_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
+| `CERT_HERDER_DATABASE_URL` | local SQLite file | Database connection |
+| `CERT_HERDER_SESSION_REDIS_ADDR` | in memory | Redis `host:port` for web sessions |
+| `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create at first start; see `.env.example` |
+| `CERT_HERDER_ACME_CONTACT_EMAIL` | | Contact given to the CA |
+| `CERT_HERDER_ACME_ACCOUNT_KEY_PASSPHRASE` | | Older, optional extra encryption of ACME account keys |
+| `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA; see `.env.example` |
+| `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/1.0` | Sent to the CA |
+| `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
+| `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | off | OTLP gRPC `host:port` (unencrypted) |
+| `OTEL_SERVICE_NAME` | `cert-herder` | Service name in telemetry |
+
+The HTTP API is described in [api/openapi.yaml](api/openapi.yaml). Create API keys in the web
+interface.
+
+## Development
+
+    make setup-dev   # Python environment and Git hooks
+    make test        # unit tests with the race detector
+
+Licensed under the [Mozilla Public License 2.0](LICENSE.MPL2).

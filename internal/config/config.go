@@ -25,6 +25,10 @@ type Config struct {
 type AuthConfig struct {
 	Mode, BasicUsersFile, LDAPHost, LDAPBindDN, LDAPBindPassword, LDAPBaseDN, LDAPUserFilter string
 	LDAPPort                                                                                 int
+	// LDAPTLS is starttls, ldaps, or none (development mode only).
+	LDAPTLS string
+	// LDAPCAFile is an optional PEM bundle for the LDAP server; empty uses the system roots.
+	LDAPCAFile string
 }
 
 func Load() (Config, error) {
@@ -38,10 +42,11 @@ func Load() (Config, error) {
 		APIBootstrapJSON: getenv("CERT_HERDER_API_BOOTSTRAP_JSON", ""),
 		SessionRedisAddr: strings.TrimSpace(getenv("CERT_HERDER_SESSION_REDIS_ADDR", "")),
 		Auth: AuthConfig{
-			Mode:             getenv("CERT_HERDER_AUTH_MODE", "disabled"),
+			Mode:             getenv("CERT_HERDER_AUTH_MODE", ""),
 			BasicUsersFile:   getenv("CERT_HERDER_BASIC_USERS_FILE", ""),
 			LDAPHost:         getenv("CERT_HERDER_LDAP_HOST", ""),
-			LDAPPort:         getenvInt("CERT_HERDER_LDAP_PORT", 389),
+			LDAPTLS:          getenv("CERT_HERDER_LDAP_TLS", "starttls"),
+			LDAPCAFile:       getenv("CERT_HERDER_LDAP_CA_FILE", ""),
 			LDAPBindDN:       getenv("CERT_HERDER_LDAP_BIND_DN", ""),
 			LDAPBindPassword: getenv("CERT_HERDER_LDAP_BIND_PASSWORD", ""),
 			LDAPBaseDN:       getenv("CERT_HERDER_LDAP_BASE_DN", ""),
@@ -51,11 +56,11 @@ func Load() (Config, error) {
 	if c.DBDriver != "sqlite" && c.DBDriver != "postgres" {
 		return Config{}, fmt.Errorf("CERT_HERDER_DB_DRIVER must be sqlite or postgres")
 	}
-	if c.Auth.Mode != "basic" && c.Auth.Mode != "ldap" && c.Auth.Mode != "disabled" {
-		return Config{}, fmt.Errorf("CERT_HERDER_AUTH_MODE must be basic, ldap, or disabled")
-	}
 	var err error
 	if c.DevMode, err = getenvBool("CERT_HERDER_DEV_MODE"); err != nil {
+		return Config{}, err
+	}
+	if err := c.Auth.finish(c.DevMode); err != nil {
 		return Config{}, err
 	}
 	if c.MasterKey, err = secretFromEnv("CERT_HERDER_MASTER_KEY"); err != nil {
@@ -71,6 +76,45 @@ func Load() (Config, error) {
 	}
 	c.ACME = ac
 	return c, nil
+}
+
+// finish applies defaults that depend on other settings and rejects unsafe combinations.
+func (a *AuthConfig) finish(devMode bool) error {
+	if a.Mode == "" && devMode {
+		a.Mode = "disabled"
+	}
+	switch a.Mode {
+	case "":
+		return fmt.Errorf("CERT_HERDER_AUTH_MODE is required: basic or ldap")
+	case "disabled":
+		if !devMode {
+			return fmt.Errorf("CERT_HERDER_AUTH_MODE=disabled lets anyone create API keys; it is allowed only with CERT_HERDER_DEV_MODE=true")
+		}
+	case "basic":
+		if a.BasicUsersFile == "" {
+			return fmt.Errorf("CERT_HERDER_BASIC_USERS_FILE is required for basic auth; create entries with: cert-herder hash-password")
+		}
+	case "ldap":
+		if a.LDAPHost == "" {
+			return fmt.Errorf("CERT_HERDER_LDAP_HOST is required for ldap auth")
+		}
+	default:
+		return fmt.Errorf("CERT_HERDER_AUTH_MODE must be basic, ldap, or disabled")
+	}
+	port := 389
+	switch a.LDAPTLS {
+	case "starttls":
+	case "ldaps":
+		port = 636
+	case "none":
+		if !devMode {
+			return fmt.Errorf("CERT_HERDER_LDAP_TLS=none sends passwords unencrypted; it is allowed only with CERT_HERDER_DEV_MODE=true")
+		}
+	default:
+		return fmt.Errorf("CERT_HERDER_LDAP_TLS must be starttls, ldaps, or none")
+	}
+	a.LDAPPort = getenvInt("CERT_HERDER_LDAP_PORT", port)
+	return nil
 }
 
 func getenv(k, def string) string {

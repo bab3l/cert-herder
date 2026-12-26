@@ -2,8 +2,10 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/go-ldap/ldap/v3"
 	"golang.org/x/crypto/bcrypt"
@@ -38,6 +40,15 @@ func ValidateCredentials(ctx context.Context, cfg config.AuthConfig, username, p
 	}
 }
 
+// unknownUserHash is the hash of a random password that nobody has.
+var unknownUserHash = sync.OnceValue(func() string {
+	h, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), bcrypt.DefaultCost)
+	if err != nil {
+		return ""
+	}
+	return string(h)
+})
+
 func validateBasicCredentials(ctx context.Context, cfg config.AuthConfig, username, password string, audit port.AuditRepository, loadUsers func(string) (map[string]string, error)) error {
 	if loadUsers == nil {
 		loadUsers = LoadBcryptUsers
@@ -47,7 +58,10 @@ func validateBasicCredentials(ctx context.Context, cfg config.AuthConfig, userna
 		return ErrAuthUnavailable
 	}
 	hash, found := users[username]
-	if !found || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+	if !found {
+		hash = unknownUserHash() // same work as for a real user, so timing does not reveal names
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || !found {
 		_ = auditAppendLogin(ctx, audit, username, domain.AuditLoginFailure)
 		return ErrInvalidCredentials
 	}
@@ -56,10 +70,12 @@ func validateBasicCredentials(ctx context.Context, cfg config.AuthConfig, userna
 
 func validateLDAPCredentials(ctx context.Context, cfg config.AuthConfig, username, password string, audit port.AuditRepository, dialer LDAPDialer) error {
 	if dialer == nil {
-		dialer = defaultLDAPDialer{}
+		var err error
+		if dialer, err = newLDAPDialer(cfg); err != nil {
+			return fmt.Errorf("%w: %w", ErrLDAPMisconfigured, err)
+		}
 	}
-	addr := fmt.Sprintf("%s:%d", cfg.LDAPHost, cfg.LDAPPort)
-	conn, err := dialer.DialURL("ldap://" + addr)
+	conn, err := dialer.DialURL(ldapURL(cfg))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrLDAPDown, err)
 	}
