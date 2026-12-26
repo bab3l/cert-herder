@@ -49,7 +49,8 @@ To issue for a name whose DNS is elsewhere, create a CNAME there once:
     _acme-challenge.www.example.org.  CNAME  _acme-challenge.www-example-org.example.com.
 
 cert-herder follows it and writes the TXT record at the target, here in the zone `example.com`.
-The target must also start with `_acme-challenge.`, or the policy above refuses the change.
+The target must also start with `_acme-challenge.`: cert-herder refuses any other, and so does the
+policy above.
 
 ## How records are changed
 
@@ -61,4 +62,7 @@ The target must also start with `_acme-challenge.`, or the policy above refuses 
 - That does not show that the domain is delegated to this zone. If it is not, the CA reports that
   it found no TXT record. Compare the output of `dig NS example.com @1.1.1.1` with the zone's name
   servers.
+- All changes of an order to one zone go in one request where Route 53's limits allow. AWS allows
+  an account 10 requests a second, with bursts of 50. cert-herder makes at most 4 a second in
+  each process and waits when throttled.
 - The TXT record must be a simple one, without a routing policy.

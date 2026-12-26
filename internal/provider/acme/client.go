@@ -2,13 +2,15 @@ package acme
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/go-acme/lego/v4/lego"
 )
 
-// boundTransport ends requests when ctx does. lego gives requests no context of their own.
+// boundTransport ends requests when ctx does, as lego gives requests no context of their own. It
+// also refuses plain HTTP, which RFC 8555 forbids, including after a redirect.
 type boundTransport struct {
 	base    http.RoundTripper
 	ctx     context.Context
@@ -16,6 +18,9 @@ type boundTransport struct {
 }
 
 func (t *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("HTTPS is required: %s", req.URL.Redacted())
+	}
 	ctx, cancel := context.WithTimeout(t.ctx, t.timeout)
 	resp, err := t.base.RoundTrip(req.WithContext(ctx))
 	if err != nil {

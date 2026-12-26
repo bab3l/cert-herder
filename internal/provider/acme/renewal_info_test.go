@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +35,10 @@ func TestIssuer_RenewalWindow(t *testing.T) {
 		"too late":        {window(start.Add(time.Hour), "99999999"), 24 * time.Hour},
 		"empty window":    {window(start, "60"), 0},
 		"not found":       {http.NotFound, 0},
+		"unavailable": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "1800")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ca := newFakeCA(t)
@@ -42,6 +48,14 @@ func TestIssuer_RenewalWindow(t *testing.T) {
 			if tc.checkIn == 0 {
 				if err == nil || got != nil {
 					t.Fatalf("got %+v %v", got, err)
+				}
+				want := map[string]time.Duration{"empty window": time.Minute, "not found": defaultCheckInterval, "unavailable": 30 * time.Minute}[name]
+				var failed *RenewalInfoError
+				if !errors.As(err, &failed) {
+					t.Fatalf("no retry time in %v", err)
+				}
+				if d := time.Until(failed.RetryAt) - want; d > 0 || d < -time.Minute {
+					t.Errorf("retry at %s, want in %s", failed.RetryAt, want)
 				}
 				return
 			}
@@ -74,6 +88,21 @@ func TestIssuer_RenewalWindow_notOffered(t *testing.T) {
 	defer cancel()
 	if _, err := (&Issuer{}).RenewalWindow(ctx, ca.URL+"/dir", leaf, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestIssuer_RenewalWindow_refusesRedirectToHTTP(t *testing.T) {
+	asked := false
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked = true
+		_, _ = fmt.Fprint(w, `{"suggestedWindow":{"start":"2027-01-01T00:00:00Z","end":"2027-01-02T00:00:00Z"}}`)
+	}))
+	defer plain.Close()
+	ca := newFakeCA(t)
+	ca.renewalInfo = func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, plain.URL, http.StatusFound) }
+	got, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", ca.sign([]string{"example.com"}, ca.key.Public()), nil)
+	if err == nil || asked || !strings.Contains(err.Error(), "HTTPS is required") {
+		t.Fatalf("got %+v %v, plain server asked: %v", got, err, asked)
 	}
 }
 
