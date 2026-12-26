@@ -158,11 +158,10 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		ContactEmail: ACMEContactEmail(contactBase),
 		// Stable per process: multiple E2E tests share the same ACME directory row (by URL+EAB);
 		// changing the passphrase between tests would make prior ciphertext undecryptable.
-		AccountKeyPassphrase: "e2e-acme-account-key-passphrase",
-		RenewalPollInterval:  5 * time.Minute,
-		RenewalStaleAfter:    30 * time.Minute,
-		UserAgent:            ua,
-		EABByDirectory:       nil,
+		RenewalPollInterval: 5 * time.Minute,
+		RenewalStaleAfter:   30 * time.Minute,
+		UserAgent:           ua,
+		EABByDirectory:      nil,
 	}
 
 	// The zone's own domain is not known here, so each name stands in for it.

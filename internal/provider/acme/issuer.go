@@ -38,13 +38,12 @@ var ErrNotConfigured = errors.New("acme issuer not fully configured")
 
 // Issuer implements port.Issuer using github.com/go-acme/lego/v4.
 type Issuer struct {
-	DNS        port.DNS01Solver
-	HTTPStore  port.HTTP01TokenStore
-	Accounts   port.ACMEAccountRepository
-	Passphrase string
-	Email      string
-	EABByDir   map[string]config.EABCredentials
-	UserAgent  string
+	DNS       port.DNS01Solver
+	HTTPStore port.HTTP01TokenStore
+	Accounts  port.ACMEAccountRepository
+	Email     string
+	EABByDir  map[string]config.EABCredentials
+	UserAgent string
 }
 
 var _ port.Issuer = (*Issuer)(nil)
@@ -52,13 +51,12 @@ var _ port.Issuer = (*Issuer)(nil)
 // NewIssuer builds an ACME issuer. DNS and/or HTTPStore may be nil if unused by any request.
 func NewIssuer(dns port.DNS01Solver, http port.HTTP01TokenStore, acct port.ACMEAccountRepository, cfg config.ACMEConfig) *Issuer {
 	return &Issuer{
-		DNS:        dns,
-		HTTPStore:  http,
-		Accounts:   acct,
-		Passphrase: cfg.AccountKeyPassphrase,
-		Email:      cfg.ContactEmail,
-		EABByDir:   cfg.EABByDirectory,
-		UserAgent:  cfg.UserAgent,
+		DNS:       dns,
+		HTTPStore: http,
+		Accounts:  acct,
+		Email:     cfg.ContactEmail,
+		EABByDir:  cfg.EABByDirectory,
+		UserAgent: cfg.UserAgent,
 	}
 }
 
@@ -226,29 +224,31 @@ func (i *Issuer) loadOrCreateUser(ctx context.Context, directoryURL, eabRowKid s
 		return nil, err
 	}
 	if len(enc) == 0 {
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, err
-		}
-		return &legoUser{email: i.Email, key: k, registration: nil}, nil
+		return i.newUser()
 	}
-	raw, err := cryptox.DecryptPassphrase(i.Passphrase, enc)
-	if err != nil {
-		return nil, fmt.Errorf("decrypt acme account: %w", err)
-	}
-	blob, err := cryptox.UnmarshalACMEAccountBlob(raw)
+	blob, err := cryptox.UnmarshalACMEAccountBlob(enc)
 	if err != nil {
 		return nil, err
 	}
 	key, err := certcrypto.ParsePEMPrivateKey([]byte(blob.PrivateKeyPEM))
 	if err != nil {
-		return nil, fmt.Errorf("parse stored account key: %w", err)
+		// Older versions could encrypt the key with a passphrase, which is no longer supported.
+		slog.WarnContext(ctx, "stored ACME account key is unreadable; registering a new account", "directory", directoryURL)
+		return i.newUser()
 	}
 	u := &legoUser{email: i.Email, key: key}
 	if blob.RegistrationURI != "" {
 		u.registration = &registration.Resource{URI: blob.RegistrationURI}
 	}
 	return u, nil
+}
+
+func (i *Issuer) newUser() (*legoUser, error) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return &legoUser{email: i.Email, key: k}, nil
 }
 
 func (i *Issuer) persistUser(ctx context.Context, directoryURL, eabRowKid string, u *legoUser) error {
@@ -261,11 +261,7 @@ func (i *Issuer) persistUser(ctx context.Context, directoryURL, eabRowKid string
 	if err != nil {
 		return err
 	}
-	enc, err := cryptox.EncryptPassphrase(i.Passphrase, raw)
-	if err != nil {
-		return err
-	}
-	return i.Accounts.SaveACMEAccountKeyEnc(ctx, directoryURL, eabRowKid, enc)
+	return i.Accounts.SaveACMEAccountKeyEnc(ctx, directoryURL, eabRowKid, raw)
 }
 
 func (i *Issuer) ensureRegistered(ctx context.Context, core *api.Core, user *legoUser, directoryURL string, eab *config.EABCredentials) error {

@@ -85,7 +85,6 @@ them yet, apart from the names a consumer or profile permits.
 | `CERT_HERDER_SESSION_REDIS_ADDR` | in memory | Redis `host:port` for web sessions |
 | `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create at first start; see `.env.example` |
 | `CERT_HERDER_ACME_CONTACT_EMAIL` | | Contact given to the CA |
-| `CERT_HERDER_ACME_ACCOUNT_KEY_PASSPHRASE` | | Older, optional extra encryption of ACME account keys |
 | `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA; see `.env.example` |
 | `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/1.0` | Sent to the CA |
 | `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
