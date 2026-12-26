@@ -24,8 +24,6 @@ import (
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
-var _ port.ACMERenewRunner = (*Service)(nil)
-
 type fixedClock struct{ t time.Time }
 
 func (c fixedClock) Now() time.Time { return c.t }

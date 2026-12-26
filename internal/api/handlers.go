@@ -24,6 +24,7 @@ type Handlers struct {
 	Audit  *audit.Logger
 	Manual *manual.Service
 	ACME   *acmesvc.Service
+	Jobs   port.JobRepository
 }
 
 type certRequestDTO struct {
@@ -61,8 +62,10 @@ func (h *Handlers) Routes() chi.Router {
 	r.Post("/cert-requests", h.createCertRequest)
 	r.Get("/cert-requests/{id}", h.getCertRequest)
 	r.Patch("/cert-requests/{id}", h.patchCertRequest)
-	r.Post("/cert-requests/{id}/issue", h.issueACME)
-	r.Post("/cert-requests/{id}/renew", h.renewACME)
+	r.Post("/cert-requests/{id}/issue", h.enqueueACME(domain.JobCertIssue))
+	r.Post("/cert-requests/{id}/renew", h.enqueueACME(domain.JobCertRenew))
+	r.Get("/cert-requests/{id}/jobs", h.listJobs)
+	r.Get("/jobs/{id}", h.getJob)
 	r.Post("/cert-requests/{id}/csr", h.generateCSR)
 	return r
 }
@@ -317,49 +320,6 @@ func (h *Handlers) patchCertRequest(w http.ResponseWriter, r *http.Request) {
 		ResourceID:   id.String(),
 	})
 	writeJSON(w, http.StatusOK, toDTO(*req))
-}
-
-func (h *Handlers) issueACME(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	if h.ACME == nil {
-		http.Error(w, "ACME service unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-	if err := h.ACME.IssueACME(ctx, id); err != nil {
-		http.Error(w, err.Error(), acmeErrorStatus(err))
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-}
-
-func (h *Handlers) renewACME(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	if h.ACME == nil {
-		http.Error(w, "ACME service unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-	if err := h.ACME.RenewACME(ctx, id); err != nil {
-		http.Error(w, err.Error(), acmeErrorStatus(err))
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-}
-
-func acmeErrorStatus(err error) int {
-	if errors.Is(err, acmesvc.ErrInProgress) {
-		return http.StatusConflict
-	}
-	return http.StatusBadRequest
 }
 
 type csrBody struct {

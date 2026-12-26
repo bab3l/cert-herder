@@ -32,12 +32,12 @@ func NewHandler(cfg config.Config, data AppData, man *manual.Service, tokens por
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	r.Handle("/metrics", metrics.Handler(data, policy))
+	r.Handle("/metrics", metrics.Handler(data, data, policy))
 	r.Get("/.well-known/acme-challenge/{token}", acmeChallenge(tokens))
 
 	r.Route("/api/v1", func(ar chi.Router) {
 		ar.Use(apiauth.Middleware(data, alog))
-		apiH := &api.Handlers{Repo: data, Audit: alog, Manual: man, ACME: acme}
+		apiH := &api.Handlers{Repo: data, Audit: alog, Manual: man, ACME: acme, Jobs: data}
 		ar.Mount("/", apiH.Routes())
 	})
 

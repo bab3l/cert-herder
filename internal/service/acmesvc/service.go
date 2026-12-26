@@ -22,6 +22,8 @@ type Service struct {
 	Repo   port.CertRequestRepository
 	Issuer port.Issuer
 	Sinks  []port.CertificateSink
+	Jobs   port.JobRepository
+	Wake   func() // optional; tells a local worker that a job was queued
 	Audit  *audit.Logger
 	Clock  clock.Clock
 	// StaleAfter is how long an issuance lock is honoured before another worker may take over.
@@ -54,7 +56,8 @@ func (s *Service) RenewACME(ctx context.Context, id uuid.UUID) error {
 	return s.runObtain(ctx, id, true, nil)
 }
 
-// RenewACMEIfDue implements [port.ACMERenewRunner]. The scheduler decides from a list that may be
+// RenewACMEIfDue renews only if the request is still due once its lock is held. It does nothing,
+// without error, if another worker has renewed it, is renewing it, or just failed. The scheduler decides from a list that may be
 // out of date by the time it reaches a request, so the decision is repeated under the lock.
 func (s *Service) RenewACMEIfDue(ctx context.Context, id uuid.UUID, defaultLead time.Duration) error {
 	err := s.runObtain(ctx, id, true, func(req *domain.CertRequest, latest *domain.CertificateIssuance) bool {
@@ -110,7 +113,7 @@ func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool,
 		return err
 	}
 	if req == nil {
-		return fmt.Errorf("cert request not found")
+		return ErrNotFound
 	}
 	if !claimed {
 		return ErrInProgress
@@ -136,7 +139,7 @@ func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool,
 		}
 	}()
 	if req.ProviderKind != domain.ProviderKindACME {
-		return fmt.Errorf("not an ACME request")
+		return ErrNotACME
 	}
 	latest, err := s.Repo.GetLatestIssuance(ctx, id)
 	if err != nil {

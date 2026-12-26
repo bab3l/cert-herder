@@ -1,0 +1,192 @@
+package sqlstore
+
+import (
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
+)
+
+func TestStore_jobs(t *testing.T) {
+	db, err := Open(dialectSQLite, "file:TestStore_jobs?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := Migrate(t.Context(), db, dialectSQLite); err != nil {
+		t.Fatal(err)
+	}
+	checkJobs(t, New(db, dialectSQLite))
+}
+
+// checkJobs runs against every supported database.
+func checkJobs(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	subject := uuid.New()
+	newJob := func(kind domain.JobKind, at time.Time) *domain.Job {
+		return &domain.Job{Kind: kind, SubjectID: subject, MaxAttempts: 3, RunAt: at, RequestedBy: "alice"}
+	}
+
+	waiting := newJob(domain.JobCertRenewDue, now.Add(time.Hour))
+	ok, err := s.EnqueueJobIfNone(ctx, waiting)
+	must(err)
+	if !ok || waiting.State != domain.JobQueued {
+		t.Fatalf("first job not queued: %+v", waiting)
+	}
+	ok, err = s.EnqueueJobIfNone(ctx, newJob(domain.JobCertRenewDue, now))
+	must(err)
+	if ok {
+		t.Fatal("second job queued for the same subject")
+	}
+	j, err := s.ClaimJob(ctx, "w1", now, now.Add(time.Minute))
+	must(err)
+	if j != nil {
+		t.Fatal("claimed a job before its time")
+	}
+
+	// A request made now takes over the waiting job.
+	asked := newJob(domain.JobCertIssue, now)
+	must(s.EnqueueJob(ctx, asked))
+	if asked.ID != waiting.ID || asked.Kind != domain.JobCertIssue {
+		t.Fatalf("got %+v", asked)
+	}
+	first, err := s.ClaimJob(ctx, "w1", now, now.Add(time.Minute))
+	must(err)
+	if first == nil || first.Attempts != 1 || first.State != domain.JobRunning || first.Kind != domain.JobCertIssue {
+		t.Fatalf("got %+v", first)
+	}
+	if err := s.EnqueueJob(ctx, newJob(domain.JobCertRenew, now)); !errors.Is(err, port.ErrJobRunning) {
+		t.Fatalf("got %v", err)
+	}
+
+	// The lock is honoured until it expires, and then the first worker can no longer write.
+	j, err = s.ClaimJob(ctx, "w2", now, now.Add(time.Minute))
+	must(err)
+	if j != nil {
+		t.Fatal("claimed a locked job")
+	}
+	ok, err = s.ExtendJob(ctx, first, now.Add(2*time.Minute))
+	must(err)
+	if !ok {
+		t.Fatal("could not extend")
+	}
+	later := now.Add(3 * time.Minute)
+	second, err := s.ClaimJob(ctx, "w2", later, later.Add(time.Minute))
+	must(err)
+	if second == nil || second.ID != first.ID || second.Attempts != 2 {
+		t.Fatalf("expired job not taken over: %+v", second)
+	}
+	first.State = domain.JobFailed
+	ok, err = s.ReleaseJob(ctx, first)
+	must(err)
+	if ok {
+		t.Fatal("a worker released a job it had lost")
+	}
+	if ok, err = s.ExtendJob(ctx, first, later); err != nil || ok {
+		t.Fatalf("extended a lost job: %v %v", ok, err)
+	}
+
+	second.State, second.FinishedAt, second.LastError = domain.JobSucceeded, &now, ""
+	ok, err = s.ReleaseJob(ctx, second)
+	must(err)
+	got, err := s.GetJob(ctx, second.ID)
+	must(err)
+	if !ok || got.State != domain.JobSucceeded || got.FinishedAt == nil || !got.FinishedAt.Equal(now) || got.LockedBy != "" {
+		t.Fatalf("got %+v", got)
+	}
+
+	// The subject is free again.
+	must(s.EnqueueJob(ctx, newJob(domain.JobCertRenew, now)))
+	list, err := s.ListJobs(ctx, subject)
+	must(err)
+	if len(list) != 2 {
+		t.Fatalf("got %d jobs", len(list))
+	}
+	n, err := s.DeleteFinishedJobs(ctx, now.Add(time.Second))
+	must(err)
+	if n != 1 {
+		t.Fatalf("deleted %d", n)
+	}
+	last, err := s.ClaimJob(ctx, "w1", now, now.Add(time.Minute))
+	must(err)
+	last.State, last.FinishedAt = domain.JobFailed, &now
+	_, err = s.ReleaseJob(ctx, last)
+	must(err)
+
+	// Workers competing for jobs never share one.
+	const total = 40
+	for range total {
+		must(s.EnqueueJob(ctx, &domain.Job{Kind: "test", SubjectID: uuid.New(), MaxAttempts: 1, RunAt: now, RequestedBy: "x"}))
+	}
+	var mu sync.Mutex
+	seen := map[uuid.UUID]int{}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for idle := 0; idle < 20; {
+				j, err := s.ClaimJob(ctx, uuid.NewString(), now, now.Add(time.Hour))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if j == nil {
+					idle++
+					continue
+				}
+				mu.Lock()
+				seen[j.ID]++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("job %s claimed %d times", id, n)
+		}
+	}
+	if len(seen) != total {
+		t.Errorf("claimed %d of %d jobs", len(seen), total)
+	}
+	counts, err := s.CountJobs(ctx)
+	must(err)
+	found := false
+	for _, c := range counts {
+		found = found || c == domain.JobCount{Kind: "test", State: domain.JobRunning, Total: total}
+	}
+	if !found {
+		t.Errorf("counts %+v", counts)
+	}
+
+	// Two callers at once, for one subject, still make one job.
+	subject = uuid.New()
+	ids := make([]uuid.UUID, 8)
+	for i := range ids {
+		wg.Go(func() {
+			j := &domain.Job{Kind: domain.JobCertIssue, SubjectID: subject, MaxAttempts: 1, RunAt: now.Add(time.Hour), RequestedBy: "x"}
+			if err := s.EnqueueJob(ctx, j); err != nil {
+				t.Error(err)
+			}
+			ids[i] = j.ID
+		})
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id != ids[0] {
+			t.Fatalf("different jobs: %v", ids)
+		}
+	}
+}

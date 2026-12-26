@@ -5,26 +5,29 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 )
 
-// Scheduler periodically renews ACME certificates that are in their renewal window.
+// jobRetention is how long finished jobs stay visible. The audit log is kept separately.
+const jobRetention = 30 * 24 * time.Hour
+
+// Scheduler periodically queues a job for each ACME certificate in its renewal window.
 type Scheduler struct {
-	Repo    port.CertRequestRepository
-	Renewer port.ACMERenewRunner
-	Cfg     config.ACMEConfig
-	Policy  Policy
-	Clock   clock.Clock
-	Logger  *slog.Logger
+	Repo   port.CertRequestRepository
+	Jobs   port.JobRepository
+	Wake   func() // optional
+	Cfg    config.ACMEConfig
+	Policy Policy
+	Clock  clock.Clock
+	Logger *slog.Logger
 }
 
 // Run blocks until ctx is cancelled, polling the store for renewal candidates.
 func (s *Scheduler) Run(ctx context.Context) {
-	if s == nil || s.Repo == nil || s.Renewer == nil {
+	if s == nil || s.Repo == nil || s.Jobs == nil {
 		return
 	}
 	lg := s.Logger
@@ -60,9 +63,17 @@ func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) 
 		if !domain.ShouldRenewACME(row, now, lead, staleBefore) {
 			continue
 		}
-		rctx := auth.WithActor(ctx, domain.ActorRenewalScheduler)
-		if err := s.Renewer.RenewACMEIfDue(rctx, row.RequestID, lead); err != nil {
-			lg.Warn("renewal failed", "request_id", row.RequestID, "error", err)
+		queued, err := s.Jobs.EnqueueJobIfNone(ctx, &domain.Job{
+			Kind: domain.JobCertRenewDue, SubjectID: row.RequestID, MaxAttempts: 1, RunAt: now,
+			RequestedBy: domain.ActorRenewalScheduler,
+		})
+		if err != nil {
+			lg.Error("queue renewal", "request_id", row.RequestID, "error", err)
+		} else if queued && s.Wake != nil {
+			s.Wake()
 		}
+	}
+	if _, err := s.Jobs.DeleteFinishedJobs(ctx, now.Add(-jobRetention)); err != nil {
+		lg.Error("delete old jobs", "error", err)
 	}
 }

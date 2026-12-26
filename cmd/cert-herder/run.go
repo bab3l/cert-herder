@@ -93,13 +93,33 @@ func run(deps RunDeps) error {
 	if deps.NewHandler != nil {
 		h = deps.NewHandler(cfg, db)
 	} else {
-		var startBG func(context.Context)
+		var startBG func(context.Context) func()
 		h, startBG = app.Compose(cfg, st)
-		schedCtx, schedCancel := context.WithCancel(context.Background())
-		defer schedCancel()
-		startBG(schedCtx)
+		bgCtx, bgCancel := context.WithCancel(context.Background())
+		wait := startBG(bgCtx)
+		// Runs before the database is closed.
+		defer func() {
+			bgCancel()
+			if !waitUpTo(wait, jobShutdownGrace) {
+				slog.Warn("stopped while jobs were running; they will be retried after a restart")
+			}
+		}()
 	}
 	return deps.RunHTTPServer(cfg, h)
+}
+
+// jobShutdownGrace gives running jobs time to finish. Set the container's stop timeout above it.
+const jobShutdownGrace = 40 * time.Second
+
+func waitUpTo(wait func(), d time.Duration) bool {
+	done := make(chan struct{})
+	go func() { defer close(done); wait() }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }
 
 func enableEncryption(ctx context.Context, st *sqlstore.Store, cfg config.Config) error {
