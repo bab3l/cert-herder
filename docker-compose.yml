@@ -47,6 +47,8 @@ services:
       CERT_HERDER_DB_DRIVER: postgres
       CERT_HERDER_DATABASE_URL: postgres://cert:cert@postgres:5432/certherder?sslmode=disable
       CERT_HERDER_SESSION_REDIS_ADDR: redis:6379
+      # Demo only: no login and unencrypted keys. Set CERT_HERDER_MASTER_KEY for real use.
+      CERT_HERDER_DEV_MODE: "true"
       CERT_HERDER_AUTH_MODE: disabled
       OTEL_SERVICE_NAME: cert-herder
     volumes:

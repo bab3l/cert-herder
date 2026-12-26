@@ -19,6 +19,7 @@ import (
 
 func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {
 	t.Helper()
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
 	t.Setenv("CERT_HERDER_AUTH_MODE", "disabled")
 	t.Cleanup(func() { t.Setenv("CERT_HERDER_AUTH_MODE", "") })
 	cfg, err := config.Load()

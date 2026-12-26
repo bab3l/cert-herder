@@ -1,5 +1,4 @@
 -- name: GetACMEAccountByDirectory :one
--- Hand-maintained sqlcgen: internal/store/sql/sqlcgen/*/acme_accounts.sql.go
 SELECT id, directory_url, eab_kid, account_key_pem_enc, created_at, updated_at
 FROM acme_accounts
 WHERE directory_url = sqlc.arg(directory_url) AND eab_kid = sqlc.arg(eab_kid);

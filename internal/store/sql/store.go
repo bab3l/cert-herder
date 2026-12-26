@@ -13,6 +13,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/keystore"
 	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen/pgc"
 	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen/sqlitec"
 )
@@ -42,6 +43,7 @@ type Store struct {
 	dialect string
 	qs      *sqlitec.Queries
 	qp      *pgc.Queries
+	sealer  *keystore.Sealer // nil stores keys unencrypted; see EnableEncryption
 }
 
 // New wraps a sqlx DB with the appropriate sqlc querier for the driver name.
@@ -318,10 +320,14 @@ func (s *Store) ListRecent(ctx context.Context, limit int) ([]domain.AuditEvent,
 }
 
 func (s *Store) SaveCSR(ctx context.Context, requestID uuid.UUID, csrPEM, keyPEM []byte) error {
+	key, err := s.sealKey(keyPEM, labelManualCSRKey, requestID.String())
+	if err != nil {
+		return err
+	}
 	p := sqlitec.UpsertManualCSRParams{
 		RequestID:     requestID.String(),
 		CsrPem:        string(csrPEM),
-		PrivateKeyPem: string(keyPEM),
+		PrivateKeyPem: key,
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	switch s.dialect {
@@ -367,7 +373,8 @@ func (s *Store) GetCSRKey(ctx context.Context, requestID uuid.UUID) (csrPEM, key
 			}
 			return nil, nil, err
 		}
-		return []byte(row.CsrPem), []byte(row.PrivateKeyPem), nil
+		keyPEM, err := s.openKey(row.PrivateKeyPem, labelManualCSRKey, requestID.String())
+		return []byte(row.CsrPem), keyPEM, err
 	default:
 		row, err := s.qp.GetCSRKeyPEM(ctx, requestID.String())
 		if err != nil {
@@ -376,16 +383,21 @@ func (s *Store) GetCSRKey(ctx context.Context, requestID uuid.UUID) (csrPEM, key
 			}
 			return nil, nil, err
 		}
-		return []byte(row.CsrPem), []byte(row.PrivateKeyPem), nil
+		keyPEM, err := s.openKey(row.PrivateKeyPem, labelManualCSRKey, requestID.String())
+		return []byte(row.CsrPem), keyPEM, err
 	}
 }
 
 func (s *Store) SaveManualCert(ctx context.Context, requestID uuid.UUID, art domain.ManualCertArtifacts) error {
+	key, err := s.sealKey(art.PrivateKeyPEM, labelManualCertKey, requestID.String())
+	if err != nil {
+		return err
+	}
 	p := sqlitec.UpsertManualCertParams{
 		RequestID: requestID.String(),
 		CertPem:   string(art.CertificatePEM),
 		ChainPem:  string(art.ChainPEM),
-		KeyPem:    string(art.PrivateKeyPEM),
+		KeyPem:    key,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	switch s.dialect {
@@ -408,11 +420,7 @@ func (s *Store) GetManualCert(ctx context.Context, requestID uuid.UUID) (*domain
 			}
 			return nil, err
 		}
-		return &domain.ManualCertArtifacts{
-			CertificatePEM: []byte(row.CertPem),
-			ChainPEM:       []byte(row.ChainPem),
-			PrivateKeyPEM:  []byte(row.KeyPem),
-		}, nil
+		return s.manualCertFromRow(requestID, row.CertPem, row.ChainPem, row.KeyPem)
 	default:
 		row, err := s.qp.GetManualCert(ctx, requestID.String())
 		if err != nil {
@@ -421,12 +429,20 @@ func (s *Store) GetManualCert(ctx context.Context, requestID uuid.UUID) (*domain
 			}
 			return nil, err
 		}
-		return &domain.ManualCertArtifacts{
-			CertificatePEM: []byte(row.CertPem),
-			ChainPEM:       []byte(row.ChainPem),
-			PrivateKeyPEM:  []byte(row.KeyPem),
-		}, nil
+		return s.manualCertFromRow(requestID, row.CertPem, row.ChainPem, row.KeyPem)
 	}
+}
+
+func (s *Store) manualCertFromRow(requestID uuid.UUID, cert, chain, key string) (*domain.ManualCertArtifacts, error) {
+	keyPEM, err := s.openKey(key, labelManualCertKey, requestID.String())
+	if err != nil {
+		return nil, err
+	}
+	return &domain.ManualCertArtifacts{
+		CertificatePEM: []byte(cert),
+		ChainPEM:       []byte(chain),
+		PrivateKeyPEM:  keyPEM,
+	}, nil
 }
 
 // CertRequestStats returns aggregated cert request counts for monitoring.
@@ -509,6 +525,10 @@ func (s *Store) InsertCertificateIssuance(ctx context.Context, iss *domain.Certi
 	if iss.CreatedAt.IsZero() {
 		iss.CreatedAt = time.Now().UTC()
 	}
+	key, err := s.sealKey(iss.PrivateKeyPEM, labelIssuanceKey, iss.ID.String())
+	if err != nil {
+		return err
+	}
 	p := sqlitec.InsertCertIssuanceParams{
 		ID:            iss.ID.String(),
 		RequestID:     iss.RequestID.String(),
@@ -516,7 +536,7 @@ func (s *Store) InsertCertificateIssuance(ctx context.Context, iss *domain.Certi
 		NotAfter:      iss.NotAfter.UTC().Format(time.RFC3339Nano),
 		LeafPem:       string(iss.LeafPEM),
 		ChainPem:      string(iss.ChainPEM),
-		PrivateKeyPem: string(iss.PrivateKeyPEM),
+		PrivateKeyPem: key,
 		ProviderKind:  string(iss.ProviderKind),
 		AcmeProvider:  nullString(string(iss.ACMEProvider)),
 		CustomAcmeUrl: nullString(iss.CustomACMEURL),
@@ -551,6 +571,10 @@ func (s *Store) GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*do
 		if err != nil {
 			return nil, err
 		}
+		out.PrivateKeyPEM, err = s.openKey(row.PrivateKeyPem, labelIssuanceKey, row.ID)
+		if err != nil {
+			return nil, err
+		}
 		return &out, nil
 	default:
 		row, err := s.qp.GetLatestIssuanceForRequest(ctx, requestID.String())
@@ -561,6 +585,10 @@ func (s *Store) GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*do
 			return nil, err
 		}
 		out, err := issuanceFromPG(row)
+		if err != nil {
+			return nil, err
+		}
+		out.PrivateKeyPEM, err = s.openKey(row.PrivateKeyPem, labelIssuanceKey, row.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -693,7 +721,11 @@ func (s *Store) GetACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID s
 		if err != nil {
 			return uuid.Nil, nil, err
 		}
-		return uid, decodeACMEAccountKeyPEMEnc(row.AccountKeyPemEnc), nil
+		stored, err := s.openKey(row.AccountKeyPemEnc, labelACMEAccountKey, row.ID)
+		if err != nil {
+			return uuid.Nil, nil, err
+		}
+		return uid, decodeACMEAccountKeyPEMEnc(string(stored)), nil
 	default:
 		row, err := s.qp.GetACMEAccountByDirectory(ctx, pgc.GetACMEAccountByDirectoryParams{
 			DirectoryUrl: arg.DirectoryUrl,
@@ -709,7 +741,11 @@ func (s *Store) GetACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID s
 		if err != nil {
 			return uuid.Nil, nil, err
 		}
-		return uid, decodeACMEAccountKeyPEMEnc(row.AccountKeyPemEnc), nil
+		stored, err := s.openKey(row.AccountKeyPemEnc, labelACMEAccountKey, row.ID)
+		if err != nil {
+			return uuid.Nil, nil, err
+		}
+		return uid, decodeACMEAccountKeyPEMEnc(string(stored)), nil
 	}
 }
 
@@ -721,13 +757,20 @@ func (s *Store) SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID 
 	if err != nil {
 		return err
 	}
-	if id == uuid.Nil {
+	isNew := id == uuid.Nil
+	if isNew {
 		id = uuid.New()
+	}
+	sealed, err := s.sealKey([]byte(encodeACMEAccountKeyPEMEnc(enc)), labelACMEAccountKey, id.String())
+	if err != nil {
+		return err
+	}
+	if isNew {
 		ins := sqlitec.InsertACMEAccountParams{
 			ID:               id.String(),
 			DirectoryUrl:     directoryURL,
 			EabKid:           eabKID,
-			AccountKeyPemEnc: encodeACMEAccountKeyPEMEnc(enc),
+			AccountKeyPemEnc: sealed,
 			CreatedAt:        nowStr,
 			UpdatedAt:        nowStr,
 		}
@@ -742,7 +785,7 @@ func (s *Store) SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID 
 		}
 	}
 	up := sqlitec.UpdateACMEAccountKeyParams{
-		AccountKeyPemEnc: encodeACMEAccountKeyPEMEnc(enc),
+		AccountKeyPemEnc: sealed,
 		UpdatedAt:        nowStr,
 		DirectoryUrl:     directoryURL,
 		EabKid:           eabKID,

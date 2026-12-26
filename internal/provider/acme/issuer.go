@@ -3,7 +3,6 @@ package acme
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -28,7 +27,6 @@ var ErrNotConfigured = errors.New("acme issuer not fully configured")
 
 // Issuer implements port.Issuer using github.com/go-acme/lego/v4.
 type Issuer struct {
-	Latest     port.LatestIssuanceReader
 	DNS        port.DNS01Solver
 	HTTPStore  port.HTTP01TokenStore
 	Accounts   port.ACMEAccountRepository
@@ -40,10 +38,9 @@ type Issuer struct {
 
 var _ port.Issuer = (*Issuer)(nil)
 
-// NewIssuer builds an ACME issuer. Latest supplies stored keys for renewals; DNS and/or HTTPStore may be nil if unused by any request.
-func NewIssuer(latest port.LatestIssuanceReader, dns port.DNS01Solver, http port.HTTP01TokenStore, acct port.ACMEAccountRepository, cfg config.ACMEConfig) *Issuer {
+// NewIssuer builds an ACME issuer. DNS and/or HTTPStore may be nil if unused by any request.
+func NewIssuer(dns port.DNS01Solver, http port.HTTP01TokenStore, acct port.ACMEAccountRepository, cfg config.ACMEConfig) *Issuer {
 	return &Issuer{
-		Latest:     latest,
 		DNS:        dns,
 		HTTPStore:  http,
 		Accounts:   acct,
@@ -55,22 +52,20 @@ func NewIssuer(latest port.LatestIssuanceReader, dns port.DNS01Solver, http port
 }
 
 func (i *Issuer) Issue(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
-	return i.obtain(ctx, req, false)
+	return i.obtain(ctx, req)
 }
 
+// Renew obtains a replacement with a new private key, so an exposed key does not outlive its certificate.
 func (i *Issuer) Renew(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
-	return i.obtain(ctx, req, true)
+	return i.obtain(ctx, req)
 }
 
-func (i *Issuer) obtain(ctx context.Context, req *domain.CertRequest, renew bool) (*port.IssuedCertificate, error) {
+func (i *Issuer) obtain(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
 	if req.ProviderKind != domain.ProviderKindACME {
 		return nil, fmt.Errorf("expected ACME provider kind")
 	}
 	if i == nil || i.Accounts == nil {
 		return nil, fmt.Errorf("%w: missing account store", ErrNotConfigured)
-	}
-	if renew && i.Latest == nil {
-		return nil, fmt.Errorf("%w: latest issuance reader required for renew", ErrNotConfigured)
 	}
 	directoryURL, err := DirectoryURL(req.ACMEProvider, req.CustomACMEURL)
 	if err != nil {
@@ -129,25 +124,9 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.CertRequest, renew bool
 		}
 	}
 
-	var certPriv crypto.PrivateKey
-	if renew {
-		latest, err := i.Latest.GetLatestIssuance(ctx, req.ID)
-		if err != nil {
-			return nil, err
-		}
-		if latest == nil || len(latest.PrivateKeyPEM) == 0 {
-			return nil, fmt.Errorf("renew: no stored private key for request %s", req.ID)
-		}
-		certPriv, err = certcrypto.ParsePEMPrivateKey(latest.PrivateKeyPEM)
-		if err != nil {
-			return nil, fmt.Errorf("renew: parse private key: %w", err)
-		}
-	}
-
 	certRes, err := client.Certificate.Obtain(certificate.ObtainRequest{
-		Domains:    req.Domains,
-		Bundle:     true,
-		PrivateKey: certPriv,
+		Domains: req.Domains,
+		Bundle:  true,
 	})
 	if err != nil {
 		return nil, err

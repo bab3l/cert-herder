@@ -30,7 +30,7 @@ func Compose(cfg config.Config, st *sqlstore.Store) (http.Handler, func(context.
 	alog := &audit.Logger{Repo: st}
 	policy := renewal.NewPolicy(cfg.ACME)
 	clk := clock.Real{}
-	iss := acme.NewIssuer(st, nil, tokens, st, cfg.ACME)
+	iss := acme.NewIssuer(nil, tokens, st, cfg.ACME)
 	acmeSvc := &acmesvc.Service{Repo: st, Issuer: iss, Audit: alog, Clock: clk, StaleAfter: policy.StaleAfter}
 	h := NewHandler(cfg, st, man, tokens, alog, acmeSvc, policy)
 	start := func(ctx context.Context) {
