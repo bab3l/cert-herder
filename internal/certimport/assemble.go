@@ -13,12 +13,16 @@ import (
 
 const maxChainLength = 10
 
+// caID identifies an authority by raw subject and key identifier, which may be empty.
+type caID struct{ subject, keyID string }
+
 // assembler works out how the collected certificates and keys relate.
 type assembler struct {
 	*collector
 	ctx       context.Context
-	all       []*foundCert            // by fingerprint
-	bySubject map[string][]*foundCert // raw subject
+	all       []*foundCert // by fingerprint
+	cas       map[caID][]*foundCert
+	named     map[string][]*foundCert // authorities by raw subject
 	issuers   map[*foundCert][]*foundCert
 	hasIssued map[*foundCert]bool
 	checks    int // signature checks still allowed
@@ -29,21 +33,27 @@ func (c *collector) assemble(ctx context.Context) (*Report, error) {
 	a := &assembler{
 		collector: c,
 		ctx:       ctx,
-		bySubject: map[string][]*foundCert{},
+		cas:       map[caID][]*foundCert{},
+		named:     map[string][]*foundCert{},
 		issuers:   map[*foundCert][]*foundCert{},
 		hasIssued: map[*foundCert]bool{},
-		// A certificate normally has one or two possible issuers. The limit stops input
-		// in which every certificate claims to be issued by every other.
-		checks: 1000 + 4*len(c.certs),
+		// A certificate normally has one possible issuer. The limit stops input in which
+		// every certificate claims to be issued by every other.
+		checks: 1000 + 2*len(c.certs),
 	}
 	for _, f := range c.certs {
 		slices.Sort(f.files)
+		f.files = slices.Compact(f.files)
 		a.all = append(a.all, f)
 	}
 	slices.SortFunc(a.all, func(x, y *foundCert) int { return strings.Compare(x.fingerprint, y.fingerprint) })
 	for _, f := range a.all {
-		subject := string(f.cert.RawSubject)
-		a.bySubject[subject] = append(a.bySubject[subject], f)
+		if f.cert.Version >= 3 && !f.cert.IsCA {
+			continue
+		}
+		id := caID{subject: string(f.cert.RawSubject), keyID: string(f.cert.SubjectKeyId)}
+		a.cas[id] = append(a.cas[id], f)
+		a.named[id.subject] = append(a.named[id.subject], f)
 	}
 	for _, f := range a.all {
 		if err := a.findIssuers(f); err != nil {
@@ -57,26 +67,26 @@ func (c *collector) assemble(ctx context.Context) (*Report, error) {
 }
 
 func (a *assembler) findIssuers(f *foundCert) error {
-	for _, ca := range a.bySubject[string(f.cert.RawIssuer)] {
-		if a.ctx.Err() != nil {
-			return a.ctx.Err()
+	if a.selfSigned(f) {
+		if err := a.checkIssuer(f, f); err != nil || len(a.issuers[f]) > 0 {
+			return err // a self-signed certificate needs no other issuer
 		}
-		if ca != f && !mayIssue(ca.cert, f.cert) {
-			continue
-		}
-		if a.checks == 0 {
-			if !a.exhausted {
-				a.exhausted, a.report.Truncated = true, true
-				a.report.Findings.add(CodeLimit, Error, "too many certificates claim the same issuer; some chains were not checked")
+	}
+	issuer, keyID := string(f.cert.RawIssuer), string(f.cert.AuthorityKeyId)
+	candidates := [][]*foundCert{a.named[issuer]}
+	if keyID != "" { // an authority without an identifier may still be the one
+		candidates = [][]*foundCert{a.cas[caID{issuer, keyID}], a.cas[caID{issuer, ""}]}
+	}
+	for _, candidates := range candidates {
+		for _, ca := range candidates {
+			if ca == f {
+				continue
 			}
-			return nil
-		}
-		a.checks--
-		// CheckSignatureFrom would refuse SHA-1, which old chains still use.
-		if ca.cert.CheckSignature(f.cert.SignatureAlgorithm, f.cert.RawTBSCertificate, f.cert.Signature) == nil {
-			a.issuers[f] = append(a.issuers[f], ca)
-			if ca != f {
-				a.hasIssued[ca] = true
+			if a.exhausted {
+				return nil
+			}
+			if err := a.checkIssuer(f, ca); err != nil {
+				return err
 			}
 		}
 	}
@@ -84,11 +94,27 @@ func (a *assembler) findIssuers(f *foundCert) error {
 	return nil
 }
 
-func mayIssue(ca, c *x509.Certificate) bool {
-	if ca.Version >= 3 && !ca.IsCA {
-		return false
+// checkIssuer records ca as an issuer of f if the signature is right.
+func (a *assembler) checkIssuer(f, ca *foundCert) error {
+	if err := a.ctx.Err(); err != nil {
+		return err
 	}
-	return len(ca.SubjectKeyId) == 0 || len(c.AuthorityKeyId) == 0 || bytes.Equal(ca.SubjectKeyId, c.AuthorityKeyId)
+	if a.checks == 0 {
+		if !a.exhausted {
+			a.exhausted, a.report.Truncated = true, true
+			a.report.Findings.add(CodeLimit, Error, "too many certificates claim the same issuer; some chains were not checked")
+		}
+		return nil
+	}
+	a.checks--
+	// CheckSignatureFrom would refuse SHA-1, which old chains still use.
+	if ca.cert.CheckSignature(f.cert.SignatureAlgorithm, f.cert.RawTBSCertificate, f.cert.Signature) == nil {
+		a.issuers[f] = append(a.issuers[f], ca)
+		if ca != f {
+			a.hasIssued[ca] = true
+		}
+	}
+	return nil
 }
 
 // compareIssuers puts the best issuer first: valid now, then roots, because they make
@@ -176,7 +202,7 @@ func (a *assembler) certificates() {
 			out[f].Findings.add(CodeCAKey, Warning, "the private key of this certificate authority is among the files")
 		}
 	}
-	groups := groupVersions(leaves)
+	groups := a.groupVersions(leaves)
 	a.nameGroups(groups, out)
 	a.checkSharedKeys(groups, out)
 	a.checkWrongChains(leaves, chains, out)
@@ -239,6 +265,7 @@ func (a *assembler) describe(f *foundCert, chain []*foundCert, root *foundCert) 
 	c.KeyType, c.KeyBits = describeKey(x.PublicKey)
 	if key := a.keys[f.keyID]; key != nil {
 		slices.Sort(key.files)
+		key.files = slices.Compact(key.files)
 		c.HasKey, c.KeyFiles, c.key = true, key.files, key.key
 	}
 
@@ -336,43 +363,20 @@ func names(c *x509.Certificate) []string {
 	return out
 }
 
-// groupVersions puts certificates for the same names together, newest first. RSA and
-// ECDSA certificates for the same names are kept apart, because servers use both at once.
-func groupVersions(leaves []*foundCert) [][]*foundCert {
-	groups := map[string][]*foundCert{}
-	var order []string
-	for _, f := range leaves {
-		n := names(f.cert)
-		slices.Sort(n)
-		keyType, _ := describeKey(f.cert.PublicKey)
-		id := keyType + "\n" + strings.ToLower(strings.Join(n, "\n"))
-		if len(n) == 0 {
-			id = f.fingerprint
-		}
-		if groups[id] == nil {
-			order = append(order, id)
-		}
-		groups[id] = append(groups[id], f)
-	}
-	out := make([][]*foundCert, 0, len(order))
-	for _, id := range order {
-		slices.SortFunc(groups[id], func(x, y *foundCert) int {
-			return cmp.Or(
-				y.cert.NotBefore.Compare(x.cert.NotBefore),
-				y.cert.NotAfter.Compare(x.cert.NotAfter),
-				strings.Compare(x.fingerprint, y.fingerprint),
-			)
-		})
-		out = append(out, groups[id])
-	}
-	return out
-}
-
 // nameGroups gives every group its own name. When several want the same one, it goes to
-// the certificate that is valid longest and the others get part of their fingerprint.
+// one that is valid and has its key, then to the one that is valid longest. The others get
+// part of their fingerprint.
 func (a *assembler) nameGroups(groups [][]*foundCert, out map[*foundCert]*Certificate) {
+	rank := func(f *foundCert) int {
+		if v := a.version(f); v.state != validNow {
+			return 2
+		} else if !v.hasKey {
+			return 1
+		}
+		return 0
+	}
 	slices.SortFunc(groups, func(x, y []*foundCert) int {
-		return cmp.Or(y[0].cert.NotAfter.Compare(x[0].cert.NotAfter), strings.Compare(x[0].fingerprint, y[0].fingerprint))
+		return cmp.Or(cmp.Compare(rank(x[0]), rank(y[0])), y[0].cert.NotAfter.Compare(x[0].cert.NotAfter), strings.Compare(x[0].fingerprint, y[0].fingerprint))
 	})
 	used := map[string]bool{}
 	for _, group := range groups {
@@ -419,17 +423,18 @@ func baseName(c *Certificate) string {
 }
 
 func (a *assembler) checkSharedKeys(groups [][]*foundCert, out map[*foundCert]*Certificate) {
-	users := map[string][]string{} // key ID to suggested names
+	users := map[string]map[string]bool{} // key ID to suggested names
 	for _, group := range groups {
 		for _, f := range group {
-			if f.keyID != "" {
-				users[f.keyID] = addFileName(users[f.keyID], out[f].SuggestedName)
+			if users[f.keyID] == nil {
+				users[f.keyID] = map[string]bool{}
 			}
+			users[f.keyID][out[f].SuggestedName] = true
 		}
 	}
 	for _, group := range groups {
 		for _, f := range group {
-			if n := len(users[f.keyID]); n > 1 {
+			if n := len(users[f.keyID]); n > 1 && f.keyID != "" {
 				out[f].Findings.add(CodeSharedKey, Warning, "%d different certificates use the same private key", n)
 			}
 		}
@@ -498,6 +503,7 @@ func (a *assembler) orphanKeys() {
 			continue
 		}
 		slices.Sort(f.files)
+		f.files = slices.Compact(f.files)
 		k := Key{KeyType: f.keyType, KeyBits: f.bits, Fingerprint: id, Files: f.files, key: f.key}
 		k.Findings.add(CodeKeyWithoutCertificate, Warning, "no certificate found for this key")
 		k.Findings.checkKey(k.KeyType, k.KeyBits)

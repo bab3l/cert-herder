@@ -1,16 +1,28 @@
 package certimport
 
 import (
-	"crypto/hmac"
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
+	"fmt"
+
+	"software.sslmate.com/src/go-pkcs12"
 )
 
-// The PKCS#12 reader is our own because go-pkcs12, which we use for writing, runs
-// whatever iteration count a file asks for. The counts for keys may themselves be
-// encrypted, so they cannot be checked beforehand. It also refuses files with several
-// keys or with certificates only.
+// go-pkcs12 does all decryption. The types here only read the parts of a PKCS#12 file
+// (RFC 7292) that are not encrypted, to learn what opening it would cost.
+
+var (
+	oidData      = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
+	oidEncrypted = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 6}
+	oidShrouded  = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 2}
+	oidPBES2     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
+	oidPBMAC1    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 14}
+)
 
 type contentInfo struct {
 	Type    asn1.ObjectIdentifier
@@ -32,11 +44,6 @@ type macData struct {
 	Iterations int `asn1:"optional,default:1"`
 }
 
-type pbmac1Params struct {
-	KDF pkix.AlgorithmIdentifier
-	MAC pkix.AlgorithmIdentifier
-}
-
 type encryptedData struct {
 	Version int
 	Info    struct {
@@ -52,160 +59,269 @@ type safeBag struct {
 	Attributes []asn1.RawValue `asn1:"set,optional"`
 }
 
-type certBag struct {
-	Type asn1.ObjectIdentifier
-	Data []byte `asn1:"tag:0,explicit"`
-}
-
 type encryptedPrivateKeyInfo struct {
 	Algorithm pkix.AlgorithmIdentifier
 	Data      []byte
 }
 
-type pfxContent struct {
-	certs [][]byte
-	keys  [][]byte // PKCS#8
+type pbeParams struct {
+	Salt       []byte
+	Iterations int
 }
 
-var errTooManyEntries = errors.New("the file has too many entries")
+// schemeParams are the parameters of PBES2 and PBMAC1, which name PBKDF2 first.
+type schemeParams struct {
+	KDF    pkix.AlgorithmIdentifier
+	Scheme pkix.AlgorithmIdentifier
+}
 
-// openPFX tries the passwords in turn. It may return content together with an error,
-// for example certificates whose key uses an unsupported algorithm.
-func openPFX(der []byte, passwords []password, budget *kdfBudget, maxEntries int) (*pfxContent, error) {
+type pbkdf2Params struct {
+	Salt       asn1.RawValue
+	Iterations int
+	KeyLength  int                      `asn1:"optional"`
+	PRF        pkix.AlgorithmIdentifier `asn1:"optional"`
+}
+
+var (
+	errMalformed     = errors.New("the file is damaged")
+	errWrongPassword = errors.New("wrong password")
+	errTooCostly     = errors.New("it asks for too many password hashing iterations")
+)
+
+// pfxCost holds the iteration counts that are visible without decrypting anything.
+type pfxCost struct {
+	hasMAC  bool
+	mac     int64 // to check one password
+	content int64 // to decrypt, once the password is known
+}
+
+func inspectPFX(der []byte) (pfxCost, error) {
+	var cost pfxCost
 	var file pfx
 	if err := unmarshal(der, &file); err != nil {
-		return nil, err
+		return cost, err
 	}
-	if !file.AuthSafe.Type.Equal(oidPKCS7Data) {
-		return nil, errAlgorithm // protected with a public key instead of a password
+	if !file.AuthSafe.Type.Equal(oidData) {
+		return cost, pkcs12.NotImplementedError("the file is protected with a public key instead of a password")
+	}
+	if mac := file.MAC.Digest.Algorithm; mac.Algorithm != nil {
+		cost.hasMAC = true
+		cost.mac = int64(file.MAC.Iterations)
+		if mac.Algorithm.Equal(oidPBMAC1) {
+			var err error
+			if cost.mac, err = iterations(mac); err != nil {
+				return cost, err
+			}
+		}
+		if cost.mac < 1 {
+			return cost, errMalformed
+		}
 	}
 	var safe []byte
 	if err := unmarshal(file.AuthSafe.Content.Bytes, &safe); err != nil {
-		return nil, err
+		return cost, err
 	}
 	var parts []contentInfo
 	if err := unmarshal(safe, &parts); err != nil {
+		return cost, err
+	}
+	add := func(alg pkix.AlgorithmIdentifier) error {
+		n, err := iterations(alg)
+		if err != nil {
+			return err
+		}
+		if cost.content += n; cost.content < 0 {
+			return errTooCostly
+		}
+		return nil
+	}
+	for _, part := range parts {
+		switch {
+		case part.Type.Equal(oidEncrypted):
+			var enc encryptedData
+			if err := unmarshal(part.Content.Bytes, &enc); err != nil {
+				return cost, err
+			}
+			if err := add(enc.Info.Algorithm); err != nil {
+				return cost, err
+			}
+		case part.Type.Equal(oidData): // keys are normally here, each encrypted by itself
+			var contents []byte
+			if err := unmarshal(part.Content.Bytes, &contents); err != nil {
+				return cost, err
+			}
+			var bags []safeBag
+			if err := unmarshal(contents, &bags); err != nil {
+				return cost, err
+			}
+			for _, bag := range bags {
+				if !bag.Type.Equal(oidShrouded) {
+					continue
+				}
+				var key encryptedPrivateKeyInfo
+				if err := unmarshal(bag.Value.Bytes, &key); err != nil {
+					return cost, err
+				}
+				if err := add(key.Algorithm); err != nil {
+					return cost, err
+				}
+			}
+		}
+	}
+	return cost, nil
+}
+
+// iterations reads the count from the parameters of an encryption or MAC algorithm.
+func iterations(alg pkix.AlgorithmIdentifier) (int64, error) {
+	n := 0
+	if alg.Algorithm.Equal(oidPBES2) || alg.Algorithm.Equal(oidPBMAC1) {
+		var scheme schemeParams
+		if err := unmarshal(alg.Parameters.FullBytes, &scheme); err != nil {
+			return 0, err
+		}
+		var kdf pbkdf2Params
+		if err := unmarshal(scheme.KDF.Parameters.FullBytes, &kdf); err != nil {
+			return 0, err
+		}
+		n = kdf.Iterations
+	} else {
+		var params pbeParams
+		if err := unmarshal(alg.Parameters.FullBytes, &params); err != nil {
+			return 0, err
+		}
+		n = params.Iterations
+	}
+	if n < 1 {
+		return 0, errMalformed
+	}
+	return int64(n), nil
+}
+
+type pfxContent struct {
+	certs []*x509.Certificate
+	key   crypto.PrivateKey // nil in a trust store
+}
+
+// openPFX tries the passwords in turn, and takes the visible iterations from left.
+func openPFX(ctx context.Context, der []byte, passwords []string, left *int64) (*pfxContent, error) {
+	cost, err := inspectPFX(der)
+	if err != nil {
 		return nil, err
 	}
 	for _, pw := range passwords {
-		if file.MAC.Digest.Algorithm.Algorithm != nil {
-			ok, err := budget.verifyMAC(&file.MAC, safe, pw)
-			if err != nil {
-				return nil, err
+		if !inUCS2(pw) {
+			continue // cannot be the password of a PKCS#12 file
+		}
+		check := cost.mac
+		if pw == "" {
+			// go-pkcs12 tries both encodings of the empty password.
+			check = min(check, *left) * 2
+		}
+		if check > *left || cost.content > *left-check {
+			return nil, errTooCostly
+		}
+		*left -= check
+		content, err := decodePFX(ctx, der, pw, keyAndChain)
+		if errors.Is(err, pkcs12.ErrIncorrectPassword) {
+			continue
+		}
+		*left -= cost.content
+		if err != nil && ctx.Err() == nil {
+			// It may be a Java trust store. If not, the first error says more.
+			if check+cost.content > *left {
+				return nil, errTooCostly
 			}
-			if !ok {
-				continue
+			*left -= check + cost.content
+			if store, storeErr := decodePFX(ctx, der, pw, trustStore); storeErr == nil {
+				return store, nil
 			}
 		}
-		content, err := budget.openParts(parts, pw, maxEntries)
-		if !errors.Is(err, errWrongPassword) {
-			return content, err
+		if err != nil && !cost.hasMAC && ctx.Err() == nil {
+			return nil, fmt.Errorf("%w; a file without a MAC can only be opened if its password is empty", err)
 		}
+		return content, err
 	}
 	return nil, errWrongPassword
 }
 
-func (b *kdfBudget) verifyMAC(mac *macData, message []byte, pw password) (bool, error) {
-	alg := mac.Digest.Algorithm
-	var key []byte
-	var err error
-	newHash := digestHash(alg.Algorithm)
-	switch {
-	case alg.Algorithm.Equal(oidPBMAC1):
-		var params pbmac1Params
-		if err := unmarshal(alg.Parameters.FullBytes, &params); err != nil {
-			return false, err
+func inUCS2(s string) bool {
+	for _, r := range s {
+		if r > 0xFFFF {
+			return false
 		}
-		if newHash = hmacHash(params.MAC.Algorithm); newHash == nil {
-			return false, errAlgorithm
-		}
-		key, err = b.pbkdf2(params.KDF, pw, 0)
-	case newHash == nil:
-		return false, errAlgorithm
-	default:
-		key, err = b.pkcs12KDF(newHash, pbeParams{Salt: mac.Salt, Iterations: mac.Iterations}, pw, 3, newHash().Size())
 	}
-	if err != nil {
-		return false, err
-	}
-	h := hmac.New(newHash, key)
-	h.Write(message)
-	return hmac.Equal(h.Sum(nil), mac.Digest.Digest), nil
+	return true
 }
 
-func (b *kdfBudget) openParts(parts []contentInfo, pw password, maxEntries int) (*pfxContent, error) {
-	content := &pfxContent{}
-	var problem error
-	entries := 0
-	for _, part := range parts {
-		var der []byte
-		switch {
-		case part.Type.Equal(oidPKCS7Data):
-			if err := unmarshal(part.Content.Bytes, &der); err != nil {
-				return content, err
-			}
-		case part.Type.Equal(oidPKCS7Crypt):
-			var enc encryptedData
-			if err := unmarshal(part.Content.Bytes, &enc); err != nil {
-				return content, err
-			}
-			var err error
-			if der, err = b.decrypt(enc.Info.Algorithm, enc.Info.Content, pw); err != nil {
-				if errors.Is(err, errAlgorithm) {
-					problem = err
-					continue
-				}
-				return content, err
-			}
-		default:
-			problem = errAlgorithm
-			continue
-		}
-		var bags []safeBag
-		if err := unmarshal(der, &bags); err != nil {
-			return content, err
-		}
-		if entries += len(bags); entries > maxEntries {
-			return content, errTooManyEntries
-		}
-		for _, bag := range bags {
-			if err := b.openBag(bag, pw, content); errors.Is(err, errAlgorithm) {
-				problem = err
-			} else if err != nil {
-				return content, err
-			}
-		}
-	}
-	return content, problem
-}
+// pfxSlot admits one PKCS#12 decoding at a time in the whole process. See the package
+// documentation for the reason.
+var pfxSlot = make(chan struct{}, 1)
 
-func (b *kdfBudget) openBag(bag safeBag, pw password, content *pfxContent) error {
-	switch child(bag.Type, oidPKCS12Bag) {
-	case 1: // key
-		content.keys = append(content.keys, bag.Value.Bytes)
-	case 2: // encrypted key
-		key, err := b.decryptPKCS8(bag.Value.Bytes, pw)
-		if err != nil {
-			return err
-		}
-		content.keys = append(content.keys, key)
-	case 3: // certificate
-		var cert certBag
-		if err := unmarshal(bag.Value.Bytes, &cert); err != nil {
-			return err
-		}
-		if !cert.Type.Equal(oidX509CertBag) {
-			return errAlgorithm
-		}
-		content.certs = append(content.certs, cert.Data)
-	}
-	return nil // CRLs and other secrets are of no interest
-}
-
-func (b *kdfBudget) decryptPKCS8(der []byte, pw password) ([]byte, error) {
-	var enc encryptedPrivateKeyInfo
-	if err := unmarshal(der, &enc); err != nil {
+// decodePFX returns when ctx ends, but the library cannot be interrupted, so the slot
+// stays taken until it is really done.
+func decodePFX(ctx context.Context, der []byte, pw string, decode decoder) (*pfxContent, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return b.decrypt(enc.Algorithm, enc.Data, pw)
+	select {
+	case pfxSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	type result struct {
+		content *pfxContent
+		err     error
+	}
+	done := make(chan result, 1)
+	der = bytes.Clone(der) // the caller may reuse its buffer after ctx ends
+	go func() {
+		defer func() { <-pfxSlot }()
+		content, err := callPKCS12(der, pw, decode)
+		done <- result{content, err}
+	}()
+	select {
+	case r := <-done:
+		return r.content, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func callPKCS12(der []byte, pw string, decode decoder) (content *pfxContent, err error) {
+	defer func() {
+		if recover() != nil { // golang.org/x/crypto/pbkdf2 panics on bad parameters
+			content, err = nil, errMalformed
+		}
+	}()
+	return decode(der, pw)
+}
+
+// decoder is one of the ways in which go-pkcs12 can read a file.
+type decoder func(der []byte, pw string) (*pfxContent, error)
+
+func keyAndChain(der []byte, pw string) (*pfxContent, error) {
+	key, cert, chain, err := pkcs12.DecodeChain(der, pw)
+	if err != nil {
+		return nil, err
+	}
+	return &pfxContent{certs: append([]*x509.Certificate{cert}, chain...), key: key}, nil
+}
+
+func trustStore(der []byte, pw string) (*pfxContent, error) {
+	certs, err := pkcs12.DecodeTrustStore(der, pw)
+	if err == nil && len(certs) == 0 {
+		err = errMalformed
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &pfxContent{certs: certs}, nil
+}
+
+// unmarshal parses exactly one DER value.
+func unmarshal(der []byte, out any) error {
+	if rest, err := asn1.Unmarshal(der, out); err != nil || len(rest) != 0 {
+		return errMalformed
+	}
+	return nil
 }

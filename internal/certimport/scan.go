@@ -21,7 +21,7 @@ var skippedDirs = map[string]bool{
 // Unreadable files are findings. An error means that the root cannot be read or that
 // ctx ended.
 func Scan(ctx context.Context, fsys fs.FS, opts Options) (*Report, error) {
-	opts, err := opts.withDefaults()
+	opts, err := opts.withDefaults(50_000, 100_000_000)
 	if err != nil {
 		return nil, err
 	}

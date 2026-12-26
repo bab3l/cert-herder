@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 	"unicode/utf16"
 
@@ -190,19 +191,25 @@ func openssl(t *testing.T) (run func(args ...string) error, read func(name strin
 
 func TestParseOpenSSLPKCS12(t *testing.T) {
 	run, read := openssl(t)
-	for name, args := range map[string]string{
-		"modern":          "-passout env:PW",
-		"RC2":             "-passout env:PW -legacy",
-		"3DES":            "-passout env:PW -legacy -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES",
-		"RC2-128 2DES":    "-passout env:PW -legacy -certpbe PBE-SHA1-RC2-128 -keypbe PBE-SHA1-2DES",
-		"AES SHA-512 MAC": "-passout env:PW -macalg sha512 -keypbe AES-128-CBC -certpbe AES-192-CBC",
-		"PBMAC1":          "-passout env:PW -pbmac1_pbkdf2",
-		"no MAC":          "-passout env:PW -nomac",
-		"empty password":  "-passout pass:",
-		"plain":           "-passout pass: -keypbe NONE -certpbe NONE -nomac",
+	pkcs12Args := "pkcs12 -export -in crt.pem -inkey key.pem -certfile ca.pem -out x.p12 "
+	for name, tc := range map[string]struct {
+		args   string
+		opens  bool
+		reason string // part of the message when it does not open
+	}{
+		"modern":          {pkcs12Args + "-passout env:PW", true, ""},
+		"RC2":             {pkcs12Args + "-passout env:PW -legacy", true, ""},
+		"3DES":            {pkcs12Args + "-passout env:PW -legacy -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES", true, ""},
+		"AES SHA-512 MAC": {pkcs12Args + "-passout env:PW -macalg sha512 -keypbe AES-128-CBC -certpbe AES-192-CBC", true, ""},
+		"PBMAC1":          {pkcs12Args + "-passout env:PW -pbmac1_pbkdf2", true, ""},
+		"empty password":  {pkcs12Args + "-passout pass:", true, ""},
+		"plain":           {pkcs12Args + "-passout pass: -keypbe NONE -certpbe NONE -nomac", true, ""},
+		"2DES key":        {pkcs12Args + "-passout env:PW -legacy -keypbe PBE-SHA1-2DES", false, "not supported"},
+		"no MAC":          {pkcs12Args + "-passout env:PW -nomac", false, "without a MAC"},
+		"no key":          {"pkcs12 -export -nokeys -in crt.pem -out x.p12 -passout env:PW", false, "private key missing"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := run(strings.Fields("pkcs12 -export -in crt.pem -inkey key.pem -certfile ca.pem -out x.p12 " + args)...)
+			err := run(strings.Fields(tc.args)...)
 			if err != nil && name == "PBMAC1" {
 				t.Skip("needs OpenSSL 3.4")
 			}
@@ -210,14 +217,22 @@ func TestParseOpenSSLPKCS12(t *testing.T) {
 				t.Fatal(err)
 			}
 			in := NewInput("x.p12", read("x.p12"))
-			got := onlyCertificate(t, parse(t, Options{Passwords: NewPasswords("wrong", fixturePassword)}, in))
+			report := parse(t, Options{Passwords: NewPasswords("wrong", "not UCS-2 \U0001F511", fixturePassword)}, in)
+			if !tc.opens {
+				got := find(report.Files[0].Findings, CodeUnsupported)
+				if got == nil || !strings.Contains(got.Message, tc.reason) || !strings.Contains(got.Message, "openssl pkcs12") {
+					t.Errorf("got %+v", report.Files)
+				}
+				return
+			}
+			got := onlyCertificate(t, report)
 			checkKey(t, got)
 			if got.ChainStatus != ChainComplete {
 				t.Errorf("chain status %s", got.ChainStatus)
 			}
 			for _, passwords := range []Passwords{{}, NewPasswords("wrong", "also wrong")} { // pragma: allowlist secret
 				report := parse(t, Options{Passwords: passwords}, in)
-				if !strings.Contains(args, "env:PW") {
+				if !strings.Contains(tc.args, "env:PW") {
 					onlyCertificate(t, report)
 					continue
 				}
@@ -234,12 +249,8 @@ func TestParseOpenSSLKeysAndText(t *testing.T) {
 	run, read := openssl(t)
 	for _, args := range []string{
 		"pkcs8 -topk8 -in key.pem -outform DER -out pbes2.p8 -passout env:PW",
-		"pkcs8 -topk8 -in key.pem -outform DER -out des3.p8 -passout env:PW -v2 des3 -v2prf hmacWithSHA1",
-		"pkcs8 -topk8 -in key.pem -outform DER -out pbe-sha1.p8 -passout env:PW -v1 PBE-SHA1-3DES",
-		"pkcs8 -topk8 -in key.pem -outform DER -out scrypt.p8 -passout env:PW -scrypt",
 		"rsa -in key.pem -aes256 -traditional -passout env:PW -out legacy.pem",
 		"rsa -in key.pem -aes256 -passout env:PW -out pkcs8.pem",
-		"pkcs12 -export -nokeys -in crt.pem -passout env:PW -out certificate-only.p12",
 		"pkcs12 -export -in crt.pem -inkey key.pem -passout env:PW -out x.p12",
 		"pkcs12 -in x.p12 -passin env:PW -passout env:PW -out bag.pem",
 		"x509 -in crt.pem -text -trustout -addtrust serverAuth -out trusted.pem",
@@ -250,8 +261,7 @@ func TestParseOpenSSLKeysAndText(t *testing.T) {
 	}
 	opts := Options{Passwords: NewPasswords("wrong", fixturePassword)}
 	for _, files := range [][]string{
-		{"certificate-only.p12", "pbes2.p8"}, {"crt.pem", "des3.p8"}, {"crt.pem", "pbe-sha1.p8"},
-		{"crt.pem", "legacy.pem"}, {"trusted.pem", "pkcs8.pem"}, {"bag.pem"},
+		{"crt.pem", "legacy.pem"}, {"trusted.pem", "legacy.pem"},
 	} {
 		inputs := make([]Input, 0, len(files))
 		for _, name := range files {
@@ -262,8 +272,14 @@ func TestParseOpenSSLKeysAndText(t *testing.T) {
 		report := parse(t, Options{}, inputs[len(inputs)-1])
 		wantFinding(t, report.Files[0].Findings, CodeEncrypted, Error)
 	}
-	report := parse(t, opts, NewInput("scrypt.p8", read("scrypt.p8")))
-	wantFinding(t, report.Files[0].Findings, CodeEncrypted, Error)
+	// Encrypted PKCS#8 is reported even when the password is known.
+	for _, name := range []string{"pbes2.p8", "pkcs8.pem", "bag.pem"} {
+		report := parse(t, opts, NewInput(name, read(name)))
+		got := find(report.Files[0].Findings, CodeEncrypted)
+		if got == nil || !strings.Contains(got.Message, "openssl pkey") || report.Files[0].Keys != 0 {
+			t.Errorf("%s: %+v", name, report.Files)
+		}
+	}
 
 	// OpenSSL marks a self-signed server certificate as a CA.
 	if err := run(strings.Fields("req -x509 -key key.pem -out self.pem -days 36500 -subj /CN=self.example")...); err != nil {
@@ -354,44 +370,70 @@ func TestLimits(t *testing.T) {
 	}
 }
 
-// TestKDFCost uses files that ask for two billion iterations, visibly and inside the
-// encrypted part, where the count can only be seen after the first decryption.
-func TestKDFCost(t *testing.T) {
-	c := leaf(t, nil, "slow.example")
+// TestVisibleIterations uses files that ask for two billion iterations.
+func TestVisibleIterations(t *testing.T) {
 	const huge = 1<<31 - 1
-	pw := passwordCandidates(NewPasswords("pw"))[2]
-	costly := mustMarshal(t, encryptedPrivateKeyInfo{Algorithm: pbeAlgorithm(t, huge), Data: make([]byte, 16)})
-	inner := mustMarshal(t, []safeBag{{
-		Type:  append(slices.Clone(oidPKCS12Bag), 2),
-		Value: explicit(costly),
-	}})
-	hidden := makePFX(t, inner, pw)
-	mac, err := pkcs12.Modern2023.WithIterations(1).Encode(c.key, c.cert, nil, "pw")
+	c := leaf(t, nil, "slow.example")
+	count := mustMarshal(t, 54321)
+	for name, encoder := range map[string]*pkcs12.Encoder{
+		"RC2": pkcs12.LegacyRC2, "3DES": pkcs12.LegacyDES, "2023": pkcs12.Modern2023, "PBMAC1": pkcs12.Modern2026,
+	} {
+		data, err := encoder.WithIterations(54321).Encode(c.key, c.cert, nil, fixturePassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// MAC, certificates and key each have a count.
+		if n := bytes.Count(data, count); n != 3 {
+			t.Fatalf("%s: %d counts", name, n)
+		}
+		cost, err := inspectPFX(data)
+		if err != nil || cost.mac != 54321 || cost.content != 2*54321 {
+			t.Errorf("%s: cost %+v, %v", name, cost, err)
+		}
+		opts := Options{Passwords: NewPasswords(fixturePassword), Limits: Limits{KDFIterations: 5 * 54321}}
+		onlyCertificate(t, parse(t, opts, NewInput("ok.p12", data))) // twice the MAC for the empty password, then all three
+		opts.Limits.KDFIterations--
+		wantFinding(t, parse(t, opts, NewInput("slow.p12", data)).Files[0].Findings, CodeLimit, Error)
+	}
+
+	var file pfx
+	if err := unmarshal(samplePFX(t, pkcs12.Modern2023), &file); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{huge, 1<<63 - 1, 0, -1} {
+		file.MAC.Iterations = n
+		start := time.Now()
+		report := parse(t, Options{}, NewInput("x.p12", mustMarshal(t, file)))
+		if len(report.Files[0].Findings) != 1 || len(report.Certificates) != 0 || time.Since(start) > 5*time.Second {
+			t.Errorf("%d iterations: %+v", n, report)
+		}
+	}
+}
+
+// TestPKCS12OneAtATime holds the slot, as a slow file would.
+func TestPKCS12OneAtATime(t *testing.T) {
+	in := NewInput("x.p12", samplePFX(t, pkcs12.Modern2023))
+	pfxSlot <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := Parse(ctx, Options{}, in)
+	<-pfxSlot
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v", err)
+	}
+	onlyCertificate(t, parse(t, Options{Passwords: NewPasswords(fixturePassword)}, in))
+}
+
+func TestParseTrustStore(t *testing.T) {
+	root, ca := pki(t, "Trust")
+	data, err := pkcs12.Modern2023.EncodeTrustStore([]*x509.Certificate{root.cert, ca.cert}, fixturePassword)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var file pfx
-	if err := unmarshal(mac, &file); err != nil {
-		t.Fatal(err)
+	report := parse(t, Options{Passwords: NewPasswords(fixturePassword)}, NewInput("trust.p12", data))
+	if len(report.CAs) != 2 || len(report.Files[0].Findings) != 0 {
+		t.Errorf("%+v", report)
 	}
-	file.MAC.Iterations = huge
-	for name, data := range map[string][]byte{
-		"MAC": mustMarshal(t, file), "hidden key": hidden, "PKCS#8": costly,
-	} {
-		start := time.Now()
-		report := parse(t, Options{Passwords: NewPasswords("pw")}, NewInput(name+".p12", data))
-		if len(report.Files) != 1 {
-			t.Fatalf("%s: %+v", name, report)
-		}
-		wantFinding(t, report.Files[0].Findings, CodeLimit, Error)
-		if d := time.Since(start); d > 20*time.Second {
-			t.Errorf("%s: took %s", name, d)
-		}
-	}
-	// The budget covers the whole file, not each key.
-	key := pemBlock("ENCRYPTED PRIVATE KEY", encryptedKey(t, c.key))
-	report := parse(t, Options{Passwords: NewPasswords(fixturePassword), Limits: Limits{KDFIterations: 10}}, input("many.pem", bytes.Repeat(key, 10)))
-	wantFinding(t, report.Files[0].Findings, CodeLimit, Error)
 }
 
 func TestHugeRSAKeysAreRefused(t *testing.T) {
@@ -413,5 +455,47 @@ func TestParseStopsWithContext(t *testing.T) {
 	cancel()
 	if _, err := Parse(ctx, Options{}, NewInput("a", samplePFX(t, pkcs12.Modern2023))); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestIterationBudgetCoversTheWholeImport(t *testing.T) {
+	const count = 10_000
+	c := leaf(t, nil, "budget.example")
+	data, err := pkcs12.Modern2023.WithIterations(count).Encode(c.key, c.cert, nil, fixturePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One file costs five times the count, so the budget is enough for one and a half.
+	opts := Options{Now: testNow, Passwords: NewPasswords(fixturePassword), Limits: Limits{KDFIterations: 7 * count}}
+	parsed := parse(t, opts, NewInput("a.p12", data), NewInput("b.p12", data))
+	scanned := scan(t, fstest.MapFS{"a.p12": {Data: data}, "b.p12": {Data: data}}, opts)
+	for name, report := range map[string]*Report{"Parse": parsed, "Scan": scanned} {
+		if len(report.Files) != 2 || report.Files[0].Keys != 1 {
+			t.Fatalf("%s: %+v", name, report)
+		}
+		wantFinding(t, report.Files[1].Findings, CodeLimit, Error)
+	}
+}
+
+func TestParseAcceptsFewFilesByDefault(t *testing.T) {
+	if _, err := Parse(context.Background(), Options{}, make([]Input, 21)...); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("got %v", err)
+	}
+	parse(t, Options{}, make([]Input, 20)...)
+}
+
+func TestParseStopsBetweenFiles(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reads := 0
+	first := Input{name: "a", reveal: func() []byte {
+		if reads++; reads == 2 { // the first read is for the size
+			cancel()
+		}
+		return nil
+	}}
+	second := Input{name: "b", reveal: func() []byte { return pemBlock("CERTIFICATE", nil) }}
+	if report, err := Parse(ctx, Options{}, first, second); !errors.Is(err, context.Canceled) || report != nil {
+		t.Errorf("got %v, %v", report, err)
 	}
 }

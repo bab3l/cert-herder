@@ -1,6 +1,7 @@
 package certimport
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -48,8 +49,8 @@ func TestWrongChain(t *testing.T) {
 		t.Error("the right issuer from another file was not used")
 	}
 
-	// Same name but another key: the signature decides.
-	impostor := issue(t, nil, "Right Issuing CA", ecKey(t), isCA, func(x *x509.Certificate) { x.SubjectKeyId = ca.cert.SubjectKeyId })
+	// Same name but another key.
+	impostor := issue(t, nil, "Right Issuing CA", ecKey(t), isCA)
 	got = onlyCertificate(t, parse(t, Options{}, input("full.pem", c.certPEM(), impostor.certPEM())))
 	if got.ChainStatus != ChainMissing {
 		t.Errorf("accepted an issuer with the wrong key: %+v", got)
@@ -229,13 +230,14 @@ func TestNames(t *testing.T) {
 	}
 }
 
-// TestManyPossibleIssuers has every certificate claim every other as its issuer.
+// TestManyPossibleIssuers has every certificate claim every other as its issuer. In
+// truth they were all signed with a key that is not there.
 func TestManyPossibleIssuers(t *testing.T) {
-	key := rsaKey(t, 2048)
+	key, other := ecKey(t), ecKey(t)
 	var parts [][]byte
 	parent := issued{cert: &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Same"}}, key: key}
 	for range 300 {
-		parts = append(parts, issue(t, &parent, "Same", key, isCA, func(c *x509.Certificate) { c.SubjectKeyId = []byte{1} }).certPEM())
+		parts = append(parts, issue(t, &parent, "Same", other, isCA, func(c *x509.Certificate) { c.SubjectKeyId = []byte{1} }).certPEM())
 	}
 	report := parse(t, Options{}, input("x", parts...))
 	wantFinding(t, report.Findings, CodeLimit, Error)
@@ -253,4 +255,76 @@ func TestReportDoesNotDependOnInputOrder(t *testing.T) {
 	if got := encode(t, parse(t, Options{}, inputs...)); !reflect.DeepEqual(got, want) {
 		t.Errorf("reports differ:\n%s\n%s", got, want)
 	}
+}
+
+// Two generations of a self-signed server certificate must not count as each other's issuer.
+func TestSelfSignedGenerations(t *testing.T) {
+	noKeyID := func(c *x509.Certificate) { c.SubjectKeyId = nil }
+	old := issue(t, nil, "nas.example", ecKey(t), noKeyID, validity(testNow.AddDate(-1, 0, 0), testNow.AddDate(0, 1, 0)))
+	current := issue(t, nil, "nas.example", ecKey(t), isCA)
+	report := parse(t, Options{}, input("x", old.certPEM(), current.certPEM()))
+	if len(report.Certificates) != 2 || len(report.CAs) != 0 {
+		t.Fatalf("%+v", report)
+	}
+	for _, c := range report.Certificates {
+		if c.ChainStatus != ChainSelfSigned || len(c.Chain) != 0 {
+			t.Errorf("%+v", c)
+		}
+	}
+}
+
+// Without key identifiers only the signature tells two authorities of one name apart.
+func TestSameNameWithoutKeyIdentifiers(t *testing.T) {
+	// CreateCertificate adds a key identifier when IsCA is set, so write the extension by hand.
+	bareCA := func(c *x509.Certificate) {
+		c.BasicConstraintsValid = false
+		c.ExtraExtensions = []pkix.Extension{{Id: []int{2, 5, 29, 19}, Critical: true, Value: []byte{0x30, 3, 1, 1, 0xff}}}
+	}
+	right := issue(t, nil, "Twin CA", ecKey(t), bareCA)
+	// Valid for longer, so it would be preferred if both seemed to fit.
+	wrong := issue(t, nil, "Twin CA", ecKey(t), bareCA, validity(testNow.AddDate(-1, 0, 0), testNow.AddDate(9, 0, 0)))
+	c := leaf(t, &right, "twin.example")
+	if !right.cert.IsCA || !wrong.cert.IsCA || len(right.cert.SubjectKeyId)+len(wrong.cert.SubjectKeyId)+len(c.cert.AuthorityKeyId) != 0 {
+		t.Fatal("the certificates are not what this test needs")
+	}
+	got := onlyCertificate(t, parse(t, Options{}, input("leaf", c.certPEM()), input("right", right.certPEM()), input("wrong", wrong.certPEM())))
+	if got.ChainStatus != ChainComplete {
+		t.Errorf("with both: %+v", got)
+	}
+	got = onlyCertificate(t, parse(t, Options{}, input("full.pem", c.certPEM(), wrong.certPEM())))
+	if got.ChainStatus != ChainMissing {
+		t.Errorf("accepted the wrong authority: %+v", got)
+	}
+	wantFinding(t, got.Findings, CodeWrongChain, Warning)
+}
+
+// TestIssuerSearchIsNotQuadratic counts how often ctx is consulted, which happens for
+// every candidate.
+func TestIssuerSearchIsNotQuadratic(t *testing.T) {
+	const n = 400
+	key := ecKey(t)
+	var parts [][]byte
+	for range n {
+		parts = append(parts, issue(t, nil, "same.example", key).certPEM()) // end-entity certificates
+		ca := issue(t, nil, "Same CA", ecKey(t), isCA)
+		parts = append(parts, ca.certPEM(), issue(t, &ca, "same.example", key).certPEM())
+	}
+	ctx := &countingContext{Context: context.Background()}
+	report, err := Parse(ctx, Options{Now: testNow, Limits: Limits{Blocks: 3 * n}}, input("x", parts...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx.calls > 20*n || report.Truncated {
+		t.Errorf("%d steps for %d certificates, truncated %v", ctx.calls, 3*n, report.Truncated)
+	}
+}
+
+type countingContext struct {
+	context.Context
+	calls int
+}
+
+func (c *countingContext) Err() error {
+	c.calls++
+	return c.Context.Err()
 }

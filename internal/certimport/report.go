@@ -86,7 +86,7 @@ const (
 
 // Certificate is one distinct certificate, however many files contain it.
 type Certificate struct {
-	SuggestedName      string    `json:"suggested_name"` // shared by all versions of a certificate
+	SuggestedName      string    `json:"suggested_name"` // shared with the versions it supersedes
 	Names              []string  `json:"names"`          // subject alternative names, or else the common name
 	Subject            string    `json:"subject"`
 	Issuer             string    `json:"issuer"`
@@ -105,7 +105,8 @@ type Certificate struct {
 	ChainStatus ChainStatus `json:"chain_status"`
 	Chain       []string    `json:"chain,omitempty"` // fingerprints, issuer first, without the root
 
-	// SupersededBy is the fingerprint of the newest version, and empty on that version.
+	// SupersededBy is the fingerprint of the version to use instead, or empty. The
+	// package documentation has the rules.
 	SupersededBy string `json:"superseded_by,omitempty"`
 	// Supersedes lists the older versions, newest first.
 	Supersedes []string `json:"supersedes,omitempty"`

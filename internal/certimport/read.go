@@ -18,7 +18,6 @@ import (
 	"errors"
 	"math/big"
 	"path"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -27,6 +26,8 @@ import (
 // maxRSABits is also the largest size crypto/tls accepts. The cost of checking a key
 // or a signature grows with the square or cube of the size.
 const maxRSABits = 8192
+
+var oidRSA = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
 
 var (
 	errKey    = errors.New("the private key is damaged or of an unsupported type")
@@ -49,9 +50,10 @@ type foundKey struct {
 
 type collector struct {
 	opts      Options
-	passwords []password
+	passwords []string              // the empty one first
 	certs     map[string]*foundCert // by fingerprint
 	keys      map[string]*foundKey  // by key ID
+	hashing   int64                 // password hashing iterations still allowed
 	full      bool                  // the limit for the whole import was reached
 	report    *Report
 }
@@ -59,7 +61,8 @@ type collector struct {
 func newCollector(opts Options) *collector {
 	return &collector{
 		opts:      opts,
-		passwords: passwordCandidates(opts.Passwords),
+		hashing:   opts.Limits.KDFIterations,
+		passwords: append([]string{""}, opts.Passwords.all()...),
 		certs:     map[string]*foundCert{},
 		keys:      map[string]*foundKey{},
 		report:    &Report{Certificates: []Certificate{}, CAs: []Certificate{}, Keys: []Key{}, Files: []File{}},
@@ -70,12 +73,15 @@ func newCollector(opts Options) *collector {
 type fileReader struct {
 	*collector
 	File
-	budget *kdfBudget
+	ctx context.Context
 }
 
 // read examines one file and records it if it is of interest. It fails only when ctx ends.
 func (c *collector) read(ctx context.Context, name string, data []byte) error {
-	r := &fileReader{collector: c, File: File{Path: name}, budget: &kdfBudget{ctx: ctx, left: c.opts.Limits.KDFIterations}}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := &fileReader{collector: c, File: File{Path: name}, ctx: ctx}
 	recognised := r.content(data)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -157,7 +163,7 @@ const pemBegin = "-----BEGIN "
 
 func (r *fileReader) pem(text []byte) bool {
 	damaged, blocks := 0, 0
-	for !r.full {
+	for !r.full && r.ctx.Err() == nil {
 		block, rest := pem.Decode(text)
 		if block == nil {
 			damaged += bytes.Count(text, []byte(pemBegin))
@@ -298,9 +304,27 @@ func (r *fileReader) privateKey(der []byte) {
 }
 
 func (r *fileReader) addKey(der []byte) error {
-	signer, err := parseKey(der)
+	key, err := parseKey(der)
 	if err != nil {
 		return err
+	}
+	return r.addParsedKey(key)
+}
+
+func (r *fileReader) addParsedKey(key crypto.PrivateKey) error {
+	var signer crypto.Signer
+	switch key := key.(type) {
+	case *rsa.PrivateKey:
+		if key.N.BitLen() > maxRSABits {
+			return errRSABig
+		}
+		signer = key
+	case *ecdsa.PrivateKey:
+		signer = key
+	case ed25519.PrivateKey:
+		signer = key
+	default:
+		return errKey
 	}
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(signer)
 	if err != nil {
@@ -334,8 +358,9 @@ func (r *fileReader) room() bool {
 	return false
 }
 
+// addFileName skips repetitions within one file; assemble removes any others.
 func addFileName(files []string, name string) []string {
-	if slices.Contains(files, name) {
+	if n := len(files); n > 0 && files[n-1] == name {
 		return files
 	}
 	return append(files, name)
@@ -343,20 +368,12 @@ func addFileName(files []string, name string) []string {
 
 // parseKey reads PKCS#8, PKCS#1 and SEC 1 keys, whatever the label said. Its errors do
 // not contain any part of the key.
-func parseKey(der []byte) (crypto.Signer, error) {
+func parseKey(der []byte) (crypto.PrivateKey, error) {
 	if rsaBits(der) > maxRSABits {
 		return nil, errRSABig
 	}
 	if key, err := x509.ParsePKCS8PrivateKey(der); err == nil {
-		switch key := key.(type) {
-		case *rsa.PrivateKey:
-			return key, nil
-		case *ecdsa.PrivateKey:
-			return key, nil
-		case ed25519.PrivateKey:
-			return key, nil
-		}
-		return nil, errKey
+		return key, nil
 	}
 	if key, err := x509.ParsePKCS1PrivateKey(der); err == nil {
 		return key, nil
@@ -375,7 +392,7 @@ func rsaBits(der []byte) int {
 		Key       []byte
 	}
 	if _, err := asn1.Unmarshal(der, &p8); err == nil {
-		if !p8.Algorithm.Algorithm.Equal(oidRSAEncrypt) {
+		if !p8.Algorithm.Algorithm.Equal(oidRSA) {
 			return 0
 		}
 		der = p8.Key
@@ -390,72 +407,70 @@ func rsaBits(der []byte) int {
 	return p1.N.BitLen()
 }
 
+// encryptedKey reports PKCS#8 encryption, for which Go has no established library
+// function.
 func (r *fileReader) encryptedKey(der []byte) {
-	r.tryPasswords("a private key", func(pw password) error {
-		key, err := r.budget.decryptPKCS8(der, pw)
-		if err != nil {
-			return err
-		}
-		return r.addKey(key)
-	})
+	var enc encryptedPrivateKeyInfo
+	if unmarshal(der, &enc) != nil {
+		r.Findings.add(CodeUnparsable, Error, "an encrypted private key is damaged")
+		return
+	}
+	r.Findings.add(CodeEncrypted, Error, "a private key is encrypted in a form that cannot be opened here; convert it with: openssl pkey -in FILE -out NEWFILE")
 }
 
 func (r *fileReader) legacyEncryptedKey(block *pem.Block) {
-	r.tryPasswords("a private key", func(pw password) error {
+	for _, pw := range r.passwords {
 		//nolint:staticcheck // See block.
-		der, err := x509.DecryptPEMBlock(block, pw.utf8)
+		der, err := x509.DecryptPEMBlock(block, []byte(pw))
 		if errors.Is(err, x509.IncorrectPasswordError) {
-			return errWrongPassword
+			continue
 		}
 		if err != nil {
-			return errAlgorithm
+			r.Findings.add(CodeUnsupported, Error, "a private key cannot be decrypted; convert it with: openssl pkey -in FILE -out NEWFILE")
+			return
 		}
 		// The padding of garbage can look right, so a bad key means a wrong password too.
-		if err := r.addKey(der); errors.Is(err, errKey) {
-			return errWrongPassword
-		} else if err != nil {
-			return err
+		if err = r.addKey(der); errors.Is(err, errKey) {
+			continue
 		}
-		return nil
-	})
+		if err != nil {
+			r.Findings.add(CodeUnparsable, Error, "%s", err)
+		}
+		return
+	}
+	r.noPassword("a private key")
+}
+
+func (r *fileReader) noPassword(what string) {
+	if len(r.opts.Passwords.all()) == 0 {
+		r.Findings.add(CodeEncrypted, Error, "%s is encrypted and needs a password", what)
+	} else {
+		r.Findings.add(CodeEncrypted, Error, "%s is encrypted and none of the passwords fits", what)
+	}
 }
 
 func (r *fileReader) pfx(der []byte) {
-	content, err := openPFX(der, r.passwords, r.budget, r.opts.Limits.Blocks)
-	if content != nil {
-		for _, cert := range content.certs {
-			r.certificate(cert)
-		}
-		for _, key := range content.keys {
-			r.privateKey(key)
-		}
-	}
-	r.decryptionResult("the PKCS#12 file", err)
-}
-
-func (r *fileReader) tryPasswords(what string, open func(password) error) {
-	err := errWrongPassword
-	for _, pw := range r.passwords {
-		if err = open(pw); !errors.Is(err, errWrongPassword) {
-			break
-		}
-	}
-	r.decryptionResult(what, err)
-}
-
-func (r *fileReader) decryptionResult(what string, err error) {
+	content, err := openPFX(r.ctx, der, r.passwords, &r.hashing)
 	switch {
-	case err == nil || r.budget.ctx.Err() != nil:
-	case errors.Is(err, errWrongPassword) && len(r.opts.Passwords.all()) == 0:
-		r.Findings.add(CodeEncrypted, Error, "%s is encrypted and needs a password", what)
+	case r.ctx.Err() != nil:
 	case errors.Is(err, errWrongPassword):
-		r.Findings.add(CodeEncrypted, Error, "%s is encrypted and none of the passwords fits", what)
-	case errors.Is(err, errAlgorithm):
-		r.Findings.add(CodeEncrypted, Error, "%s could not be opened completely: %s", what, err)
-	case errors.Is(err, errTooCostly), errors.Is(err, errTooManyEntries):
-		r.Findings.add(CodeLimit, Error, "%s was not opened: %s", what, err)
+		r.noPassword("the PKCS#12 file")
+	case errors.Is(err, errTooCostly):
+		r.Findings.add(CodeLimit, Error, "the PKCS#12 file was not opened: %s", err)
+	case errors.Is(err, errMalformed):
+		r.Findings.add(CodeUnparsable, Error, "the PKCS#12 file cannot be read: %s", err)
+	case err != nil:
+		r.Findings.add(CodeUnsupported, Error, "the PKCS#12 file cannot be opened (%s); convert it with: openssl pkcs12 -in FILE -out NEWFILE -nodes", clean(err.Error()))
 	default:
-		r.Findings.add(CodeUnparsable, Error, "%s cannot be read: %s", what, err)
+		for _, cert := range content.certs {
+			r.certificate(cert.Raw)
+		}
+		if content.key == nil {
+			return
+		}
+		if err := r.addParsedKey(content.key); err != nil {
+			r.Findings.add(CodeUnparsable, Error, "%s", err)
+		}
 	}
 }
 
