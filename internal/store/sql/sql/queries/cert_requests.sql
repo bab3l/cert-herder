@@ -41,6 +41,10 @@ UPDATE cert_requests SET
     renewal_lead_seconds = sqlc.arg(renewal_lead_seconds)
 WHERE id = sqlc.arg(id);
 
+-- name: SetCertRequestStatus :execrows
+UPDATE cert_requests SET status = sqlc.arg(status), updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id);
+
 -- name: ClaimCertRequestRenewal :execrows
 -- Takes the per-request lock unless another worker holds one newer than stale_before.
 UPDATE cert_requests SET

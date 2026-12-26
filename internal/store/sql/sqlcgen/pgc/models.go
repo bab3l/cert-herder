@@ -73,12 +73,13 @@ type CertRequestIssuance struct {
 }
 
 type DataKey struct {
-	ID          string `json:"id"`
-	TenantID    string `json:"tenant_id"`
-	Version     int64  `json:"version"`
-	WrappedKey  string `json:"wrapped_key"`
-	MasterKeyID string `json:"master_key_id"`
-	CreatedAt   string `json:"created_at"`
+	ID               string `json:"id"`
+	TenantID         string `json:"tenant_id"`
+	Version          int64  `json:"version"`
+	WrappedKey       string `json:"wrapped_key"`
+	MasterKeyID      string `json:"master_key_id"`
+	PlaintextRemoved int64  `json:"plaintext_removed"`
+	CreatedAt        string `json:"created_at"`
 }
 
 type ManualCert struct {

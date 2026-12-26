@@ -2,6 +2,7 @@ package port
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -36,4 +37,7 @@ type RenewalScheduler interface {
 // ACMERenewRunner runs a full ACME renewal for one certificate request (scheduler / triggers).
 type ACMERenewRunner interface {
 	RenewACME(ctx context.Context, id uuid.UUID) error
+	// RenewACMEIfDue renews only if the request is still due once its lock is held. It does
+	// nothing, without error, if another worker has renewed it, is renewing it, or just failed.
+	RenewACMEIfDue(ctx context.Context, id uuid.UUID, defaultLead time.Duration) error
 }

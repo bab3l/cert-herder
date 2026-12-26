@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,10 +35,17 @@ var encryptedColumns = []struct{ table, idColumn, column, label string }{
 // also encrypts keys stored before encryption was enabled and returns how many there were.
 // Call it before the store is shared between goroutines.
 func (s *Store) EnableEncryption(ctx context.Context, master *keystore.MasterKey) (int, error) {
+	if err := s.loadSealer(ctx, master); err != nil {
+		return 0, err
+	}
+	return s.encryptExisting(ctx)
+}
+
+func (s *Store) loadSealer(ctx context.Context, master *keystore.MasterKey) error {
 	id := uuid.NewString()
 	wrapped, err := master.NewWrappedDataKey(id)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	// Another replica may be starting too: the first insert wins and everyone reads it back.
 	_, err = s.db.ExecContext(ctx, s.db.Rebind(`INSERT INTO data_keys
@@ -45,23 +53,25 @@ func (s *Store) EnableEncryption(ctx context.Context, master *keystore.MasterKey
 		ON CONFLICT (tenant_id, version) DO NOTHING`),
 		id, defaultTenant, wrapped, master.ID(), time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
-		return 0, fmt.Errorf("create data key: %w", err)
+		return fmt.Errorf("create data key: %w", err)
 	}
 	var masterID string
 	err = s.db.QueryRowContext(ctx, s.db.Rebind(
 		`SELECT id, wrapped_key, master_key_id FROM data_keys WHERE tenant_id = ? AND version = 1`), defaultTenant).
 		Scan(&id, &wrapped, &masterID)
 	if err != nil {
-		return 0, fmt.Errorf("load data key: %w", err)
+		return fmt.Errorf("load data key: %w", err)
 	}
 	sealer, err := master.NewSealer(id, wrapped)
 	if err != nil {
-		return 0, fmt.Errorf("%w (expected key ID %s, got %s)", err, masterID, master.ID())
+		return fmt.Errorf("%w (expected key ID %s, got %s)", err, masterID, master.ID())
 	}
 	s.sealer = sealer
-	return s.encryptExisting(ctx)
+	return nil
 }
 
+// encryptExisting records completion only after the last step, so an interrupted run is resumed
+// at the next start instead of leaving plaintext behind.
 func (s *Store) encryptExisting(ctx context.Context) (int, error) {
 	total := 0
 	for _, c := range encryptedColumns {
@@ -71,13 +81,25 @@ func (s *Store) encryptExisting(ctx context.Context) (int, error) {
 		}
 		total += n
 	}
-	if total > 0 && s.dialect == dialectSQLite {
+	var removed bool
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(
+		`SELECT plaintext_removed = 1 FROM data_keys WHERE tenant_id = ? AND version = 1`), defaultTenant).Scan(&removed)
+	if err != nil || removed {
+		return total, err
+	}
+	if s.dialect == dialectSQLite {
 		// Without this the old plaintext stays in free pages of the database file.
 		if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
 			return total, fmt.Errorf("vacuum: %w", err)
 		}
 	}
-	return total, nil
+	return total, s.setPlaintextRemoved(ctx, 1)
+}
+
+func (s *Store) setPlaintextRemoved(ctx context.Context, v int) error {
+	_, err := s.db.ExecContext(ctx, s.db.Rebind(
+		`UPDATE data_keys SET plaintext_removed = ? WHERE tenant_id = ? AND version = 1`), v, defaultTenant)
+	return err
 }
 
 func (s *Store) encryptColumn(ctx context.Context, table, idColumn, column, label string) (int, error) {
@@ -90,6 +112,12 @@ func (s *Store) encryptColumn(ctx context.Context, table, idColumn, column, labe
 	q := fmt.Sprintf(`SELECT %s AS id, %s AS value FROM %s WHERE %s <> '' AND %s NOT LIKE 'enc:v1:%%'`,
 		idColumn, column, table, column, column)
 	if err := s.db.SelectContext(ctx, &rows, q); err != nil {
+		return 0, err
+	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	if err := s.setPlaintextRemoved(ctx, 0); err != nil {
 		return 0, err
 	}
 	// #nosec G201 -- names come from encryptedColumns
@@ -117,6 +145,10 @@ func (s *Store) sealKey(plaintext []byte, label, rowID string) (string, error) {
 
 func (s *Store) openKey(stored, label, rowID string) ([]byte, error) {
 	if !keystore.IsSealed(stored) {
+		if s.sealer != nil && stored != "" {
+			slog.Warn("private key is stored in plaintext, probably by an older version still running; restart to encrypt it",
+				"kind", label, "id", rowID)
+		}
 		return []byte(stored), nil
 	}
 	if s.sealer == nil {

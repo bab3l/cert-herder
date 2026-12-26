@@ -46,12 +46,34 @@ func (s *Service) now() time.Time {
 
 // IssueACME obtains a certificate for the request (initial issue or operator-triggered).
 func (s *Service) IssueACME(ctx context.Context, id uuid.UUID) error {
-	return s.runObtain(ctx, id, false)
+	return s.runObtain(ctx, id, false, nil)
 }
 
 // RenewACME replaces the certificate, with a new private key.
 func (s *Service) RenewACME(ctx context.Context, id uuid.UUID) error {
-	return s.runObtain(ctx, id, true)
+	return s.runObtain(ctx, id, true, nil)
+}
+
+// RenewACMEIfDue implements [port.ACMERenewRunner]. The scheduler decides from a list that may be
+// out of date by the time it reaches a request, so the decision is repeated under the lock.
+func (s *Service) RenewACMEIfDue(ctx context.Context, id uuid.UUID, defaultLead time.Duration) error {
+	err := s.runObtain(ctx, id, true, func(req *domain.CertRequest, latest *domain.CertificateIssuance) bool {
+		if !req.RenewalEnabled || req.ProviderKind != domain.ProviderKindACME || latest == nil {
+			return false
+		}
+		return domain.ShouldRenewACME(domain.ACMERenewalScanRow{
+			RequestID:          id,
+			NotBefore:          latest.NotBefore,
+			NotAfter:           latest.NotAfter,
+			SunsetAt:           req.SunsetAt,
+			RenewalLeadSeconds: req.RenewalLeadSeconds,
+			NextAttemptAt:      req.RenewalNextAttemptAt,
+		}, s.now(), defaultLead, time.Time{})
+	})
+	if errors.Is(err, ErrInProgress) {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) staleAfter() time.Duration {
@@ -64,7 +86,11 @@ func (s *Service) staleAfter() time.Duration {
 // runObtain holds the per-request lock around one issuance. Once started, the work no longer
 // depends on the caller's context: abandoning an order midway could lose a certificate the CA
 // has already issued, or leave the request stuck in "renewing".
-func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool) (err error) {
+//
+// A nil due means the caller wants the work done regardless of timing.
+func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool,
+	due func(*domain.CertRequest, *domain.CertificateIssuance) bool,
+) (err error) {
 	if s == nil || s.Repo == nil || s.Issuer == nil {
 		return fmt.Errorf("acme service not configured")
 	}
@@ -89,13 +115,19 @@ func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool) (err 
 	if !claimed {
 		return ErrInProgress
 	}
+	attempted := false
+	var notAfter time.Time
 	defer func() {
-		failures := 0
-		var next *time.Time
-		if err != nil {
-			failures = req.RenewalFailures + 1
-			t := s.now().Add(domain.RenewalRetryDelay(failures))
+		failures, next := req.RenewalFailures, req.RenewalNextAttemptAt
+		switch {
+		case !attempted:
+		case err != nil:
+			failures++
+			now := s.now()
+			t := now.Add(domain.RenewalRetryDelay(failures, now, notAfter))
 			next = &t
+		default:
+			failures, next = 0, nil
 		}
 		fctx, cancel := context.WithTimeout(ctx, persistTimeout)
 		defer cancel()
@@ -106,15 +138,24 @@ func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool) (err 
 	if req.ProviderKind != domain.ProviderKindACME {
 		return fmt.Errorf("not an ACME request")
 	}
+	latest, err := s.Repo.GetLatestIssuance(ctx, id)
+	if err != nil {
+		return err
+	}
+	if latest != nil {
+		notAfter = latest.NotAfter
+	}
+	if due != nil && !due(req, latest) {
+		return nil
+	}
+	attempted = true
 	return s.obtainLocked(ctx, req, renew)
 }
 
 func (s *Service) obtainLocked(ctx context.Context, req *domain.CertRequest, renew bool) error {
 	id := req.ID
 	prev := req.Status
-	req.Status = domain.StatusRenewing
-	req.UpdatedAt = s.now()
-	if err := s.Repo.UpdateCertRequest(ctx, req); err != nil {
+	if err := s.Repo.SetStatus(ctx, id, domain.StatusRenewing); err != nil {
 		return err
 	}
 
@@ -137,9 +178,7 @@ func (s *Service) obtainLocked(ctx context.Context, req *domain.CertRequest, ren
 		issued, err = s.Issuer.Issue(octx, req)
 	}
 	if err != nil {
-		req.Status = domain.StatusFailed
-		req.UpdatedAt = s.now()
-		_ = s.Repo.UpdateCertRequest(ctx, req)
+		_ = s.Repo.SetStatus(ctx, id, domain.StatusFailed)
 		_ = s.Audit.Log(ctx, domain.AuditEvent{
 			Actor:        auth.Actor(ctx),
 			Action:       domain.AuditRenewalFail,
@@ -152,8 +191,7 @@ func (s *Service) obtainLocked(ctx context.Context, req *domain.CertRequest, ren
 
 	leaf, err := x509.ParseCertificate(pemBlockDER(issued.CertificatePEM))
 	if err != nil {
-		req.Status = domain.StatusFailed
-		_ = s.Repo.UpdateCertRequest(ctx, req)
+		_ = s.Repo.SetStatus(ctx, id, domain.StatusFailed)
 		return fmt.Errorf("parse issued leaf: %w", err)
 	}
 
@@ -170,14 +208,11 @@ func (s *Service) obtainLocked(ctx context.Context, req *domain.CertRequest, ren
 		ChallengeType: req.ChallengeType,
 	}
 	if err := s.Repo.InsertCertificateIssuance(ctx, iss); err != nil {
-		req.Status = domain.StatusFailed
-		_ = s.Repo.UpdateCertRequest(ctx, req)
+		_ = s.Repo.SetStatus(ctx, id, domain.StatusFailed)
 		return err
 	}
 
-	req.Status = domain.StatusIssued
-	req.UpdatedAt = s.now()
-	if err := s.Repo.UpdateCertRequest(ctx, req); err != nil {
+	if err := s.Repo.SetStatus(ctx, id, domain.StatusIssued); err != nil {
 		return err
 	}
 

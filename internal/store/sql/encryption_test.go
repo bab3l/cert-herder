@@ -150,3 +150,46 @@ func TestStore_encryption(t *testing.T) {
 		t.Fatal("plaintext key left in the database file")
 	}
 }
+
+// A crash after the rows were encrypted but before VACUUM must not leave plaintext for good.
+func TestStore_encryption_resumesAfterCrash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crash.db")
+	db, err := Open(dialectSQLite, "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := Migrate(t.Context(), db, dialectSQLite); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		var f keyFixture
+		f.write(t, New(db, dialectSQLite))
+	}
+	hasPlaintext := func() bool {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.Contains(raw, []byte(testKeyMarker))
+	}
+	master := testMasterKey(t)
+	crashed := New(db, dialectSQLite)
+	if err := crashed.loadSealer(t.Context(), master); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range encryptedColumns {
+		if _, err := crashed.encryptColumn(t.Context(), c.table, c.idColumn, c.column, c.label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !hasPlaintext() {
+		t.Fatal("test setup: expected leftovers before VACUUM")
+	}
+	if _, err := New(db, dialectSQLite).EnableEncryption(t.Context(), master); err != nil {
+		t.Fatal(err)
+	}
+	if hasPlaintext() {
+		t.Fatal("plaintext left after restart")
+	}
+}
