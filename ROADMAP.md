@@ -4,14 +4,15 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 
 **Source:** [github.com/bab3l/cert-herder](https://github.com/bab3l/cert-herder) (private until ~1.0). Remote: `https://github.com/bab3l/cert-herder.git`. The Go `module` path in `go.mod` is still `github.com/cert-herder/cert-herder`; aligning it with this org/repo is a separate rename when you want `go install github.com/bab3l/cert-herder/...` to match reality.
 
-## Current state (snapshot)
+## Current state
 
-- **Core**: Domain models, port interfaces, SQLite/PostgreSQL store (`database/sql` + dialect rebind), migrations (goose), Chi JSON API, HTMX UI, basic/LDAP auth, audit logging, OpenTelemetry export.
-- **ACME**: Catalog of directory URLs; issuance and renewal via [go-acme/lego](https://github.com/go-acme/lego) with DNS-01 / HTTP-01 adapters to existing solvers; encrypted ACME account keys in DB (`acme_accounts`); per-request renewal policy (`renewal_enabled`, `sunset_at`, optional `renewal_lead_seconds`); issuance history (`cert_request_issuances`); background renewal scheduler; JSON API (`POST /issue`, `POST /renew`, `PATCH` updates).
-- **DNS**: Route 53 and Azure DNS solvers (interfaces in place for DNS-01).
-- **HTTP-01**: Central token store and challenge route.
-- **Sinks**: AWS Secrets Manager, ACM import, Vault KV v2, Azure Key Vault; PFX packaging where applicable.
-- **Quality**: Unit tests with `-race`, Docker-backed integration tests (`//go:build integration`), pre-commit/pre-push hooks (format, lint, gosec, tests).
+Working: SQLite/PostgreSQL store, JSON API with API keys, basic web pages, basic/LDAP login, audit
+log, HTTP-01 issuance through ACME, CSR generation, a renewal scheduler.
+
+Written and tested as packages, but **not connected to the running service**: Route 53 and Azure
+DNS solvers, and the Vault, AWS Secrets Manager, ACM and Azure Key Vault destinations.
+
+See [docs/design.md](docs/design.md) for the target design.
 
 ## Principles
 
@@ -21,37 +22,54 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 
 ## Roadmap
 
-### Phase 1 — Reliability and contributor experience (near term)
+Telemetry, tests and documentation are part of each phase, not a separate one.
 
-- [x] **Local dev environment**: Python `.venv` with `pre-commit` (`make setup-dev`), commit + push hooks; `.venv/` gitignored.
-- [x] **CI pipeline** (GitHub Actions): `.github/workflows/ci.yml` runs pre-commit (lint, format, gosec, detect-secrets) and pre-push tests with `-race`; `.github/workflows/govulncheck.yml` runs weekly; `.github/workflows/container.yml` builds multi-arch images to GHCR; Dependabot in `.github/dependabot.yml`.
-- [ ] **Release hygiene**: Versioned changelog, tagged releases, container image build recipe if operators want it.
-- [ ] **Configuration reference**: Single doc listing env vars and safe defaults (no new prose in code beyond what exists).
-- [ ] Harden integration tests: stable waits, clearer failure messages, optional narrower compose profile for fast subsets.
+### Phase 1: Foundation
 
-### Phase 2 — Real ACME issuance
+- [ ] Renewal safety: per-request lock, retry backoff, lifetime-aware timing, recovery after a crash
+- [ ] Encrypt private keys at rest, with a required master key; new key on renewal by default
+- [ ] Login required by default; LDAP over TLS; login rate limit
+- [ ] Tenants, consumers, scoped credentials, issuers, profiles, zones, destinations
+- [ ] Durable job queue for issuing and delivery
+- [ ] Traces, metrics and logs for jobs and outgoing calls
+- [ ] README and configuration reference
 
-- [ ] Integrate a maintained ACME client (account registration, EAB where required, order flow, challenge orchestration).
-- [ ] Persist ACME account keys and certificate metadata; align with renewal and revocation stories.
-- [ ] End-to-end tests against **staging** CAs (e.g. Let’s Encrypt staging) where feasible in CI or documented manual runs.
+### Phase 2: Public certificates and import (first usable release)
 
-### Phase 3 — Renewal and operations
+- [ ] Route 53 zones, including several zones and apex plus wildcard in one certificate
+- [ ] Vault KV delivery with AppRole login; built-in store with authorised download
+- [ ] ACME Renewal Information; remove Buypass, which no longer issues certificates
+- [ ] PEM and PFX import; bulk import from a directory with dry run and exposed-key tracking
+- [ ] End-to-end CI test with a local ACME server and Vault
+- [ ] Web pages for certificates, import and failures
+- [ ] Tagged release and container image
 
-- [ ] Background renewal scheduler with configurable lead time (config already exposes renewal lead helper—wire to a worker).
-- [ ] Metrics: cert expiry, issuance/renewal success and latency, sink write outcomes.
-- [ ] Optional notifications (webhook or email) on failure—behind interfaces.
+### Phase 3: Internal CAs and client certificates
 
-### Phase 4 — Security and multi-tenant posture
+- [ ] Built-in CA: generate or import, sign, CRL, trust bundle, rotation
+- [ ] Vault PKI issuer
+- [ ] Client profiles for monitoring checks (Icinga, Datadog, New Relic); PEM and PFX download
+- [ ] Warning when a renewed certificate has not been collected
+- [ ] CSR signing endpoint
 
-- [ ] Tighten LDAP/basic auth edge cases; session or API token option if browser UX demands it (today: basic/LDAP only by design).
-- [ ] File path and sink ACL review (`os.Root` or documented constraints for operator-supplied paths).
-- [ ] Rate limiting and size limits on API bodies where not already enforced.
+### Phase 4: Terraform
 
-### Phase 5 — Platform breadth (as demand appears)
+- [ ] Stable v1 API: paging, idempotency, structured errors
+- [ ] `go-cert-herder` client
+- [ ] Terraform provider: consumers first, then the remaining objects
 
-- [ ] Additional DNS providers or sinks driven by the same port interfaces.
-- [ ] Read-only API surfaces for external automation (Terraform provider, etc.)—handlers already framed as integration-oriented.
-- [ ] HA deployment notes: PostgreSQL, shared HTTP-01 token store, secret backend locking if multiple replicas issue simultaneously.
+### Phase 5: Full web interface and access control
+
+- [ ] Consumers, issuers, destinations, audit log and expiry overview
+- [ ] OIDC login and roles
+
+### Phase 6: Breadth
+
+- [ ] ACM (reusing ARNs), AWS Secrets Manager and Azure destinations; Azure DNS
+- [ ] Discovery of existing certificates in Vault and ACM
+- [ ] KMS and Vault Transit master keys; KMS or HSM for CA keys
+- [ ] Delivery to Icinga hosts, Datadog and New Relic; workload identity for agents
+- [ ] Notifications; multi-replica deployment guide
 
 ## Local tooling (quick reference)
 
