@@ -27,10 +27,10 @@ const (
 	AuditJobRequest      AuditAction = "job.request"
 	AuditTenantCreate    AuditAction = "tenant.create"
 
-	AuditCredentialCreate   AuditAction = "credential.create"
-	AuditCredentialRevoke   AuditAction = "credential.revoke"
-	AuditCredentialDelete   AuditAction = "credential.delete"
-	AuditCredentialAuthFail AuditAction = "credential.auth_failure"
+	AuditCredentialCreate   AuditAction = "credential.create"       // #nosec G101 -- an event name
+	AuditCredentialRevoke   AuditAction = "credential.revoke"       // #nosec G101 -- an event name
+	AuditCredentialDelete   AuditAction = "credential.delete"       // #nosec G101 -- an event name
+	AuditCredentialAuthFail AuditAction = "credential.auth_failure" // #nosec G101 -- an event name
 )
 
 // Well-known audit actor strings (not interactive users).
