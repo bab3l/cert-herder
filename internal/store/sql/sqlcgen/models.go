@@ -29,6 +29,11 @@ type AuditEvent struct {
 	CreatedAt    string
 }
 
+type BootstrappedKey struct {
+	TenantID string
+	KeyID    string
+}
+
 type Certificate struct {
 	TenantID             string
 	ID                   string
@@ -54,6 +59,7 @@ type Certificate struct {
 	RenewalNextAttemptAt sql.NullString
 	CreatedAt            string
 	UpdatedAt            string
+	Revision             int64
 }
 
 type CertificateDestination struct {
@@ -90,6 +96,7 @@ type Consumer struct {
 	NamePatternsJson string
 	CreatedAt        int64
 	UpdatedAt        int64
+	Revision         int64
 }
 
 type ConsumerIssuer struct {
@@ -149,6 +156,7 @@ type Destination struct {
 	Secrets    string
 	CreatedAt  int64
 	UpdatedAt  int64
+	Revision   int64
 }
 
 type DnsZone struct {
@@ -161,6 +169,7 @@ type DnsZone struct {
 	RoleArn      string
 	CreatedAt    int64
 	UpdatedAt    int64
+	Revision     int64
 }
 
 type Http01Token struct {
@@ -179,6 +188,7 @@ type Issuer struct {
 	Secrets    string
 	CreatedAt  int64
 	UpdatedAt  int64
+	Revision   int64
 }
 
 type Job struct {
@@ -230,6 +240,7 @@ type Profile struct {
 	NamePatternsJson   string
 	CreatedAt          int64
 	UpdatedAt          int64
+	Revision           int64
 }
 
 type Tenant struct {

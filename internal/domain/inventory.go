@@ -18,6 +18,7 @@ type Consumer struct {
 	IssuerIDs    []uuid.UUID
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	Revision     int64 // see Certificate.Revision
 }
 
 // Validate normalizes the consumer and checks it.
@@ -56,6 +57,7 @@ type Profile struct {
 	NamePatterns []string
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	Revision     int64 // see Certificate.Revision
 }
 
 // Validate normalizes the profile and checks it.
@@ -107,6 +109,7 @@ type Issuer struct {
 	Secrets   Secrets
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	Revision  int64 // see Certificate.Revision
 }
 
 // ACMEIssuerConfig is the configuration of an [IssuerACME] issuer.
@@ -166,6 +169,7 @@ type DNSZone struct {
 	RoleARN      string
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	Revision     int64 // see Certificate.Revision
 }
 
 // Validate normalizes the zone and checks it.

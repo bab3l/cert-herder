@@ -28,6 +28,19 @@ type AppData interface {
 	HTTP01Answer(ctx context.Context, token string) (string, bool)
 }
 
+// issuers returns each tenant's ACME issuer. The credentials in the environment belong to whoever runs
+// this installation, so other tenants do not get to order at that account's expense.
+func issuers(cfg config.ACMEConfig, st port.Stores) func(domain.TenantID) port.Issuer {
+	return func(id domain.TenantID) port.Issuer {
+		own := cfg
+		if id != domain.DefaultTenant {
+			own.EABByDirectory = nil
+		}
+		t := st.Tenant(id)
+		return acme.NewIssuer(nil, t.HTTP01Tokens(), t, own)
+	}
+}
+
 // Compose wires manual + ACME services, HTTP handler, and background work.
 // The returned start function runs that work until its context is cancelled; the function it
 // returns then waits for jobs already started.
@@ -35,11 +48,7 @@ func Compose(cfg config.Config, st *sqlstore.Store) (http.Handler, func(context.
 	alog := &audit.Logger{Repo: st}
 	policy := renewal.NewPolicy(cfg.ACME)
 	clk := clock.Real{}
-	issuer := func(id domain.TenantID) port.Issuer {
-		t := st.Tenant(id)
-		return acme.NewIssuer(nil, t.HTTP01Tokens(), t, cfg.ACME)
-	}
-	acmeSvc := &acmesvc.Service{Store: st, Issuer: issuer, Audit: alog, Clock: clk, StaleAfter: policy.StaleAfter}
+	acmeSvc := &acmesvc.Service{Store: st, Issuer: issuers(cfg.ACME, st), Audit: alog, Clock: clk, StaleAfter: policy.StaleAfter}
 	worker := jobs.NewWorker(st, acmeSvc.JobHandlers(policy.DefaultLead))
 	acmeSvc.Wake = worker.Wake
 	h := NewHandler(cfg, st, alog, acmeSvc, policy)

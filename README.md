@@ -36,7 +36,8 @@ Put a TLS reverse proxy in front and set `CERT_HERDER_PUBLIC_URL` to the `https:
 that session cookies are sent only over TLS.
 
 **Back up the database and stop every replica before upgrading.** Older versions cannot use the new
-tables, and the upgrade cannot be undone.
+tables, and the upgrade cannot be undone. Keys and issued certificates left behind by a deleted request are kept in tables
+named `orphaned_…`; the log names them at each start until you empty those tables.
 
 When stopping, the service waits up to 40 seconds for certificates being issued. Give the container
 a stop timeout of a minute (`docker stop -t 60`, or `stop_grace_period: 1m` in Compose).
@@ -83,9 +84,9 @@ them yet, apart from the names a consumer or profile permits.
 | `CERT_HERDER_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
 | `CERT_HERDER_DATABASE_URL` | local SQLite file | Database connection |
 | `CERT_HERDER_SESSION_REDIS_ADDR` | in memory | Redis `host:port` for web sessions |
-| `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create at first start; see `.env.example` |
+| `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create once; see `.env.example` |
 | `CERT_HERDER_ACME_CONTACT_EMAIL` | | Contact given to the CA |
-| `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA; see `.env.example` |
+| `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA, for the default tenant only; see `.env.example` |
 | `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/1.0` | Sent to the CA |
 | `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
 | `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried |

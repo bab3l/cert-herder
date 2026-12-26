@@ -28,6 +28,7 @@ type Destination struct {
 	Secrets   Secrets
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	Revision  int64 // see Certificate.Revision
 }
 
 // VaultKVConfig is the configuration of a [DestinationVaultKV] destination.

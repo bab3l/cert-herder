@@ -27,7 +27,7 @@ func (q *Queries) DeleteDNSZone(ctx context.Context, arg DeleteDNSZoneParams) (i
 }
 
 const getDNSZone = `-- name: GetDNSZone :one
-SELECT tenant_id, id, provider, domain, hosted_zone_id, region, role_arn, created_at, updated_at FROM dns_zones WHERE tenant_id = ?1 AND id = ?2
+SELECT tenant_id, id, provider, domain, hosted_zone_id, region, role_arn, created_at, updated_at, revision FROM dns_zones WHERE tenant_id = ?1 AND id = ?2
 `
 
 type GetDNSZoneParams struct {
@@ -48,6 +48,7 @@ func (q *Queries) GetDNSZone(ctx context.Context, arg GetDNSZoneParams) (DnsZone
 		&i.RoleArn,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
@@ -85,7 +86,7 @@ func (q *Queries) InsertDNSZone(ctx context.Context, arg InsertDNSZoneParams) er
 }
 
 const listDNSZones = `-- name: ListDNSZones :many
-SELECT tenant_id, id, provider, domain, hosted_zone_id, region, role_arn, created_at, updated_at FROM dns_zones WHERE tenant_id = ?1 ORDER BY domain
+SELECT tenant_id, id, provider, domain, hosted_zone_id, region, role_arn, created_at, updated_at, revision FROM dns_zones WHERE tenant_id = ?1 ORDER BY domain
 `
 
 func (q *Queries) ListDNSZones(ctx context.Context, tenantID string) ([]DnsZone, error) {
@@ -107,6 +108,7 @@ func (q *Queries) ListDNSZones(ctx context.Context, tenantID string) ([]DnsZone,
 			&i.RoleArn,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -127,8 +129,9 @@ UPDATE dns_zones SET
     hosted_zone_id = ?2,
     region = ?3,
     role_arn = ?4,
-    updated_at = ?5
-WHERE tenant_id = ?6 AND id = ?7
+    updated_at = ?5,
+    revision = revision + 1
+WHERE tenant_id = ?6 AND id = ?7 AND revision = ?8
 `
 
 type UpdateDNSZoneParams struct {
@@ -139,6 +142,7 @@ type UpdateDNSZoneParams struct {
 	UpdatedAt    int64
 	TenantID     string
 	ID           string
+	Revision     int64
 }
 
 func (q *Queries) UpdateDNSZone(ctx context.Context, arg UpdateDNSZoneParams) (int64, error) {
@@ -150,6 +154,7 @@ func (q *Queries) UpdateDNSZone(ctx context.Context, arg UpdateDNSZoneParams) (i
 		arg.UpdatedAt,
 		arg.TenantID,
 		arg.ID,
+		arg.Revision,
 	)
 	if err != nil {
 		return 0, err

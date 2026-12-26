@@ -1,10 +1,13 @@
 package sqlstore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,7 +20,7 @@ import (
 func certificateFromRow(r sqlcgen.Certificate) (domain.Certificate, error) {
 	var p reader
 	c := domain.Certificate{
-		ID: p.id(r.ID), TenantID: domain.TenantID(r.TenantID), Name: r.Name,
+		ID: p.id(r.ID), TenantID: domain.TenantID(r.TenantID), Name: r.Name, Revision: r.Revision,
 		ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 		CustomACMEURL: r.CustomAcmeUrl.String, ChallengeType: domain.ChallengeType(r.ChallengeType.String),
 		Status:     domain.CertificateStatus(r.Status),
@@ -30,12 +33,12 @@ func certificateFromRow(r sqlcgen.Certificate) (domain.Certificate, error) {
 	}
 	p.json(r.DomainsJson, &c.Domains)
 	p.json(r.MetadataJson.String, &c.Metadata)
-	return c, p.err
+	return c, p.named("certificate", r.ID)
 }
 
 func (t *tenantStore) ListCertificates(ctx context.Context) ([]domain.Certificate, error) {
 	rows, err := t.q.ListCertificates(ctx, t.tenant)
-	list, err := convert(rows, err, certificateFromRow)
+	list, err := convert(rows, err, keepDamaged(certificateFromRow))
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +60,7 @@ func (t *tenantStore) ListCertificates(ctx context.Context) ([]domain.Certificat
 
 func (t *tenantStore) GetCertificate(ctx context.Context, id uuid.UUID) (*domain.Certificate, error) {
 	row, err := t.q.GetCertificate(ctx, sqlcgen.GetCertificateParams{TenantID: t.tenant, ID: id.String()})
-	c, err := one(row, err, certificateFromRow)
+	c, err := one(row, err, keepDamaged(certificateFromRow))
 	if c == nil || err != nil {
 		return nil, err
 	}
@@ -88,7 +91,10 @@ func (t *tenantStore) CreateCertificate(ctx context.Context, c *domain.Certifica
 	if c.Source == "" {
 		c.Source = domain.CertificateSource(c.ProviderKind)
 	}
-	c.TenantID, c.UpdatedAt = t.id, now
+	if err := domain.CheckTime("sunset_at", c.SunsetAt); err != nil {
+		return err
+	}
+	c.TenantID, c.UpdatedAt, c.Revision = t.id, now, 1
 	domains, metadata, err := certificateJSON(c)
 	if err != nil {
 		return err
@@ -110,19 +116,22 @@ func (t *tenantStore) CreateCertificate(ctx context.Context, c *domain.Certifica
 }
 
 func (t *tenantStore) UpdateCertificate(ctx context.Context, c *domain.Certificate) error {
+	if err := domain.CheckTime("sunset_at", c.SunsetAt); err != nil {
+		return err
+	}
 	c.UpdatedAt = time.Now().UTC()
 	domains, metadata, err := certificateJSON(c)
 	if err != nil {
 		return err
 	}
-	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
-		if err := updated(q.UpdateCertificate(ctx, sqlcgen.UpdateCertificateParams{
+	return revised(&c.Revision, t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := changed(q.UpdateCertificate(ctx, sqlcgen.UpdateCertificateParams{
 			TenantID: t.tenant, ID: c.ID.String(), Name: c.Name, ProviderKind: string(c.ProviderKind),
 			AcmeProvider: nullString(string(c.ACMEProvider)), CustomAcmeUrl: nullString(c.CustomACMEURL),
 			ChallengeType: nullString(string(c.ChallengeType)), DomainsJson: domains, MetadataJson: metadata,
 			ConsumerID: nullID(c.ConsumerID), ProfileID: nullID(c.ProfileID), IssuerID: nullID(c.IssuerID),
 			KeyExposed: boolInt(c.KeyExposed), RenewalEnabled: boolInt(c.RenewalEnabled), SunsetAt: nullTime(c.SunsetAt),
-			RenewalLeadSeconds: nullInt(c.RenewalLeadSeconds), UpdatedAt: formatTime(c.UpdatedAt),
+			RenewalLeadSeconds: nullInt(c.RenewalLeadSeconds), UpdatedAt: formatTime(c.UpdatedAt), Revision: c.Revision,
 		})); err != nil {
 			return err
 		}
@@ -130,11 +139,29 @@ func (t *tenantStore) UpdateCertificate(ctx context.Context, c *domain.Certifica
 			return err
 		}
 		return t.insertDestinations(ctx, q, c)
-	})
+	}))
 }
 
+// insertDestinations also makes sure that the paths' ingredients cannot change until the paths are
+// visible to [tenantStore.UpdateConsumer] and [tenantStore.UpdateDestination].
 func (t *tenantStore) insertDestinations(ctx context.Context, q *sqlcgen.Queries, c *domain.Certificate) error {
-	for _, d := range c.Destinations {
+	if c.ConsumerID != nil && c.ConsumerRevision != 0 && len(c.Destinations) > 0 {
+		if err := changed(q.LockConsumer(ctx, sqlcgen.LockConsumerParams{
+			TenantID: t.tenant, ID: c.ConsumerID.String(), Revision: c.ConsumerRevision,
+		})); err != nil {
+			return err
+		}
+	}
+	// In a fixed order, so that two certificates cannot wait for each other.
+	list := slices.SortedFunc(slices.Values(c.Destinations), func(a, b domain.CertificateDestination) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+	for _, d := range list {
+		if d.Revision != 0 {
+			if err := changed(q.LockDestination(ctx, sqlcgen.LockDestinationParams{
+				TenantID: t.tenant, ID: d.ID.String(), Revision: d.Revision,
+			})); err != nil {
+				return err
+			}
+		}
 		if err := q.InsertCertificateDestination(ctx, sqlcgen.InsertCertificateDestinationParams{
 			TenantID: t.tenant, CertificateID: c.ID.String(), DestinationID: d.ID.String(), Path: d.Path,
 		}); isUniqueError(err) {
@@ -209,19 +236,30 @@ func statsFromRows(rows []sqlcgen.TenantCertificateStatsRow, err error) (domain.
 	return out, err
 }
 
-// ListRenewalCandidates returns the ACME certificates of every tenant with their latest expiry.
+// ListRenewalCandidates returns the ACME certificates of every tenant with their latest expiry. One
+// that cannot be read must not stop the renewal of the others.
 func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error) {
 	rows, err := s.q.ListRenewalCandidates(ctx)
-	return convert(rows, err, func(r sqlcgen.ListRenewalCandidatesRow) (domain.RenewalCandidate, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.RenewalCandidate, 0, len(rows))
+	for _, r := range rows {
 		var p reader
-		return domain.RenewalCandidate{
+		c := domain.RenewalCandidate{
 			TenantID: domain.TenantID(r.TenantID), CertificateID: p.id(r.ID),
 			Status: domain.CertificateStatus(r.Status), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 			NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter), SunsetAt: p.nullTime(r.SunsetAt),
 			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), RenewalStartedAt: p.nullTime(r.RenewalStartedAt),
 			NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),
-		}, p.err
-	})
+		}
+		if err := p.named("certificate", r.ID); err != nil {
+			slog.Error("certificate left out of renewal", "tenant_id", r.TenantID, "error", err)
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, error) {
@@ -239,6 +277,9 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error {
 	if v.CreatedAt.IsZero() {
 		v.CreatedAt = time.Now().UTC()
+	}
+	if err := errors.Join(domain.CheckTime("not_before", &v.NotBefore), domain.CheckTime("not_after", &v.NotAfter)); err != nil {
+		return err
 	}
 	id := newID(&v.ID)
 	key, err := t.sealKey(ctx, v.PrivateKeyPEM, labelVersionKey, id)
@@ -304,6 +345,9 @@ func (t *tenantStore) GetVersionKey(ctx context.Context, certificateID, versionI
 }
 
 func (t *tenantStore) SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at *time.Time) error {
+	if err := domain.CheckTime("renew_after", at); err != nil {
+		return err
+	}
 	return updated(t.q.SetVersionRenewAfter(ctx, sqlcgen.SetVersionRenewAfterParams{
 		RenewAfter: nullMillis(at), TenantID: t.tenant, ID: versionID.String(),
 	}))

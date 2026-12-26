@@ -27,8 +27,9 @@ UPDATE certificates SET
     renewal_enabled = sqlc.arg(renewal_enabled),
     sunset_at = sqlc.arg(sunset_at),
     renewal_lead_seconds = sqlc.arg(renewal_lead_seconds),
-    updated_at = sqlc.arg(updated_at)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+    updated_at = sqlc.arg(updated_at),
+    revision = revision + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revision = sqlc.arg(revision);
 
 -- name: LockCertificate :execrows
 -- Makes other transactions that do the same wait until this one ends.

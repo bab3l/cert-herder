@@ -46,6 +46,9 @@ func (c *Credential) Validate(now time.Time) error {
 	default:
 		return invalidf("role must be admin, operator, viewer or consumer")
 	}
+	if err := CheckTime("expires_at", &c.ExpiresAt); err != nil {
+		return err
+	}
 	if !c.ExpiresAt.After(now) {
 		return invalidf("expires_at must be in the future")
 	}

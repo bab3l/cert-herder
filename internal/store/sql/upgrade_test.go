@@ -257,12 +257,27 @@ func checkCrossTenant(t *testing.T, a testStore) {
 	}
 	// Changes to the other tenant's rows find nothing.
 	for name, err := range map[string]error{
-		"update": b.UpdateCertificate(ctx, cert), "status": b.SetStatus(ctx, cert.ID, domain.StatusRevoked),
+		"status": b.SetStatus(ctx, cert.ID, domain.StatusRevoked),
 		"delete": b.DeleteCertificate(ctx, cert.ID), "delete profile": b.DeleteProfile(ctx, profile.ID),
 	} {
 		if !errors.Is(err, port.ErrNotFound) {
 			t.Errorf("%s: got %v", name, err)
 		}
+	}
+	if err := b.UpdateCertificate(ctx, cert); !errors.Is(err, port.ErrChanged) {
+		t.Errorf("update: got %v", err)
+	}
+	// Neither do reads of what has no ID of its own.
+	ok(a.SaveACMEAccountKeyEnc(ctx, "https://ca.test/"+version.ID.String(), "", []byte("account")))
+	if _, enc, err := b.GetACMEAccountKeyEnc(ctx, "https://ca.test/"+version.ID.String(), ""); err == nil && len(enc) > 0 {
+		t.Error("read another tenant's ACME account")
+	}
+	if s, err := b.CertificateStats(ctx); err != nil || s.Total != 1 {
+		t.Errorf("counted %d certificates of 1, %v", s.Total, err)
+	}
+	ok(a.Append(ctx, domain.DefaultTenant, &domain.AuditEvent{Actor: "alice", Action: domain.AuditCertCreate}))
+	if events, err := a.ListRecent(ctx, other.ID, 10); err != nil || len(events) != 0 {
+		t.Errorf("read another tenant's audit log: %+v %v", events, err)
 	}
 	if claimed, err := b.ClaimRenewal(ctx, cert.ID, time.Now(), time.Now()); err != nil || claimed {
 		t.Errorf("claimed: %v %v", claimed, err)

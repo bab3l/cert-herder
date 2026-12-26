@@ -17,8 +17,9 @@ UPDATE profiles SET
     renewal_lead_seconds = sqlc.arg(renewal_lead_seconds),
     reuse_key = sqlc.arg(reuse_key),
     name_patterns_json = sqlc.arg(name_patterns_json),
-    updated_at = sqlc.arg(updated_at)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+    updated_at = sqlc.arg(updated_at),
+    revision = revision + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revision = sqlc.arg(revision);
 
 -- name: DeleteProfile :execrows
 DELETE FROM profiles WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

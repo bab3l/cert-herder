@@ -166,7 +166,7 @@ func (q *Queries) FinishCertificateRenewal(ctx context.Context, arg FinishCertif
 }
 
 const getCertificate = `-- name: GetCertificate :one
-SELECT tenant_id, id, name, name_conflict, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json, consumer_id, profile_id, issuer_id, source, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at, renewal_failures, renewal_next_attempt_at, created_at, updated_at FROM certificates WHERE tenant_id = ?1 AND id = ?2
+SELECT tenant_id, id, name, name_conflict, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json, consumer_id, profile_id, issuer_id, source, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at, renewal_failures, renewal_next_attempt_at, created_at, updated_at, revision FROM certificates WHERE tenant_id = ?1 AND id = ?2
 `
 
 type GetCertificateParams struct {
@@ -202,6 +202,7 @@ func (q *Queries) GetCertificate(ctx context.Context, arg GetCertificateParams) 
 		&i.RenewalNextAttemptAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
@@ -317,7 +318,7 @@ func (q *Queries) ListCertificateDestinations(ctx context.Context, tenantID stri
 }
 
 const listCertificates = `-- name: ListCertificates :many
-SELECT tenant_id, id, name, name_conflict, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json, consumer_id, profile_id, issuer_id, source, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at, renewal_failures, renewal_next_attempt_at, created_at, updated_at FROM certificates WHERE tenant_id = ?1 ORDER BY created_at DESC
+SELECT tenant_id, id, name, name_conflict, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json, consumer_id, profile_id, issuer_id, source, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at, renewal_failures, renewal_next_attempt_at, created_at, updated_at, revision FROM certificates WHERE tenant_id = ?1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListCertificates(ctx context.Context, tenantID string) ([]Certificate, error) {
@@ -354,6 +355,7 @@ func (q *Queries) ListCertificates(ctx context.Context, tenantID string) ([]Cert
 			&i.RenewalNextAttemptAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -580,8 +582,9 @@ UPDATE certificates SET
     renewal_enabled = ?12,
     sunset_at = ?13,
     renewal_lead_seconds = ?14,
-    updated_at = ?15
-WHERE tenant_id = ?16 AND id = ?17
+    updated_at = ?15,
+    revision = revision + 1
+WHERE tenant_id = ?16 AND id = ?17 AND revision = ?18
 `
 
 type UpdateCertificateParams struct {
@@ -602,6 +605,7 @@ type UpdateCertificateParams struct {
 	UpdatedAt          string
 	TenantID           string
 	ID                 string
+	Revision           int64
 }
 
 func (q *Queries) UpdateCertificate(ctx context.Context, arg UpdateCertificateParams) (int64, error) {
@@ -623,6 +627,7 @@ func (q *Queries) UpdateCertificate(ctx context.Context, arg UpdateCertificatePa
 		arg.UpdatedAt,
 		arg.TenantID,
 		arg.ID,
+		arg.Revision,
 	)
 	if err != nil {
 		return 0, err

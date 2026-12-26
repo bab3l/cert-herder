@@ -90,6 +90,14 @@ func (r *reader) fail(err error) {
 	}
 }
 
+// named says which row the first error is about.
+func (r *reader) named(kind, id string) error {
+	if r.err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s %s: %w", kind, id, r.err)
+}
+
 func (r *reader) id(s string) uuid.UUID {
 	id, err := uuid.Parse(s)
 	r.fail(err)
@@ -114,7 +122,11 @@ func (r *reader) nullTime(s sql.NullString) *time.Time {
 	if s.String == "" {
 		return nil
 	}
-	t := r.time(s.String)
+	t, err := parseTime(s.String)
+	if err != nil {
+		r.fail(err)
+		return nil
+	}
 	return &t
 }
 

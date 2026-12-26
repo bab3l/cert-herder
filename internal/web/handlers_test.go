@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -100,6 +101,21 @@ func TestWeb_CreateCertificate_badProvider(t *testing.T) {
 	h.CreateCertificate(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code %d", rec.Code)
+	}
+}
+
+func TestWeb_CreateAPIKey_badExpiry(t *testing.T) {
+	st := webTestStore(t)
+	h := &Handlers{Stores: st, Audit: &audit.Logger{Repo: st}, AuthCfg: config.AuthConfig{Mode: "disabled"}}
+	for expires, want := range map[string]int{"9999-12-31T23:59:59-01:00": http.StatusBadRequest, "9999-12-31": http.StatusOK} {
+		form := url.Values{"name": {"k"}, "role": {"viewer"}, "expires_at": {expires}}
+		req := httptest.NewRequest(http.MethodPost, "/web/api-keys", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.CreateAPIKey(rec, asAdmin(req))
+		if rec.Code != want {
+			t.Errorf("%s: status %d, want %d: %s", expires, rec.Code, want, rec.Body)
+		}
 	}
 }
 

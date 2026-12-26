@@ -13,8 +13,9 @@ UPDATE issuers SET
     name = sqlc.arg(name),
     config_json = sqlc.arg(config_json),
     secrets = sqlc.arg(secrets),
-    updated_at = sqlc.arg(updated_at)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+    updated_at = sqlc.arg(updated_at),
+    revision = revision + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revision = sqlc.arg(revision);
 
 -- name: DeleteIssuer :execrows
 DELETE FROM issuers WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

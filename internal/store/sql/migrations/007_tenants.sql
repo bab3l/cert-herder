@@ -29,6 +29,7 @@ CREATE TABLE profiles (
     name_patterns_json TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, name)
 );
@@ -43,6 +44,7 @@ CREATE TABLE issuers (
     secrets TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, name)
 );
@@ -57,6 +59,7 @@ CREATE TABLE dns_zones (
     role_arn TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, domain)
 );
@@ -70,6 +73,7 @@ CREATE TABLE destinations (
     secrets TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, name)
 );
@@ -81,6 +85,7 @@ CREATE TABLE consumers (
     name_patterns_json TEXT NOT NULL,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, name)
 );
@@ -122,6 +127,12 @@ INSERT INTO credentials SELECT
     'default', id, name, key_id, secret_hash, 'admin', NULL, expires_at, revoked_at, created_at
 FROM api_keys;
 
+-- Keys from CERT_HERDER_API_BOOTSTRAP_JSON that were created once, so that one deleted since stays deleted.
+CREATE TABLE bootstrapped_keys (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    key_id TEXT PRIMARY KEY
+);
+
 CREATE TABLE certificates (
     tenant_id TEXT NOT NULL REFERENCES tenants (id),
     id TEXT NOT NULL,
@@ -147,6 +158,7 @@ CREATE TABLE certificates (
     renewal_next_attempt_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (tenant_id, id),
     FOREIGN KEY (tenant_id, consumer_id) REFERENCES consumers (tenant_id, id),
     FOREIGN KEY (tenant_id, profile_id) REFERENCES profiles (tenant_id, id),
@@ -156,7 +168,7 @@ INSERT INTO certificates SELECT
     'default', id, name,
     CASE WHEN ROW_NUMBER() OVER (PARTITION BY name ORDER BY created_at, id) = 1 THEN '' ELSE id END, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json,
     NULL, NULL, NULL, provider_kind, 0, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at,
-    renewal_failures, renewal_next_attempt_at, created_at, updated_at
+    renewal_failures, renewal_next_attempt_at, created_at, updated_at, 1
 FROM cert_requests;
 -- Names are unique for each consumer, and among certificates without one. Older versions did not ensure
 -- that: a certificate whose name was already taken has its own ID in name_conflict until it is renamed.
@@ -190,7 +202,7 @@ INSERT INTO certificate_versions SELECT
     'default', id, request_id,
     ROW_NUMBER() OVER (PARTITION BY request_id ORDER BY created_at, id DESC), not_before, not_after, leaf_pem, chain_pem, private_key_pem,
     provider_kind, acme_provider, custom_acme_url, challenge_type, '', '', NULL, created_at
-FROM cert_request_issuances;
+FROM cert_request_issuances WHERE request_id IN (SELECT id FROM cert_requests);
 
 CREATE TABLE certificate_destinations (
     tenant_id TEXT NOT NULL,
@@ -232,7 +244,7 @@ CREATE TABLE manual_csrs (
 );
 INSERT INTO manual_csrs SELECT
     'default', request_id, csr_pem, private_key_pem, updated_at
-FROM old_manual_csrs;
+FROM old_manual_csrs WHERE request_id IN (SELECT id FROM cert_requests);
 
 ALTER TABLE manual_certs RENAME TO old_manual_certs;
 CREATE TABLE manual_certs (
@@ -247,7 +259,7 @@ CREATE TABLE manual_certs (
 );
 INSERT INTO manual_certs SELECT
     'default', request_id, cert_pem, chain_pem, key_pem, updated_at
-FROM old_manual_certs;
+FROM old_manual_certs WHERE request_id IN (SELECT id FROM cert_requests);
 
 ALTER TABLE acme_accounts RENAME TO old_acme_accounts;
 CREATE TABLE acme_accounts (
@@ -341,6 +353,15 @@ CREATE TABLE http01_tokens (
 INSERT INTO http01_tokens SELECT
     'default', token, key_auth, created_at
 FROM old_http01_tokens;
+
+-- Older versions did not enforce foreign keys on SQLite, so rows without a certificate can exist. They
+-- hold private keys, so they are kept here for someone to look at.
+CREATE TABLE orphaned_versions AS SELECT 'default' AS tenant_id, i.*
+FROM cert_request_issuances i WHERE NOT EXISTS (SELECT 1 FROM cert_requests r WHERE r.id = i.request_id);
+CREATE TABLE orphaned_manual_csrs AS SELECT 'default' AS tenant_id, o.*
+FROM old_manual_csrs o WHERE NOT EXISTS (SELECT 1 FROM cert_requests r WHERE r.id = o.request_id);
+CREATE TABLE orphaned_manual_certs AS SELECT 'default' AS tenant_id, o.*
+FROM old_manual_certs o WHERE NOT EXISTS (SELECT 1 FROM cert_requests r WHERE r.id = o.request_id);
 
 DROP TABLE cert_request_issuances;
 DROP TABLE api_keys;

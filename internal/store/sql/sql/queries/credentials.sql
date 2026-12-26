@@ -15,3 +15,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revoked_at IS NU
 -- name: GetCredentialByKeyID :one
 -- The key ID is what identifies the tenant, so this looks in all of them.
 SELECT * FROM credentials WHERE key_id = sqlc.arg(key_id);
+
+-- name: InsertBootstrappedKey :execrows
+INSERT INTO bootstrapped_keys (tenant_id, key_id) VALUES (sqlc.arg(tenant_id), sqlc.arg(key_id))
+ON CONFLICT DO NOTHING;

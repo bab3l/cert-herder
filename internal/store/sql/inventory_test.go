@@ -15,6 +15,57 @@ import (
 
 func TestStore_inventory(t *testing.T) { checkInventory(t, openTestDB(t)) }
 
+// checkStaleUpdates shows that nobody can undo a change they have not seen, or make a path from a name
+// that has changed. The certificate belongs to the consumer and goes to the destination.
+func checkStaleUpdates(t *testing.T, s testStore, cert *domain.Certificate, dest *domain.Destination, consumer *domain.Consumer) {
+	t.Helper()
+	ctx := t.Context()
+	oldCert, oldDest, oldConsumer := *cert, *dest, *consumer
+	profile := &domain.Profile{Name: "stale"}
+	issuer := &domain.Issuer{Name: "stale", Type: domain.IssuerACME, Config: []byte(`{}`)}
+	zone := &domain.DNSZone{Domain: "stale.test"}
+	if err := errors.Join(s.CreateProfile(ctx, profile), s.CreateIssuer(ctx, issuer), s.CreateDNSZone(ctx, zone)); err != nil {
+		t.Fatal(err)
+	}
+	oldProfile, oldIssuer, oldZone := *profile, *issuer, *zone
+	if err := errors.Join(s.UpdateCertificate(ctx, cert), s.UpdateDestination(ctx, dest), s.UpdateConsumer(ctx, consumer),
+		s.UpdateProfile(ctx, profile), s.UpdateIssuer(ctx, issuer), s.UpdateDNSZone(ctx, zone)); err != nil {
+		t.Fatal(err)
+	}
+	path := func(consumerRevision, destRevision int64) *domain.Certificate {
+		c := *cert
+		c.ID, c.Name, c.ConsumerRevision = uuid.Nil, uuid.NewString(), consumerRevision
+		c.Destinations = []domain.CertificateDestination{{ID: dest.ID, Path: c.Name, Revision: destRevision}}
+		return &c
+	}
+	for name, err := range map[string]error{
+		"certificate": s.UpdateCertificate(ctx, &oldCert), "destination": s.UpdateDestination(ctx, &oldDest),
+		"consumer": s.UpdateConsumer(ctx, &oldConsumer), "profile": s.UpdateProfile(ctx, &oldProfile),
+		"issuer": s.UpdateIssuer(ctx, &oldIssuer), "zone": s.UpdateDNSZone(ctx, &oldZone),
+		"path, consumer":    s.CreateCertificate(ctx, path(oldConsumer.Revision, dest.Revision)),
+		"path, destination": s.CreateCertificate(ctx, path(consumer.Revision, oldDest.Revision)),
+	} {
+		if !errors.Is(err, port.ErrChanged) {
+			t.Errorf("stale %s: got %v", name, err)
+		}
+	}
+	renamed, moved := *consumer, *dest
+	renamed.Name, moved.Config = "renamed", []byte(`{"path_template":"other/{name}"}`)
+	if err := s.UpdateConsumer(ctx, &renamed); !errors.Is(err, port.ErrInUse) {
+		t.Errorf("renamed a consumer in use: %v", err)
+	}
+	if err := s.UpdateDestination(ctx, &moved); !errors.Is(err, port.ErrInUse) {
+		t.Errorf("moved a destination in use: %v", err)
+	}
+	current := path(consumer.Revision, dest.Revision)
+	if err := s.CreateCertificate(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCertificate(ctx, current.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // checkInventory stores, changes and reads one of each object. It runs against every supported database.
 func checkInventory(t *testing.T, s testStore) {
 	t.Helper()
@@ -116,6 +167,7 @@ func checkInventory(t *testing.T, s testStore) {
 	if len(deliveries) != 1 || deliveries[0].ID != first || deliveries[0].Revision != "7" || deliveries[0].State != domain.DeliverySuperseded {
 		t.Errorf("deliveries %+v", deliveries)
 	}
+	checkStaleUpdates(t, s, cert, dest, consumer)
 	must(s.DeleteCertificate(ctx, cert.ID))
 	if left, err := s.ListVersions(ctx, cert.ID); err != nil || len(left) != 0 {
 		t.Errorf("left %d versions, %v", len(left), err)

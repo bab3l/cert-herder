@@ -175,6 +175,10 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 			return repo.SetStatus(ctx, id, domain.StatusIssued)
 		}
 	}
+	if err := CheckPolicy(ctx, repo, cert); err != nil {
+		// Not counted as an attempt: only a change by someone can help, not waiting.
+		return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
+	}
 	attempted = true
 	return s.obtainSafely(ctx, repo, cert, renew)
 }
@@ -189,6 +193,17 @@ func (s *Service) obtainSafely(ctx context.Context, repo port.CertificateReposit
 		}
 	}()
 	return s.obtainLocked(ctx, repo, cert, renew)
+}
+
+func (s *Service) recordFailure(ctx context.Context, repo port.CertificateRepository, cert *domain.Certificate, cause error) error {
+	_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
+		Actor:        auth.Actor(ctx),
+		Action:       domain.AuditRenewalFail,
+		ResourceType: "certificate",
+		ResourceID:   cert.ID.String(),
+		Details:      map[string]string{"error": cause.Error()},
+	})
+	return repo.SetStatus(ctx, cert.ID, domain.StatusFailed)
 }
 
 func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateRepository, cert *domain.Certificate, renew bool) error {
@@ -218,14 +233,7 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		issued, err = issuer.Issue(octx, cert)
 	}
 	if err != nil {
-		_ = repo.SetStatus(ctx, id, domain.StatusFailed)
-		_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
-			Actor:        auth.Actor(ctx),
-			Action:       domain.AuditRenewalFail,
-			ResourceType: "certificate",
-			ResourceID:   id.String(),
-			Details:      map[string]string{"error": err.Error()},
-		})
+		_ = s.recordFailure(ctx, repo, cert, err)
 		return err
 	}
 

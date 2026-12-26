@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/apikey"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 func adminCredential(name string, expiresIn time.Duration) *domain.Credential {
@@ -100,5 +102,16 @@ func TestBootstrapAPIKeys(t *testing.T) {
 	}
 	if len(list2) != 1 {
 		t.Fatalf("want still 1 key after idempotent bootstrap, got %d", len(list2))
+	}
+
+	if err := errors.Join(s.RevokeCredential(ctx, list[0].ID), s.DeleteCredential(ctx, list[0].ID), BootstrapAPIKeys(ctx, s.Store, string(b))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ValidateCredential(ctx, full); !errors.Is(err, port.ErrInvalidCredential) {
+		t.Fatalf("a deleted key works again after a restart: %v", err)
+	}
+	late := strings.Replace(string(b), row.ExpiresAt, "9999-12-31T23:59:59-01:00", 1)
+	if err := BootstrapAPIKeys(ctx, s.Store, late); err == nil {
+		t.Fatal("accepted an expiry that cannot be read back")
 	}
 }

@@ -3,6 +3,7 @@ package acmesvc
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -58,6 +59,35 @@ func TestService_jobs(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 		})
+	}
+}
+
+// Policy may have changed since the job was requested. Waiting does not help, so it is not retried.
+func TestService_job_checksPolicy(t *testing.T) {
+	now := time.Now().UTC()
+	st, id, issued := lockingFixture(t, now)
+	cert, err := st.GetCertificate(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := &domain.Profile{Name: "p", NamePatterns: []string{"other.test"}}
+	if err := st.CreateProfile(t.Context(), profile); err != nil {
+		t.Fatal(err)
+	}
+	cert.ProfileID = &profile.ID
+	if err := st.UpdateCertificate(t.Context(), cert); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Store: st, Clock: fixedClock{t: now}, Issuer: perTenant(&fakeIssuer{issued: issued})}
+	for _, kind := range []domain.JobKind{domain.JobCertIssue, domain.JobCertRenew} {
+		err := s.JobHandlers(time.Hour)[kind](t.Context(), &domain.Job{TenantID: domain.DefaultTenant, Kind: kind, SubjectID: id})
+		if want := jobs.Permanent(err); err == nil || reflect.TypeOf(err) != reflect.TypeOf(want) {
+			t.Errorf("%s: got %v", kind, err)
+		}
+	}
+	got, err := st.GetCertificate(t.Context(), id)
+	if err != nil || got.Status != domain.StatusFailed || got.RenewalStartedAt != nil {
+		t.Errorf("got %+v %v", got, err)
 	}
 }
 
