@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -56,6 +57,21 @@ var roles = map[string]string{
 	"GET /api/v1/tenants": "a", "POST /api/v1/tenants": "a", "POST /api/v1/tenants/{id}/credentials": "a",
 }
 
+// checkOnce remembers valid keys, because checking one is slow on purpose.
+type checkOnce struct {
+	*sqlstore.Store
+	known map[string]*domain.Principal
+}
+
+func (c checkOnce) ValidateCredential(ctx context.Context, raw string) (*domain.Principal, error) {
+	if p := c.known[raw]; p != nil {
+		return p, nil
+	}
+	p, err := c.Store.ValidateCredential(ctx, raw)
+	c.known[raw] = p
+	return p, err
+}
+
 type accessFixture struct {
 	t  *testing.T
 	st *sqlstore.Store
@@ -65,7 +81,7 @@ type accessFixture struct {
 func newAccessFixture(t *testing.T) *accessFixture {
 	cfg, st, cleanup := testAppDeps(t)
 	t.Cleanup(cleanup)
-	return &accessFixture{t, st, newRouter(cfg, st, &audit.Logger{Repo: st}, &acmesvc.Service{Store: st}, renewal.NewPolicy(cfg.ACME))}
+	return &accessFixture{t, st, newRouter(cfg, checkOnce{st, map[string]*domain.Principal{}}, &audit.Logger{Repo: st}, &acmesvc.Service{Store: st}, renewal.NewPolicy(cfg.ACME))}
 }
 
 // routes returns every route of the running program, and fails on one that is not in the table.
