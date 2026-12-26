@@ -37,7 +37,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0
 	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.48.1
-	software.sslmate.com/src/go-pkcs12 v0.7.1
+	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
 
 require (
