@@ -141,8 +141,10 @@ func (s *Store) CreateCertRequest(ctx context.Context, req *domain.CertRequest) 
 			return err
 		}
 	}
-	// New requests default to renewal_enabled until updated via API/UI.
 	re := int64(1)
+	if !req.RenewalEnabled {
+		re = 0
+	}
 	p := sqlitec.CreateCertRequestParams{
 		ID:                 req.ID.String(),
 		Name:               req.Name,
@@ -158,7 +160,6 @@ func (s *Store) CreateCertRequest(ctx context.Context, req *domain.CertRequest) 
 		RenewalEnabled:     re,
 		SunsetAt:           timePtrToNullString(req.SunsetAt),
 		RenewalLeadSeconds: intPtrToNullInt64(req.RenewalLeadSeconds),
-		RenewalStartedAt:   timePtrToNullString(req.RenewalStartedAt),
 	}
 	switch s.dialect {
 	case dialectSQLite:
@@ -179,7 +180,6 @@ func (s *Store) CreateCertRequest(ctx context.Context, req *domain.CertRequest) 
 			RenewalEnabled:     p.RenewalEnabled,
 			SunsetAt:           p.SunsetAt,
 			RenewalLeadSeconds: p.RenewalLeadSeconds,
-			RenewalStartedAt:   p.RenewalStartedAt,
 		})
 	}
 }
@@ -221,7 +221,6 @@ func (s *Store) UpdateCertRequest(ctx context.Context, req *domain.CertRequest) 
 		RenewalEnabled:     re,
 		SunsetAt:           timePtrToNullString(req.SunsetAt),
 		RenewalLeadSeconds: intPtrToNullInt64(req.RenewalLeadSeconds),
-		RenewalStartedAt:   timePtrToNullString(req.RenewalStartedAt),
 		ID:                 req.ID.String(),
 	}
 	var n int64
@@ -234,7 +233,7 @@ func (s *Store) UpdateCertRequest(ctx context.Context, req *domain.CertRequest) 
 			CustomAcmeUrl: up.CustomAcmeUrl, ChallengeType: up.ChallengeType, Status: up.Status,
 			DomainsJson: up.DomainsJson, MetadataJson: up.MetadataJson, UpdatedAt: up.UpdatedAt,
 			RenewalEnabled: up.RenewalEnabled, SunsetAt: up.SunsetAt, RenewalLeadSeconds: up.RenewalLeadSeconds,
-			RenewalStartedAt: up.RenewalStartedAt, ID: up.ID,
+			ID: up.ID,
 		})
 	}
 	if err != nil {
@@ -584,7 +583,8 @@ func (s *Store) ListACMERenewalScanRows(ctx context.Context) ([]domain.ACMERenew
 			for i, r := range pgRows {
 				rows[i] = sqlitec.ListACMERenewalScanRowsRow{
 					ID: r.ID, SunsetAt: r.SunsetAt, RenewalLeadSeconds: r.RenewalLeadSeconds,
-					RenewalStartedAt: r.RenewalStartedAt, NotAfter: r.NotAfter,
+					RenewalStartedAt: r.RenewalStartedAt, RenewalNextAttemptAt: r.RenewalNextAttemptAt,
+					NotBefore: r.NotBefore, NotAfter: r.NotAfter,
 				}
 			}
 		}
@@ -602,7 +602,11 @@ func (s *Store) ListACMERenewalScanRows(ctx context.Context) ([]domain.ACMERenew
 		if err != nil {
 			return nil, err
 		}
-		row := domain.ACMERenewalScanRow{RequestID: id, NotAfter: na}
+		nb, err := parseTime(r.NotBefore)
+		if err != nil {
+			return nil, err
+		}
+		row := domain.ACMERenewalScanRow{RequestID: id, NotBefore: nb, NotAfter: na}
 		if r.SunsetAt.Valid && r.SunsetAt.String != "" {
 			t, err := parseTime(r.SunsetAt.String)
 			if err != nil {
@@ -621,38 +625,56 @@ func (s *Store) ListACMERenewalScanRows(ctx context.Context) ([]domain.ACMERenew
 			}
 			row.RenewalStartedAt = &t
 		}
+		if r.RenewalNextAttemptAt.Valid && r.RenewalNextAttemptAt.String != "" {
+			t, err := parseTime(r.RenewalNextAttemptAt.String)
+			if err != nil {
+				return nil, err
+			}
+			row.NextAttemptAt = &t
+		}
 		out = append(out, row)
 	}
 	return out, nil
 }
 
-// SetRenewalStarted marks (or clears) in-progress renewal for a request.
-func (s *Store) SetRenewalStarted(ctx context.Context, requestID uuid.UUID, started *time.Time) error {
-	now := time.Now().UTC()
-	p := sqlitec.SetCertRequestRenewalStartedParams{
-		RenewalStartedAt: timePtrToNullString(started),
-		UpdatedAt:        now.Format(time.RFC3339Nano),
-		ID:               requestID.String(),
+// ClaimRenewal takes the per-request issuance lock. It returns false when another worker
+// holds a lock taken at or after staleBefore.
+func (s *Store) ClaimRenewal(ctx context.Context, requestID uuid.UUID, startedAt, staleBefore time.Time) (bool, error) {
+	p := sqlitec.ClaimCertRequestRenewalParams{
+		StartedAt:   timePtrToNullString(&startedAt),
+		UpdatedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+		ID:          requestID.String(),
+		StaleBefore: timePtrToNullString(&staleBefore),
 	}
 	var n int64
 	var err error
 	switch s.dialect {
 	case dialectSQLite:
-		n, err = s.qs.SetCertRequestRenewalStarted(ctx, p)
+		n, err = s.qs.ClaimCertRequestRenewal(ctx, p)
 	default:
-		n, err = s.qp.SetCertRequestRenewalStarted(ctx, pgc.SetCertRequestRenewalStartedParams{
-			RenewalStartedAt: p.RenewalStartedAt,
-			UpdatedAt:        p.UpdatedAt,
-			ID:               p.ID,
-		})
+		n, err = s.qp.ClaimCertRequestRenewal(ctx, pgc.ClaimCertRequestRenewalParams(p))
 	}
-	if err != nil {
-		return err
+	return n == 1, err
+}
+
+// FinishRenewal releases the lock taken at startedAt and records retry state. It does nothing
+// if the lock has since been taken over by another worker.
+func (s *Store) FinishRenewal(ctx context.Context, requestID uuid.UUID, startedAt time.Time, failures int, nextAttempt *time.Time) error {
+	p := sqlitec.FinishCertRequestRenewalParams{
+		Failures:      int64(failures),
+		NextAttemptAt: timePtrToNullString(nextAttempt),
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+		ID:            requestID.String(),
+		StartedAt:     timePtrToNullString(&startedAt),
 	}
-	if n == 0 {
-		return fmt.Errorf("cert request not found")
+	var err error
+	switch s.dialect {
+	case dialectSQLite:
+		_, err = s.qs.FinishCertRequestRenewal(ctx, p)
+	default:
+		_, err = s.qp.FinishCertRequestRenewal(ctx, pgc.FinishCertRequestRenewalParams(p))
 	}
-	return nil
+	return err
 }
 
 // GetACMEAccountKeyEnc returns stored encrypted account key PEM for a directory + EAB kid (empty kid if none).

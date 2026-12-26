@@ -1,5 +1,4 @@
 -- name: InsertCertIssuance :exec
--- Hand-maintained sqlcgen mirrors internal/store/sql/sqlcgen/*/issuances.sql.go
 INSERT INTO cert_request_issuances (
     id, request_id, not_before, not_after,
     leaf_pem, chain_pem, private_key_pem,
@@ -20,11 +19,13 @@ ORDER BY created_at DESC
 LIMIT 1;
 
 -- name: ListACMERenewalScanRows :many
--- Eligibility (sunset, stale renewal, not_after vs lead) is applied in Go for per-request renewal_lead_seconds.
-SELECT cr.id, cr.sunset_at, cr.renewal_lead_seconds, cr.renewal_started_at, li.not_after
+-- 'renewing' is included so that work abandoned by a crash is retried once its lock is stale.
+-- Eligibility (sunset, stale renewal, backoff, validity vs lead) is applied in Go for per-request renewal_lead_seconds.
+SELECT cr.id, cr.sunset_at, cr.renewal_lead_seconds, cr.renewal_started_at,
+       cr.renewal_next_attempt_at, li.not_before, li.not_after
 FROM cert_requests cr
 INNER JOIN (
-    SELECT i.request_id, i.not_after
+    SELECT i.request_id, i.not_before, i.not_after
     FROM cert_request_issuances i
     INNER JOIN (
         SELECT request_id, MAX(created_at) AS max_created
@@ -34,4 +35,4 @@ INNER JOIN (
 ) li ON li.request_id = cr.id
 WHERE cr.provider_kind = 'acme'
   AND cr.renewal_enabled = 1
-  AND cr.status IN ('issued', 'failed');
+  AND cr.status IN ('issued', 'failed', 'renewing');

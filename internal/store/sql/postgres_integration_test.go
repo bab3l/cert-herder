@@ -39,4 +39,5 @@ func TestIntegration_Postgres_MigrateAndCertRequest(t *testing.T) {
 	if err != nil || got == nil || got.Name != req.Name {
 		t.Fatalf("get: %v %+v", err, got)
 	}
+	checkRenewalLock(t, s)
 }

@@ -22,7 +22,11 @@ type CertRequest struct {
 	RenewalEnabled     bool
 	SunsetAt           *time.Time
 	RenewalLeadSeconds *int
-	RenewalStartedAt   *time.Time
+
+	// The fields below are written only by the repository's ClaimRenewal and FinishRenewal.
+	RenewalStartedAt     *time.Time
+	RenewalFailures      int
+	RenewalNextAttemptAt *time.Time
 }
 
 // CertificateIssuance is one successful (or stored) issuance for a cert request.

@@ -203,3 +203,32 @@ func Test_writeJSON(t *testing.T) {
 		t.Fatalf("%v %v", err, m)
 	}
 }
+
+func TestHandlers_createCertRequest_renewalFields(t *testing.T) {
+	st := apiTestStore(t)
+	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: manual.NewSQLBacked(st)}
+	srv := httptest.NewServer(h.Routes())
+	t.Cleanup(srv.Close)
+	post := func(body string) int {
+		t.Helper()
+		res, err := http.Post(srv.URL+"/cert-requests", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		return res.StatusCode
+	}
+	if got := post(`{"name":"bad","provider_kind":"acme","domains":["x"],"sunset_at":"tomorrow"}`); got != http.StatusBadRequest {
+		t.Fatalf("invalid sunset_at: status %d", got)
+	}
+	if got := post(`{"name":"off","provider_kind":"acme","domains":["x"],"renewal_enabled":false}`); got != http.StatusCreated {
+		t.Fatalf("status %d", got)
+	}
+	list, err := st.ListCertRequests(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].RenewalEnabled {
+		t.Fatalf("renewal_enabled=false was not stored: %+v", list)
+	}
+}

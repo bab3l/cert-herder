@@ -34,17 +34,18 @@ func nullString(s string) sql.NullString {
 func certFromSQLite(r sqlitec.CertRequest) (domain.CertRequest, error) {
 	return certFromSQLRow(r.ID, r.Name, r.ProviderKind, r.AcmeProvider, r.CustomAcmeUrl, r.ChallengeType,
 		r.Status, r.DomainsJson, r.MetadataJson, r.CreatedAt, r.UpdatedAt,
-		r.RenewalEnabled, r.SunsetAt, r.RenewalLeadSeconds, r.RenewalStartedAt)
+		r.RenewalEnabled, r.SunsetAt, r.RenewalLeadSeconds, r.RenewalStartedAt, int(r.RenewalFailures), r.RenewalNextAttemptAt)
 }
 
 func certFromPG(r pgc.CertRequest) (domain.CertRequest, error) {
 	return certFromSQLRow(r.ID, r.Name, r.ProviderKind, r.AcmeProvider, r.CustomAcmeUrl, r.ChallengeType,
 		r.Status, r.DomainsJson, r.MetadataJson, r.CreatedAt, r.UpdatedAt,
-		r.RenewalEnabled, r.SunsetAt, r.RenewalLeadSeconds, r.RenewalStartedAt)
+		r.RenewalEnabled, r.SunsetAt, r.RenewalLeadSeconds, r.RenewalStartedAt, int(r.RenewalFailures), r.RenewalNextAttemptAt)
 }
 
 func certFromSQLRow(idStr, name, pk string, acme, custom, chal sql.NullString, status, domainsJSON string, metaJSON sql.NullString, createdStr, updatedStr string,
 	renewalEnabled int64, sunset sql.NullString, lead sql.NullInt64, renewalStarted sql.NullString,
+	failures int, nextAttempt sql.NullString,
 ) (domain.CertRequest, error) {
 	var r domain.CertRequest
 	id, err := uuid.Parse(idStr)
@@ -91,6 +92,14 @@ func certFromSQLRow(idStr, name, pk string, acme, custom, chal sql.NullString, s
 			return r, err
 		}
 		r.RenewalStartedAt = &t
+	}
+	r.RenewalFailures = failures
+	if nextAttempt.Valid && nextAttempt.String != "" {
+		t, err := parseTime(nextAttempt.String)
+		if err != nil {
+			return r, err
+		}
+		r.RenewalNextAttemptAt = &t
 	}
 	r.CreatedAt, err = parseTime(createdStr)
 	if err != nil {

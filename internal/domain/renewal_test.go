@@ -52,3 +52,44 @@ func TestShouldRenewACME(t *testing.T) {
 		}
 	})
 }
+
+func TestShouldRenewACME_lifetimeAndBackoff(t *testing.T) {
+	issued := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	tooLong := int((60 * day).Seconds())
+	later := issued.Add(17 * time.Hour)
+	for name, tc := range map[string]struct {
+		life, age time.Duration
+		lead      *int
+		next      *time.Time
+		want      bool
+	}{
+		"24h fresh":               {life: day, age: 0},
+		"24h at two thirds":       {life: day, age: 16 * time.Hour, want: true},
+		"24h waiting for backoff": {life: day, age: 16 * time.Hour, next: &later},
+		"24h backoff over":        {life: day, age: 17 * time.Hour, next: &later, want: true},
+		"45d fresh":               {life: 45 * day, age: 0},
+		"45d at 31 days":          {life: 45 * day, age: 31 * day, want: true},
+		"90d at 59 days":          {life: 90 * day, age: 59 * day},
+		"90d at 60 days":          {life: 90 * day, age: 60 * day, want: true},
+		"override over lifetime":  {life: 45 * day, age: 0, lead: &tooLong},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := issued.Add(tc.age)
+			r := ACMERenewalScanRow{NotBefore: issued, NotAfter: issued.Add(tc.life), RenewalLeadSeconds: tc.lead, NextAttemptAt: tc.next}
+			if got := ShouldRenewACME(r, now, 30*day, now.Add(-30*time.Minute)); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenewalRetryDelay(t *testing.T) {
+	for failures, want := range map[int]time.Duration{
+		1: 15 * time.Minute, 2: 30 * time.Minute, 3: time.Hour, 7: 16 * time.Hour, 8: 24 * time.Hour, 1000: 24 * time.Hour,
+	} {
+		if got := RenewalRetryDelay(failures); got != want {
+			t.Errorf("%d failures: got %v want %v", failures, got, want)
+		}
+	}
+}
