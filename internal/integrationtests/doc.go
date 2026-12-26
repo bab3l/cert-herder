@@ -4,7 +4,7 @@
 // `-tags=integration` (as in `make integration-test`) or integration coverage will silently be zero.
 //
 // Start dependencies: docker compose -f docker-compose.integration.yml up -d
-// (Jaeger OTLP 4317, LocalStack 4566, OpenLDAP 389, Postgres 5433, Vault 8200, Redis 6379.)
+// (Jaeger OTLP 4317, LocalStack 4566, OpenLDAP 389, Postgres 5433, Vault 8200, Redis 6379, Pebble 14000.)
 //
 // Optional: copy .env.integration.example to `.env` in the repo root so the integration-test
 // scripts load credentials before `go test -tags=integration`.
@@ -26,6 +26,13 @@
 // Unset CERT_HERDER_INTEGRATION_ROUTE53_LOCALSTACK for all of the above. Assertions cover SAN coverage,
 // hostname checks (including e2e.* under a wildcard), staging/Google issuer heuristics, DB + storage sink (Vault
 // PFX, Secrets Manager JSON+PFX, or ACM import).
+//
+// ACME against Pebble, with a fake Route 53 (needs only the pebble and challtestsrv services):
+// go test -tags=integration -run Pebble. See acme_pebble_integration_test.go.
+//
+// Live check of ACME with real Route 53, without the compose stack or a database: see
+// acme_live_integration_test.go, which runs only if CERT_HERDER_LIVE_ACME_NAMES and
+// CERT_HERDER_LIVE_ACME_ZONES are set.
 //
 // Lower-level ACME check (golang.org/x/crypto/acme only, no cert-herder issuer): see
 // internal/provider/acme/le_staging_integration_test.go.
