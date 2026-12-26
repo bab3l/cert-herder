@@ -46,6 +46,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 - [ ] PEM and PFX import; bulk import from a directory with dry run and exposed-key tracking
 - [ ] Decode uploaded PFX files in a separate process with a time limit
 - [ ] Limit which hosted zones and roles a tenant's DNS zones may name
+- [ ] Share job workers fairly, so that one tenant's slow CA or destination cannot hold up the others
 - [ ] End-to-end CI test with a local ACME server and Vault
 - [ ] Web pages for certificates, import and failures
 - [ ] Tagged release and container image

@@ -37,7 +37,8 @@ that session cookies are sent only over TLS.
 
 **Back up the database and stop every replica before upgrading.** Older versions cannot use the new
 tables, and the upgrade cannot be undone. Keys and issued certificates left behind by a deleted request are kept in tables
-named `orphaned_…`; the log names them at each start until you empty those tables.
+named `orphaned_…`; the log names them at each start until you delete the rows. Keep the tables
+themselves: the service does not start without them.
 
 When stopping, the service waits up to 40 seconds for certificates being issued. Give the container
 a stop timeout of a minute (`docker stop -t 60`, or `stop_grace_period: 1m` in Compose).

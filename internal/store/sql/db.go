@@ -96,7 +96,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	return err
 }
 
-// reportOrphans names what migration 007 set aside, until someone drops the tables' rows.
+// reportOrphans names what migration 007 set aside, until someone deletes the rows.
 func (s *Store) reportOrphans(ctx context.Context) error {
 	for _, table := range []string{"orphaned_versions", "orphaned_manual_csrs", "orphaned_manual_certs"} {
 		var ids []string
@@ -105,7 +105,7 @@ func (s *Store) reportOrphans(ctx context.Context) error {
 			return err
 		}
 		if len(ids) > 0 {
-			slog.Warn("found data of certificates that no longer exist; it is kept in a separate table, and can be deleted if not needed",
+			slog.Warn("found data of certificates that no longer exist; delete the rows if they are not needed, but keep the table",
 				"table", table, "certificate_ids", ids)
 		}
 	}
