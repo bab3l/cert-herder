@@ -61,7 +61,7 @@ func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) 
 			continue
 		}
 		rctx := auth.WithActor(ctx, domain.ActorRenewalScheduler)
-		if err := s.Renewer.RenewACME(rctx, row.RequestID); err != nil {
+		if err := s.Renewer.RenewACMEIfDue(rctx, row.RequestID, lead); err != nil {
 			lg.Warn("renewal failed", "request_id", row.RequestID, "error", err)
 		}
 	}

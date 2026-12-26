@@ -126,3 +126,70 @@ func TestService_failuresBackOffAndReset(t *testing.T) {
 		t.Fatalf("not reset: %d %v", got.RenewalFailures, got.RenewalNextAttemptAt)
 	}
 }
+
+// A second scheduler may act on a list it read before the first one finished.
+func TestService_RenewACMEIfDue_outdatedList(t *testing.T) {
+	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
+	const lead = 30 * 24 * time.Hour
+	for name, issueErr := range map[string]error{"renewed": nil, "failed": errors.New("acme down")} {
+		t.Run(name, func(t *testing.T) {
+			st, id, issued := lockingFixture(t, now)
+			if err := st.InsertCertificateIssuance(t.Context(), &domain.CertificateIssuance{
+				RequestID: id, NotBefore: now.Add(-89 * 24 * time.Hour), NotAfter: now.Add(24 * time.Hour), CreatedAt: now.Add(-89 * 24 * time.Hour),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			orders := 0
+			s := &Service{Repo: st, Clock: fixedClock{t: now}, Issuer: &hookIssuer{
+				fakeIssuer: fakeIssuer{issued: issued, err: issueErr},
+				hook:       func(context.Context) { orders++ },
+			}}
+			if err := s.RenewACMEIfDue(t.Context(), id, lead); !errors.Is(err, issueErr) {
+				t.Fatal(err)
+			}
+			before, err := st.GetCertRequest(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RenewACMEIfDue(t.Context(), id, lead); err != nil {
+				t.Fatal(err)
+			}
+			after, err := st.GetCertRequest(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if orders != 1 || after.RenewalFailures != before.RenewalFailures || after.RenewalStartedAt != nil {
+				t.Fatalf("orders %d, failures %d -> %d, lock %v", orders, before.RenewalFailures, after.RenewalFailures, after.RenewalStartedAt)
+			}
+		})
+	}
+}
+
+func TestService_editDuringIssuance_isKept(t *testing.T) {
+	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
+	st, id, issued := lockingFixture(t, now)
+	s := &Service{Repo: st, Clock: fixedClock{t: now}, Issuer: &hookIssuer{
+		fakeIssuer: fakeIssuer{issued: issued},
+		hook: func(ctx context.Context) {
+			req, err := st.GetCertRequest(ctx, id)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.RenewalEnabled = false
+			if err := st.UpdateCertRequest(ctx, req); err != nil {
+				t.Error(err)
+			}
+		},
+	}}
+	if err := s.IssueACME(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetCertRequest(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RenewalEnabled || got.Status != domain.StatusIssued {
+		t.Fatalf("renewal_enabled %v status %q", got.RenewalEnabled, got.Status)
+	}
+}

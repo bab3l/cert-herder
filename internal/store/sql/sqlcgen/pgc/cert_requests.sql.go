@@ -205,6 +205,25 @@ func (q *Queries) ListCertRequests(ctx context.Context) ([]CertRequest, error) {
 	return items, nil
 }
 
+const setCertRequestStatus = `-- name: SetCertRequestStatus :execrows
+UPDATE cert_requests SET status = $1, updated_at = $2
+WHERE id = $3
+`
+
+type SetCertRequestStatusParams struct {
+	Status    string `json:"status"`
+	UpdatedAt string `json:"updated_at"`
+	ID        string `json:"id"`
+}
+
+func (q *Queries) SetCertRequestStatus(ctx context.Context, arg SetCertRequestStatusParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setCertRequestStatus, arg.Status, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateCertRequest = `-- name: UpdateCertRequest :execrows
 UPDATE cert_requests SET
     name = $1,
