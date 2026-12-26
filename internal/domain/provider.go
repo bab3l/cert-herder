@@ -19,7 +19,6 @@ const (
 	// ACMEGoogleTrustTest is Google's public ACME test directory (untrusted); see catalog URL.
 	ACMEGoogleTrustTest ACMEProviderName = "google_trust_test"
 	ACMESectigoDV       ACMEProviderName = "sectigo_dv"
-	ACMEBuypass         ACMEProviderName = "buypass"
 	ACMESSLcomDV_RSA    ACMEProviderName = "sslcom_dv_rsa"
 	ACMEDigiCert        ACMEProviderName = "digicert"
 	ACMECustom          ACMEProviderName = "custom"
