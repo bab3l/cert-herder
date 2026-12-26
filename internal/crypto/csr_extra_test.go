@@ -9,7 +9,7 @@ import (
 )
 
 func TestGenerateCSR_RSA2048(t *testing.T) {
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		ID:      uuid.New(),
 		Domains: []string{"rsa.example.test"},
 	}
@@ -23,7 +23,7 @@ func TestGenerateCSR_RSA2048(t *testing.T) {
 }
 
 func TestGenerateCSR_EC384(t *testing.T) {
-	req := &domain.CertRequest{Domains: []string{"ec.example.test"}}
+	req := &domain.Certificate{Domains: []string{"ec.example.test"}}
 	_, _, err := GenerateCSR(req, "ec384")
 	if err != nil {
 		t.Fatal(err)
@@ -31,11 +31,11 @@ func TestGenerateCSR_EC384(t *testing.T) {
 }
 
 func TestGenerateCSR_Errors(t *testing.T) {
-	req := &domain.CertRequest{Domains: []string{}}
+	req := &domain.Certificate{Domains: []string{}}
 	if _, _, err := GenerateCSR(req, "ec256"); err == nil {
 		t.Fatal("empty domains")
 	}
-	if _, _, err := GenerateCSR(&domain.CertRequest{Domains: []string{"x"}}, "nosuch"); err == nil {
+	if _, _, err := GenerateCSR(&domain.Certificate{Domains: []string{"x"}}, "nosuch"); err == nil {
 		t.Fatal("bad key type")
 	}
 }

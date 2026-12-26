@@ -1,0 +1,370 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cert-herder/cert-herder/internal/api/apierr"
+	"github.com/cert-herder/cert-herder/internal/apiauth"
+	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
+)
+
+// resource serves create, list, get, update and delete for one kind of object T. In is the JSON form
+// of what callers may set.
+type resource[T, In any] struct {
+	kind   string // as used in the audit log
+	list   func(port.TenantStore, context.Context) ([]T, error)
+	get    func(port.TenantStore, context.Context, uuid.UUID) (*T, error)
+	create func(port.TenantStore, context.Context, *T) error
+	update func(port.TenantStore, context.Context, *T) error
+	remove func(port.TenantStore, context.Context, uuid.UUID) error
+	// input returns the object's current settings, over which an update is decoded.
+	input func(*T) (In, error)
+	// apply validates the settings and copies them to the object.
+	apply func(In, *T, bool) error
+	// meta returns the fields that every object has.
+	meta func(*T) (id uuid.UUID, name string, created, updated time.Time)
+	// secrets is nil if the object has none.
+	secrets func(*T) domain.Secrets
+}
+
+type inventoryDTO[In any] struct {
+	ID       string `json:"id"`
+	Settings In     `json:"-"`
+	// SecretsSet says which secrets are stored; their values are never returned.
+	SecretsSet map[string]bool `json:"secrets_set,omitempty"`
+	CreatedAt  string          `json:"created_at"`
+	UpdatedAt  string          `json:"updated_at"`
+}
+
+// MarshalJSON puts the settings next to the other fields.
+func (d inventoryDTO[In]) MarshalJSON() ([]byte, error) {
+	type plain inventoryDTO[In]
+	out := map[string]json.RawMessage{}
+	for _, v := range []any{d.Settings, plain(d)} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(b, &out); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(out)
+}
+
+func (rs *resource[T, In]) routes(h *Handlers, path string) []route {
+	return []route{
+		{"GET", path, apiauth.InventoryRead, rs.handleList},
+		{"POST", path, apiauth.InventoryWrite, func(c *call) error { return rs.handleCreate(h, c) }},
+		{"GET", path + "/{id}", apiauth.InventoryRead, rs.handleGet},
+		{"PATCH", path + "/{id}", apiauth.InventoryWrite, func(c *call) error { return rs.handleUpdate(h, c) }},
+		{"DELETE", path + "/{id}", apiauth.InventoryWrite, func(c *call) error { return rs.handleDelete(h, c) }},
+	}
+}
+
+func (rs *resource[T, In]) dto(v *T) (inventoryDTO[In], error) {
+	id, _, created, updated := rs.meta(v)
+	in, err := rs.input(v)
+	d := inventoryDTO[In]{ID: id.String(), Settings: in, CreatedAt: formatTime(created), UpdatedAt: formatTime(updated)}
+	if rs.secrets != nil {
+		d.SecretsSet = map[string]bool{}
+		for k := range rs.secrets(v) {
+			d.SecretsSet[k] = true
+		}
+	}
+	return d, err
+}
+
+func (rs *resource[T, In]) send(c *call, status int, v *T) error {
+	d, err := rs.dto(v)
+	if err != nil {
+		return err
+	}
+	return c.json(status, d)
+}
+
+func (rs *resource[T, In]) find(c *call) (*T, error) {
+	id, err := c.id("id")
+	if err != nil {
+		return nil, err
+	}
+	v, err := rs.get(c.store, c.Context(), id)
+	if err == nil && v == nil {
+		err = apierr.ErrNotFound
+	}
+	return v, err
+}
+
+func (rs *resource[T, In]) log(h *Handlers, c *call, action string, v *T) {
+	id, name, _, _ := rs.meta(v)
+	_ = h.audit(c, domain.AuditAction(rs.kind+"."+action), rs.kind, id.String(), map[string]string{"name": name})
+}
+
+func (rs *resource[T, In]) handleList(c *call) error {
+	list, err := rs.list(c.store, c.Context())
+	if err != nil {
+		return err
+	}
+	out := make([]inventoryDTO[In], len(list))
+	for i := range list {
+		if out[i], err = rs.dto(&list[i]); err != nil {
+			return err
+		}
+	}
+	return c.json(http.StatusOK, out)
+}
+
+func (rs *resource[T, In]) handleGet(c *call) error {
+	v, err := rs.find(c)
+	if err != nil {
+		return err
+	}
+	return rs.send(c, http.StatusOK, v)
+}
+
+func (rs *resource[T, In]) handleCreate(h *Handlers, c *call) error {
+	var in In
+	var v T
+	if err := c.decode(&in); err != nil {
+		return err
+	}
+	if err := rs.apply(in, &v, h.DevMode); err != nil {
+		return err
+	}
+	if err := rs.create(c.store, c.Context(), &v); err != nil {
+		return err
+	}
+	rs.log(h, c, "create", &v)
+	return rs.send(c, http.StatusCreated, &v)
+}
+
+func (rs *resource[T, In]) handleUpdate(h *Handlers, c *call) error {
+	v, err := rs.find(c)
+	if err != nil {
+		return err
+	}
+	in, err := rs.input(v)
+	if err != nil {
+		return err
+	}
+	if err := c.decode(&in); err != nil {
+		return err
+	}
+	if err := rs.apply(in, v, h.DevMode); err != nil {
+		return err
+	}
+	if err := rs.update(c.store, c.Context(), v); err != nil {
+		return err
+	}
+	rs.log(h, c, "update", v)
+	return rs.send(c, http.StatusOK, v)
+}
+
+func (rs *resource[T, In]) handleDelete(h *Handlers, c *call) error {
+	v, err := rs.find(c)
+	if err != nil {
+		return err
+	}
+	id, _, _, _ := rs.meta(v)
+	if err := rs.remove(c.store, c.Context(), id); err != nil {
+		return err
+	}
+	rs.log(h, c, "delete", v)
+	return c.noContent()
+}
+
+// noNil makes an empty list appear as [] in JSON, and copies it.
+func noNil[T any](s []T) []T { return append([]T{}, s...) }
+
+func uniqueIDs(ids []uuid.UUID) []uuid.UUID {
+	seen := map[uuid.UUID]bool{}
+	return slices.DeleteFunc(ids, func(id uuid.UUID) bool {
+		dup := seen[id]
+		seen[id] = true
+		return dup
+	})
+}
+
+type consumerInput struct {
+	Name         string      `json:"name"`
+	NamePatterns []string    `json:"name_patterns"`
+	ProfileIDs   []uuid.UUID `json:"profile_ids"`
+	IssuerIDs    []uuid.UUID `json:"issuer_ids"`
+}
+
+var consumers = &resource[domain.Consumer, consumerInput]{
+	kind: "consumer",
+	list: port.TenantStore.ListConsumers, get: port.TenantStore.GetConsumer,
+	create: port.TenantStore.CreateConsumer, update: port.TenantStore.UpdateConsumer, remove: port.TenantStore.DeleteConsumer,
+	input: func(c *domain.Consumer) (consumerInput, error) {
+		return consumerInput{c.Name, noNil(c.NamePatterns), noNil(c.ProfileIDs), noNil(c.IssuerIDs)}, nil
+	},
+	apply: func(in consumerInput, c *domain.Consumer, _ bool) error {
+		c.Name, c.NamePatterns = in.Name, in.NamePatterns
+		c.ProfileIDs, c.IssuerIDs = uniqueIDs(in.ProfileIDs), uniqueIDs(in.IssuerIDs)
+		return c.Validate()
+	},
+	meta: func(c *domain.Consumer) (uuid.UUID, string, time.Time, time.Time) {
+		return c.ID, c.Name, c.CreatedAt, c.UpdatedAt
+	},
+}
+
+type profileInput struct {
+	Name               string       `json:"name"`
+	Usage              domain.Usage `json:"usage"`
+	KeyType            string       `json:"key_type"`
+	LifetimeSeconds    *int         `json:"lifetime_seconds,omitempty"`
+	RenewalLeadSeconds *int         `json:"renewal_lead_seconds,omitempty"`
+	ReuseKey           bool         `json:"reuse_key"`
+	NamePatterns       []string     `json:"name_patterns"`
+}
+
+var profiles = &resource[domain.Profile, profileInput]{
+	kind: "profile",
+	list: port.TenantStore.ListProfiles, get: port.TenantStore.GetProfile,
+	create: port.TenantStore.CreateProfile, update: port.TenantStore.UpdateProfile, remove: port.TenantStore.DeleteProfile,
+	input: func(p *domain.Profile) (profileInput, error) {
+		return profileInput{
+			p.Name, p.Usage, p.KeyType, clonePtr(p.LifetimeSeconds), clonePtr(p.RenewalLeadSeconds), p.ReuseKey, noNil(p.NamePatterns),
+		}, nil
+	},
+	apply: func(in profileInput, p *domain.Profile, _ bool) error {
+		p.Name, p.Usage, p.KeyType, p.ReuseKey, p.NamePatterns = in.Name, in.Usage, in.KeyType, in.ReuseKey, in.NamePatterns
+		p.LifetimeSeconds, p.RenewalLeadSeconds = in.LifetimeSeconds, in.RenewalLeadSeconds
+		return p.Validate()
+	},
+	meta: func(p *domain.Profile) (uuid.UUID, string, time.Time, time.Time) {
+		return p.ID, p.Name, p.CreatedAt, p.UpdatedAt
+	},
+}
+
+// secretsInput is write-only: null or "" removes a secret, and those not sent are kept.
+type secretsInput map[string]*string
+
+func (in secretsInput) merge(old domain.Secrets) domain.Secrets {
+	out := maps.Clone(old)
+	if out == nil {
+		out = domain.Secrets{}
+	}
+	for k, v := range in {
+		if v == nil || *v == "" {
+			delete(out, k)
+		} else {
+			out[k] = *v
+		}
+	}
+	return out
+}
+
+type issuerInput struct {
+	Name    string                  `json:"name"`
+	Type    domain.IssuerType       `json:"type"`
+	Config  domain.ACMEIssuerConfig `json:"config"`
+	Secrets secretsInput            `json:"secrets,omitempty"`
+}
+
+func issuerSettings(i *domain.Issuer) (issuerInput, error) {
+	in := issuerInput{Name: i.Name, Type: i.Type}
+	if len(i.Config) == 0 {
+		return in, nil
+	}
+	return in, json.Unmarshal(i.Config, &in.Config)
+}
+
+var issuers = &resource[domain.Issuer, issuerInput]{
+	kind: "issuer",
+	list: port.TenantStore.ListIssuers, get: port.TenantStore.GetIssuer,
+	create: port.TenantStore.CreateIssuer, update: port.TenantStore.UpdateIssuer, remove: port.TenantStore.DeleteIssuer,
+	input: issuerSettings,
+	apply: func(in issuerInput, i *domain.Issuer, dev bool) error {
+		old, err := issuerSettings(i)
+		if err != nil {
+			return err
+		}
+		if i.ID != uuid.Nil && in.Type != i.Type {
+			return domain.InvalidError("type cannot be changed")
+		}
+		if in.Config.DirectoryURL != old.Config.DirectoryURL {
+			i.Secrets = nil // they belong to the other CA
+		}
+		i.Name, i.Type, i.Secrets = in.Name, in.Type, in.Secrets.merge(i.Secrets)
+		return i.ValidateACME(in.Config, dev)
+	},
+	meta: func(i *domain.Issuer) (uuid.UUID, string, time.Time, time.Time) {
+		return i.ID, i.Name, i.CreatedAt, i.UpdatedAt
+	},
+	secrets: func(i *domain.Issuer) domain.Secrets { return i.Secrets },
+}
+
+type destinationInput struct {
+	Name    string                 `json:"name"`
+	Type    domain.DestinationType `json:"type"`
+	Config  domain.VaultKVConfig   `json:"config"`
+	Secrets secretsInput           `json:"secrets,omitempty"`
+}
+
+func destinationSettings(d *domain.Destination) (destinationInput, error) {
+	in := destinationInput{Name: d.Name, Type: d.Type}
+	if len(d.Config) == 0 {
+		return in, nil
+	}
+	return in, json.Unmarshal(d.Config, &in.Config)
+}
+
+var destinations = &resource[domain.Destination, destinationInput]{
+	kind: "destination",
+	list: port.TenantStore.ListDestinations, get: port.TenantStore.GetDestination,
+	create: port.TenantStore.CreateDestination, update: port.TenantStore.UpdateDestination, remove: port.TenantStore.DeleteDestination,
+	input: destinationSettings,
+	apply: func(in destinationInput, d *domain.Destination, dev bool) error {
+		old, err := destinationSettings(d)
+		if err != nil {
+			return err
+		}
+		if d.ID != uuid.Nil && in.Type != d.Type {
+			return domain.InvalidError("type cannot be changed")
+		}
+		if in.Config.Address != old.Config.Address || in.Config.Auth.Method != old.Config.Auth.Method {
+			// Otherwise pointing the destination elsewhere would reveal the stored secret there.
+			d.Secrets = nil
+		}
+		d.Name, d.Type, d.Secrets = in.Name, in.Type, in.Secrets.merge(d.Secrets)
+		return d.ValidateVaultKV(in.Config, dev)
+	},
+	meta: func(d *domain.Destination) (uuid.UUID, string, time.Time, time.Time) {
+		return d.ID, d.Name, d.CreatedAt, d.UpdatedAt
+	},
+	secrets: func(d *domain.Destination) domain.Secrets { return d.Secrets },
+}
+
+type zoneInput struct {
+	Provider     string `json:"provider"`
+	Domain       string `json:"domain"`
+	HostedZoneID string `json:"hosted_zone_id"`
+	Region       string `json:"region,omitempty"`
+	RoleARN      string `json:"role_arn,omitempty"`
+}
+
+var zones = &resource[domain.DNSZone, zoneInput]{
+	kind: "dns_zone",
+	list: port.TenantStore.ListDNSZones, get: port.TenantStore.GetDNSZone,
+	create: port.TenantStore.CreateDNSZone, update: port.TenantStore.UpdateDNSZone, remove: port.TenantStore.DeleteDNSZone,
+	input: func(z *domain.DNSZone) (zoneInput, error) {
+		return zoneInput{z.Provider, z.Domain, z.HostedZoneID, z.Region, z.RoleARN}, nil
+	},
+	apply: func(in zoneInput, z *domain.DNSZone, _ bool) error {
+		z.Provider, z.Domain, z.HostedZoneID, z.Region, z.RoleARN = in.Provider, in.Domain, in.HostedZoneID, in.Region, in.RoleARN
+		return z.Validate()
+	},
+	meta: func(z *domain.DNSZone) (uuid.UUID, string, time.Time, time.Time) {
+		return z.ID, z.Domain, z.CreatedAt, z.UpdatedAt
+	},
+}

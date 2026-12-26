@@ -10,7 +10,7 @@ import (
 )
 
 func TestGenerateCSR(t *testing.T) {
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		ID:      uuid.New(),
 		Name:    "t",
 		Domains: []string{"example.com"},

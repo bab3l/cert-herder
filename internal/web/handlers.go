@@ -1,14 +1,16 @@
 package web
 
-//go:generate go run github.com/a-h/templ/cmd/templ@latest generate .
+//go:generate go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate .
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/alexedwards/scs/v2"
-	"github.com/go-chi/chi/v5"
 
+	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/config"
@@ -18,29 +20,69 @@ import (
 
 // Handlers serves HTMX-friendly HTML for interactive management.
 type Handlers struct {
-	Repo     port.CertRequestRepository
-	Keys     port.APIKeyRepository
+	Stores   port.Stores
 	Audit    *audit.Logger
 	Session  *scs.SessionManager
 	AuthCfg  config.AuthConfig
 	AuthOpts []auth.MiddlewareOption
 	// Limiter restricts failed logins; nil means no limit.
 	Limiter *auth.LoginLimiter
+	// DevMode permits plain HTTP addresses.
+	DevMode bool
 }
 
-func (h *Handlers) Routes() chi.Router {
-	r := chi.NewRouter()
-	r.Get("/", h.Index)
-	r.Post("/cert-requests", h.CreateCertRequest)
-	return r
+const maxFormBody = 64 << 10
+
+// begin authorizes the signed-in user, as the API does, and reads the form. It returns nil after
+// answering a request that must not continue.
+func (h *Handlers) begin(w http.ResponseWriter, r *http.Request, perm apiauth.Permission) port.TenantStore {
+	p, err := apiauth.Authorize(r.Context(), perm)
+	if err != nil {
+		http.Error(w, "You are not allowed to do that", http.StatusForbidden)
+		return nil
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBody)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return nil
+	}
+	return h.Stores.Tenant(p.TenantID)
 }
 
-// Index renders the certificate request dashboard.
+// fail explains errors the user can correct. Others may contain internal details, so they go to the
+// log only.
+func fail(w http.ResponseWriter, r *http.Request, err error) {
+	var invalid domain.InvalidError
+	switch {
+	case errors.As(err, &invalid):
+		http.Error(w, invalid.Error(), http.StatusBadRequest)
+	case errors.Is(err, port.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, port.ErrExists):
+		http.Error(w, err.Error(), http.StatusConflict)
+	default:
+		slog.Error("web request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		http.Error(w, "Internal error", http.StatusInternalServerError)
+	}
+}
+
+func (h *Handlers) audit(r *http.Request, action domain.AuditAction, resource, id string, details map[string]string) {
+	p, _ := auth.Principal(r.Context())
+	_ = h.Audit.Log(r.Context(), p.TenantID, domain.AuditEvent{
+		Actor: p.Actor, Action: action, ResourceType: resource, ResourceID: id, Details: details,
+	})
+}
+
+// Index renders the list of certificates.
 func (h *Handlers) Index(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	list, err := h.Repo.ListCertRequests(ctx)
+	store := h.begin(w, r, apiauth.CertificatesRead)
+	if store == nil {
+		return
+	}
+	list, err := store.ListCertificates(ctx)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		fail(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -51,58 +93,45 @@ func (h *Handlers) Index(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// CreateCertRequest handles HTMX and plain form posts for new requests.
-func (h *Handlers) CreateCertRequest(w http.ResponseWriter, r *http.Request) {
+// CreateCertificate handles HTMX and plain form posts for new certificates.
+func (h *Handlers) CreateCertificate(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
+	store := h.begin(w, r, apiauth.CertificatesWrite)
+	if store == nil {
 		return
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
-	domainsStr := strings.TrimSpace(r.FormValue("domains"))
-	pk := domain.ProviderKind(strings.TrimSpace(r.FormValue("provider_kind")))
-	if name == "" || domainsStr == "" {
-		http.Error(w, "name and domains required", http.StatusBadRequest)
-		return
-	}
-	if pk != domain.ProviderKindACME && pk != domain.ProviderKindManual {
-		http.Error(w, "invalid provider", http.StatusBadRequest)
-		return
-	}
-	var domains []string
-	for _, d := range strings.Split(domainsStr, ",") {
-		d = strings.TrimSpace(d)
-		if d != "" {
-			domains = append(domains, d)
+	var names []string
+	for d := range strings.SplitSeq(r.FormValue("domains"), ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			names = append(names, d)
 		}
 	}
-	if len(domains) == 0 {
-		http.Error(w, "at least one domain required", http.StatusBadRequest)
-		return
-	}
-	req := domain.CertRequest{
-		Name:           name,
-		ProviderKind:   pk,
+	cert := domain.Certificate{
+		Name:           strings.TrimSpace(r.FormValue("name")),
+		ProviderKind:   domain.ProviderKind(strings.TrimSpace(r.FormValue("provider_kind"))),
 		ACMEProvider:   domain.ACMEProviderName(strings.TrimSpace(r.FormValue("acme_provider"))),
 		ChallengeType:  domain.ChallengeType(strings.TrimSpace(r.FormValue("challenge_type"))),
-		Domains:        domains,
 		Status:         domain.StatusDraft,
 		RenewalEnabled: true,
 	}
-	if err := h.Repo.CreateCertRequest(ctx, &req); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	err := domain.CheckObjectName(cert.Name)
+	if err == nil {
+		cert.Domains, err = domain.NormalizeNames(names)
+	}
+	if err == nil {
+		err = cert.ValidateSettings(h.DevMode)
+	}
+	if err == nil {
+		err = store.CreateCertificate(ctx, &cert)
+	}
+	if err != nil {
+		fail(w, r, err)
 		return
 	}
-	_ = h.Audit.Log(ctx, domain.AuditEvent{
-		Actor:        auth.Actor(ctx),
-		Action:       domain.AuditCertCreate,
-		ResourceType: "cert_request",
-		ResourceID:   req.ID.String(),
-		Details:      map[string]string{"name": req.Name, "source": "web"},
-	})
+	h.audit(r, domain.AuditCertCreate, "certificate", cert.ID.String(), map[string]string{"name": cert.Name, "source": "web"})
 	if r.Header.Get("HX-Request") != "" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := CertRowsPartial([]domain.CertRequest{req}).Render(ctx, w); err != nil {
+		if err := CertRowsPartial([]domain.Certificate{cert}).Render(ctx, w); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 		return

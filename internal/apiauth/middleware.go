@@ -1,45 +1,46 @@
+// Package apiauth authenticates API callers and decides what they may do.
 package apiauth
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
 // Middleware requires a valid API key via Authorization: Bearer or X-API-Key.
-func Middleware(repo port.APIKeyRepository, alog *audit.Logger) func(http.Handler) http.Handler {
+func Middleware(creds port.CredentialValidator, alog *audit.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw := extractAPIKey(r)
 			if raw == "" {
-				http.Error(w, "missing API key", http.StatusUnauthorized)
+				apierr.Write(w, apierr.ErrUnauthenticated)
 				return
 			}
-			p, err := repo.ValidateAPIKey(r.Context(), raw)
+			p, err := creds.ValidateCredential(r.Context(), raw)
+			if errors.Is(err, port.ErrInvalidCredential) {
+				// The caller is unknown, so this goes to the tenant that runs the service.
+				_ = alog.Log(r.Context(), domain.DefaultTenant, domain.AuditEvent{
+					Actor:        "unknown",
+					Action:       domain.AuditCredentialAuthFail,
+					ResourceType: "http",
+					ResourceID:   r.URL.Path,
+				})
+				apierr.Write(w, apierr.ErrUnauthenticated)
+				return
+			}
 			if err != nil {
-				if errors.Is(err, sqlstore.ErrInvalidAPIKey) {
-					if alog != nil {
-						_ = alog.Log(r.Context(), domain.AuditEvent{
-							Actor:        "unknown",
-							Action:       domain.AuditAPIKeyAuthFail,
-							ResourceType: "http",
-							ResourceID:   r.URL.Path,
-						})
-					}
-					http.Error(w, "invalid API key", http.StatusUnauthorized)
-					return
-				}
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				slog.Error("validate API key", "error", err)
+				apierr.Write(w, apierr.ErrInternal)
 				return
 			}
-			actor := "apikey:" + p.Name
-			next.ServeHTTP(w, r.WithContext(auth.WithActor(r.Context(), actor)))
+			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), *p)))
 		})
 	}
 }

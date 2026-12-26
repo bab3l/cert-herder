@@ -1,0 +1,103 @@
+-- name: ListCertificates :many
+SELECT * FROM certificates WHERE tenant_id = sqlc.arg(tenant_id) ORDER BY created_at DESC;
+
+-- name: GetCertificate :one
+SELECT * FROM certificates WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: InsertCertificate :exec
+INSERT INTO certificates (tenant_id, id, name, provider_kind, acme_provider, custom_acme_url, challenge_type, domains_json, metadata_json, consumer_id, profile_id, issuer_id, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, status, source, created_at, updated_at)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(id), sqlc.arg(name), sqlc.arg(provider_kind), sqlc.arg(acme_provider), sqlc.arg(custom_acme_url), sqlc.arg(challenge_type), sqlc.arg(domains_json), sqlc.arg(metadata_json), sqlc.arg(consumer_id), sqlc.arg(profile_id), sqlc.arg(issuer_id), sqlc.arg(key_exposed), sqlc.arg(renewal_enabled), sqlc.arg(sunset_at), sqlc.arg(renewal_lead_seconds), sqlc.arg(status), sqlc.arg(source), sqlc.arg(created_at), sqlc.arg(updated_at));
+
+-- name: UpdateCertificate :execrows
+UPDATE certificates SET
+    name = sqlc.arg(name),
+    provider_kind = sqlc.arg(provider_kind),
+    acme_provider = sqlc.arg(acme_provider),
+    custom_acme_url = sqlc.arg(custom_acme_url),
+    challenge_type = sqlc.arg(challenge_type),
+    domains_json = sqlc.arg(domains_json),
+    metadata_json = sqlc.arg(metadata_json),
+    consumer_id = sqlc.arg(consumer_id),
+    profile_id = sqlc.arg(profile_id),
+    issuer_id = sqlc.arg(issuer_id),
+    key_exposed = sqlc.arg(key_exposed),
+    renewal_enabled = sqlc.arg(renewal_enabled),
+    sunset_at = sqlc.arg(sunset_at),
+    renewal_lead_seconds = sqlc.arg(renewal_lead_seconds),
+    updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: DeleteCertificate :execrows
+DELETE FROM certificates WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: SetCertificateStatus :execrows
+UPDATE certificates SET status = sqlc.arg(status), updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: ClaimCertificateRenewal :execrows
+-- Takes the certificate's lock unless another worker holds one newer than stale_before.
+UPDATE certificates SET
+    renewal_started_at = sqlc.arg(started_at),
+    updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+  AND (renewal_started_at IS NULL OR renewal_started_at < sqlc.arg(stale_before));
+
+-- name: FinishCertificateRenewal :execrows
+-- Releases the lock only if it is still the one this worker took.
+UPDATE certificates SET
+    renewal_started_at = NULL,
+    renewal_failures = sqlc.arg(failures),
+    renewal_next_attempt_at = sqlc.arg(next_attempt_at),
+    updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+  AND renewal_started_at = sqlc.arg(started_at);
+
+-- name: ListCertificateDestinations :many
+SELECT certificate_id, destination_id FROM certificate_destinations
+WHERE tenant_id = sqlc.arg(tenant_id) ORDER BY certificate_id, destination_id;
+
+-- name: ListDestinationsOfCertificate :many
+SELECT destination_id FROM certificate_destinations
+WHERE tenant_id = sqlc.arg(tenant_id) AND certificate_id = sqlc.arg(certificate_id) ORDER BY destination_id;
+
+-- name: InsertCertificateDestination :exec
+INSERT INTO certificate_destinations (tenant_id, certificate_id, destination_id)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(certificate_id), sqlc.arg(destination_id));
+
+-- name: DeleteCertificateDestinations :exec
+DELETE FROM certificate_destinations WHERE tenant_id = sqlc.arg(tenant_id) AND certificate_id = sqlc.arg(certificate_id);
+
+-- name: TenantCertificateStats :many
+SELECT provider_kind, status,
+       COALESCE(acme_provider, '') AS acme_provider,
+       COALESCE(challenge_type, '') AS challenge_type,
+       COUNT(*) AS cnt
+FROM certificates
+WHERE tenant_id = sqlc.arg(tenant_id)
+GROUP BY provider_kind, status, acme_provider, challenge_type;
+
+-- name: AllCertificateStats :many
+-- Covers every tenant.
+SELECT provider_kind, status,
+       COALESCE(acme_provider, '') AS acme_provider,
+       COALESCE(challenge_type, '') AS challenge_type,
+       COUNT(*) AS cnt
+FROM certificates
+GROUP BY provider_kind, status, acme_provider, challenge_type;
+
+-- name: ListRenewalCandidates :many
+-- Covers every tenant. 'renewing' is included so that work abandoned by a crash is retried once its lock is
+-- stale. Whether renewal is due is decided in Go. Certificates with a configured issuer cannot be renewed yet.
+SELECT c.tenant_id, c.id, c.sunset_at, c.renewal_lead_seconds, c.renewal_started_at,
+       c.renewal_next_attempt_at, v.not_before, v.not_after
+FROM certificates c
+INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
+INNER JOIN (
+    SELECT tenant_id, certificate_id, MAX(created_at) AS max_created
+    FROM certificate_versions
+    GROUP BY tenant_id, certificate_id
+) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_created = v.created_at
+WHERE c.provider_kind = 'acme'
+  AND c.issuer_id IS NULL
+  AND c.renewal_enabled = 1
+  AND c.status IN ('issued', 'failed', 'renewing');

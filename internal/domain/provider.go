@@ -33,14 +33,14 @@ const (
 	ChallengeHTTP01 ChallengeType = "http-01"
 )
 
-// CertRequestStatus is the lifecycle state of a managed certificate request.
-type CertRequestStatus string
+// CertificateStatus is the lifecycle state of a managed certificate.
+type CertificateStatus string
 
 const (
-	StatusDraft    CertRequestStatus = "draft"
-	StatusPending  CertRequestStatus = "pending_validation"
-	StatusIssued   CertRequestStatus = "issued"
-	StatusFailed   CertRequestStatus = "failed"
-	StatusRenewing CertRequestStatus = "renewing"
-	StatusRevoked  CertRequestStatus = "revoked"
+	StatusDraft    CertificateStatus = "draft"
+	StatusPending  CertificateStatus = "pending_validation"
+	StatusIssued   CertificateStatus = "issued"
+	StatusFailed   CertificateStatus = "failed"
+	StatusRenewing CertificateStatus = "renewing"
+	StatusRevoked  CertificateStatus = "revoked"
 )

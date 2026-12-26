@@ -1,5 +1,114 @@
-CREATE TABLE cert_requests (
+CREATE TABLE tenants (
     id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created_at BIGINT NOT NULL
+);
+
+CREATE TABLE profiles (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    usage TEXT NOT NULL,
+    key_type TEXT NOT NULL,
+    lifetime_seconds INTEGER,
+    renewal_lead_seconds INTEGER,
+    reuse_key INTEGER NOT NULL,
+    name_patterns_json TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, name)
+);
+
+-- secrets is a JSON object, encrypted as a whole; empty if there are none. The same holds for destinations.
+CREATE TABLE issuers (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    secrets TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, name)
+);
+
+CREATE TABLE dns_zones (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    hosted_zone_id TEXT NOT NULL,
+    region TEXT NOT NULL,
+    role_arn TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, domain)
+);
+
+CREATE TABLE destinations (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    secrets TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, name)
+);
+
+CREATE TABLE consumers (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    name_patterns_json TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, name)
+);
+
+CREATE TABLE consumer_profiles (
+    tenant_id TEXT NOT NULL,
+    consumer_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, consumer_id, profile_id),
+    FOREIGN KEY (tenant_id, consumer_id) REFERENCES consumers (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, profile_id) REFERENCES profiles (tenant_id, id)
+);
+
+CREATE TABLE consumer_issuers (
+    tenant_id TEXT NOT NULL,
+    consumer_id TEXT NOT NULL,
+    issuer_id TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, consumer_id, issuer_id),
+    FOREIGN KEY (tenant_id, consumer_id) REFERENCES consumers (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, issuer_id) REFERENCES issuers (tenant_id, id)
+);
+
+CREATE TABLE credentials (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    key_id TEXT NOT NULL UNIQUE,
+    secret_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'operator', 'viewer', 'consumer')),
+    consumer_id TEXT,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    FOREIGN KEY (tenant_id, consumer_id) REFERENCES consumers (tenant_id, id),
+    CHECK ((role = 'consumer') = (consumer_id IS NOT NULL))
+);
+
+CREATE TABLE certificates (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
     name TEXT NOT NULL,
     provider_kind TEXT NOT NULL,
     acme_provider TEXT,
@@ -8,56 +117,33 @@ CREATE TABLE cert_requests (
     status TEXT NOT NULL,
     domains_json TEXT NOT NULL,
     metadata_json TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    renewal_enabled INTEGER NOT NULL DEFAULT 1,
+    consumer_id TEXT,
+    profile_id TEXT,
+    issuer_id TEXT,
+    source TEXT NOT NULL,
+    key_exposed INTEGER NOT NULL,
+    renewal_enabled INTEGER NOT NULL,
     sunset_at TEXT,
     renewal_lead_seconds INTEGER,
     renewal_started_at TEXT,
     renewal_failures INTEGER NOT NULL DEFAULT 0,
-    renewal_next_attempt_at TEXT
+    renewal_next_attempt_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    FOREIGN KEY (tenant_id, consumer_id) REFERENCES consumers (tenant_id, id),
+    FOREIGN KEY (tenant_id, profile_id) REFERENCES profiles (tenant_id, id),
+    FOREIGN KEY (tenant_id, issuer_id) REFERENCES issuers (tenant_id, id)
 );
 
-CREATE TABLE audit_events (
-    id TEXT PRIMARY KEY,
-    actor TEXT NOT NULL,
-    action TEXT NOT NULL,
-    resource_type TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    details_json TEXT,
-    created_at TEXT NOT NULL
-);
+CREATE INDEX idx_certificates_consumer ON certificates (tenant_id, consumer_id);
 
-CREATE TABLE manual_csrs (
-    request_id TEXT PRIMARY KEY,
-    csr_pem TEXT NOT NULL,
-    private_key_pem TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE manual_certs (
-    request_id TEXT PRIMARY KEY,
-    cert_pem TEXT NOT NULL,
-    chain_pem TEXT NOT NULL,
-    key_pem TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE api_keys (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    key_id TEXT NOT NULL UNIQUE,
-    secret_hash TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
-    revoked_at TEXT,
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX idx_api_keys_key_id ON api_keys (key_id);
-
-CREATE TABLE cert_request_issuances (
-    id TEXT PRIMARY KEY,
-    request_id TEXT NOT NULL REFERENCES cert_requests(id) ON DELETE CASCADE,
+-- fingerprint is the lower-case hex SHA-256 of the leaf's DER bytes and serial its lower-case hex serial
+-- number; both are empty if the leaf cannot be parsed. renew_after is when the CA suggests renewing.
+CREATE TABLE certificate_versions (
+    tenant_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    certificate_id TEXT NOT NULL,
     not_before TEXT NOT NULL,
     not_after TEXT NOT NULL,
     leaf_pem TEXT NOT NULL,
@@ -67,37 +153,106 @@ CREATE TABLE cert_request_issuances (
     acme_provider TEXT,
     custom_acme_url TEXT,
     challenge_type TEXT,
-    created_at TEXT NOT NULL
+    fingerprint TEXT NOT NULL,
+    serial TEXT NOT NULL,
+    renew_after BIGINT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE
 );
 
-CREATE INDEX idx_issuances_request_created ON cert_request_issuances (request_id, created_at DESC);
+CREATE INDEX idx_versions_certificate_created ON certificate_versions (tenant_id, certificate_id, created_at DESC);
+
+CREATE TABLE certificate_destinations (
+    tenant_id TEXT NOT NULL,
+    certificate_id TEXT NOT NULL,
+    destination_id TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, certificate_id, destination_id),
+    FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, destination_id) REFERENCES destinations (tenant_id, id)
+);
+
+CREATE TABLE deliveries (
+    tenant_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    destination_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'delivered', 'failed', 'drifted')),
+    revision TEXT NOT NULL,
+    last_error TEXT NOT NULL,
+    delivered_at BIGINT,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, version_id, destination_id),
+    FOREIGN KEY (tenant_id, version_id) REFERENCES certificate_versions (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, destination_id) REFERENCES destinations (tenant_id, id) ON DELETE CASCADE
+);
+
+CREATE TABLE manual_csrs (
+    tenant_id TEXT NOT NULL,
+    certificate_id TEXT NOT NULL,
+    csr_pem TEXT NOT NULL,
+    private_key_pem TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, certificate_id),
+    FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE
+);
+
+CREATE TABLE manual_certs (
+    tenant_id TEXT NOT NULL,
+    certificate_id TEXT NOT NULL,
+    cert_pem TEXT NOT NULL,
+    chain_pem TEXT NOT NULL,
+    key_pem TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, certificate_id),
+    FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE
+);
 
 CREATE TABLE acme_accounts (
-    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
     directory_url TEXT NOT NULL,
-    eab_kid TEXT NOT NULL DEFAULT '',
+    eab_kid TEXT NOT NULL,
     account_key_pem_enc TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE (directory_url, eab_kid)
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, directory_url, eab_kid)
 );
 
-CREATE INDEX idx_acme_accounts_directory ON acme_accounts (directory_url);
+CREATE TABLE audit_events (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    details_json TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, id)
+);
+
+CREATE INDEX idx_audit_events_created ON audit_events (tenant_id, created_at DESC);
 
 CREATE TABLE data_keys (
-    id TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    id TEXT NOT NULL,
     version INTEGER NOT NULL,
     wrapped_key TEXT NOT NULL,
     master_key_id TEXT NOT NULL,
     plaintext_removed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, version)
 );
 
+-- Times are Unix milliseconds, so that they compare correctly. subject_id has no foreign key because
+-- its table depends on the kind of job.
 CREATE TABLE jobs (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
     id TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     subject_id TEXT NOT NULL,
     state TEXT NOT NULL,
@@ -120,8 +275,10 @@ CREATE UNIQUE INDEX idx_jobs_active ON jobs (tenant_id, subject_id) WHERE state 
 CREATE INDEX idx_jobs_state_run_at ON jobs (state, run_at);
 CREATE INDEX idx_jobs_subject ON jobs (tenant_id, subject_id, created_at DESC);
 
--- ACME HTTP-01 answers, shared so that any replica can give them.
+-- ACME HTTP-01 answers, shared so that any replica can give them. The CA asks without saying for
+-- whom, so tokens are unique across tenants.
 CREATE TABLE http01_tokens (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
     token TEXT PRIMARY KEY,
     key_auth TEXT NOT NULL,
     created_at BIGINT NOT NULL

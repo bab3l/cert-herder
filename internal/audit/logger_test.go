@@ -15,24 +15,24 @@ type memAuditRepo struct {
 	last *domain.AuditEvent
 }
 
-func (m *memAuditRepo) Append(_ context.Context, ev *domain.AuditEvent) error {
+func (m *memAuditRepo) Append(_ context.Context, _ domain.TenantID, ev *domain.AuditEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.last = ev
 	return nil
 }
 
-func (m *memAuditRepo) ListRecent(context.Context, int) ([]domain.AuditEvent, error) {
+func (m *memAuditRepo) ListRecent(context.Context, domain.TenantID, int) ([]domain.AuditEvent, error) {
 	return nil, nil
 }
 
 func TestLogger_Log_Nil(t *testing.T) {
 	var l *Logger
-	if err := l.Log(context.Background(), domain.AuditEvent{}); err != nil {
+	if err := l.Log(context.Background(), domain.DefaultTenant, domain.AuditEvent{}); err != nil {
 		t.Fatal(err)
 	}
 	l = &Logger{}
-	if err := l.Log(context.Background(), domain.AuditEvent{}); err != nil {
+	if err := l.Log(context.Background(), domain.DefaultTenant, domain.AuditEvent{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -43,10 +43,10 @@ func TestLogger_Log_Appends(t *testing.T) {
 	ev := domain.AuditEvent{
 		Actor:        "alice",
 		Action:       domain.AuditCertCreate,
-		ResourceType: "cert_request",
+		ResourceType: "certificate",
 		ResourceID:   uuid.NewString(),
 	}
-	if err := l.Log(context.Background(), ev); err != nil {
+	if err := l.Log(context.Background(), domain.DefaultTenant, ev); err != nil {
 		t.Fatal(err)
 	}
 	repo.mu.Lock()

@@ -1,8 +1,11 @@
+// Package api serves the JSON API described in api/openapi.yaml.
 package api
 
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -10,80 +13,231 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/cert-herder/cert-herder/internal/api/apierr"
+	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/audit"
-	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 )
 
+// maxBody is well above any valid request, including CA bundles.
+const maxBody = 1 << 20
+
 // Handlers exposes JSON management APIs for integrations (e.g. future Terraform provider).
 type Handlers struct {
-	Repo   port.CertRequestRepository
-	Audit  *audit.Logger
-	Manual *manual.Service
-	ACME   *acmesvc.Service
-	Jobs   port.JobRepository
+	Stores  port.Stores
+	Tenants port.TenantRepository
+	Audit   *audit.Logger
+	ACME    *acmesvc.Service
+	// DevMode permits plain HTTP addresses.
+	DevMode bool
 }
 
-type certRequestDTO struct {
-	ID                 string            `json:"id,omitempty"`
-	Name               string            `json:"name"`
-	ProviderKind       string            `json:"provider_kind"`
-	ACMEProvider       string            `json:"acme_provider,omitempty"`
-	CustomACMEURL      string            `json:"custom_acme_url,omitempty"`
-	ChallengeType      string            `json:"challenge_type,omitempty"`
-	Domains            []string          `json:"domains"`
-	Status             string            `json:"status,omitempty"`
-	Metadata           map[string]string `json:"metadata,omitempty"`
-	RenewalEnabled     bool              `json:"renewal_enabled"`
-	SunsetAt           *string           `json:"sunset_at,omitempty"`
-	RenewalLeadSeconds *int              `json:"renewal_lead_seconds,omitempty"`
-	CreatedAt          string            `json:"created_at,omitempty"`
-	UpdatedAt          string            `json:"updated_at,omitempty"`
+// call is one authorized request. All data access goes through store, which is limited to the
+// caller's tenant.
+type call struct {
+	*http.Request
+	w      http.ResponseWriter
+	caller domain.Principal
+	store  port.TenantStore
 }
 
-type issuanceDTO struct {
-	NotBefore string `json:"not_before"`
-	NotAfter  string `json:"not_after"`
-	CreatedAt string `json:"created_at"`
+type route struct {
+	method, path string
+	perm         apiauth.Permission
+	handle       func(*call) error
 }
 
-type certRequestDetailDTO struct {
-	certRequestDTO
-	LatestIssuance *issuanceDTO `json:"latest_issuance,omitempty"`
-}
-
+// Routes returns the API's router. Every route states its permission, and only [Handlers.serve]
+// runs handlers, so none can skip authorization.
 func (h *Handlers) Routes() chi.Router {
+	const (
+		cert    = "/certificates/{id}"
+		version = cert + "/versions/{version_id}"
+	)
+	routes := []route{
+		{"GET", "/stats", apiauth.InventoryRead, h.getStats},
+
+		{"GET", "/certificates", apiauth.CertificatesRead, h.listCertificates},
+		{"POST", "/certificates", apiauth.CertificatesWrite, h.createCertificate},
+		{"GET", cert, apiauth.CertificatesRead, h.getCertificate},
+		{"PATCH", cert, apiauth.CertificatesWrite, h.patchCertificate},
+		{"DELETE", cert, apiauth.CertificatesWrite, h.deleteCertificate},
+		{"POST", cert + "/issue", apiauth.CertificatesWrite, h.enqueueACME(domain.JobCertIssue)},
+		{"POST", cert + "/renew", apiauth.CertificatesWrite, h.enqueueACME(domain.JobCertRenew)},
+		{"POST", cert + "/csr", apiauth.CertificatesWrite, h.generateCSR},
+		{"GET", cert + "/jobs", apiauth.CertificatesRead, h.listJobs},
+		{"GET", cert + "/deliveries", apiauth.CertificatesRead, h.listDeliveries},
+		{"GET", cert + "/versions", apiauth.CertificatesRead, h.listVersions},
+		{"GET", version, apiauth.CertificatesRead, h.getVersion},
+		{"GET", version + "/private-key", apiauth.PrivateKeysRead, h.getPrivateKey},
+		{"GET", "/jobs/{id}", apiauth.CertificatesRead, h.getJob},
+
+		{"GET", "/credentials", apiauth.CredentialsManage, h.listCredentials},
+		{"POST", "/credentials", apiauth.CredentialsManage, h.createCredential},
+		{"POST", "/credentials/{id}/revoke", apiauth.CredentialsManage, h.revokeCredential},
+		{"DELETE", "/credentials/{id}", apiauth.CredentialsManage, h.deleteCredential},
+
+		{"GET", "/tenants", apiauth.TenantsManage, h.listTenants},
+		{"POST", "/tenants", apiauth.TenantsManage, h.createTenant},
+		{"POST", "/tenants/{id}/credentials", apiauth.TenantsManage, h.createTenantCredential},
+	}
+	routes = append(routes, consumers.routes(h, "/consumers")...)
+	routes = append(routes, profiles.routes(h, "/profiles")...)
+	routes = append(routes, issuers.routes(h, "/issuers")...)
+	routes = append(routes, zones.routes(h, "/dns-zones")...)
+	routes = append(routes, destinations.routes(h, "/destinations")...)
+
 	r := chi.NewRouter()
-	r.Get("/stats", h.getStats)
-	r.Get("/cert-requests", h.listCertRequests)
-	r.Post("/cert-requests", h.createCertRequest)
-	r.Get("/cert-requests/{id}", h.getCertRequest)
-	r.Patch("/cert-requests/{id}", h.patchCertRequest)
-	r.Post("/cert-requests/{id}/issue", h.enqueueACME(domain.JobCertIssue))
-	r.Post("/cert-requests/{id}/renew", h.enqueueACME(domain.JobCertRenew))
-	r.Get("/cert-requests/{id}/jobs", h.listJobs)
-	r.Get("/jobs/{id}", h.getJob)
-	r.Post("/cert-requests/{id}/csr", h.generateCSR)
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { apierr.Write(w, apierr.ErrNotFound) })
+	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		apierr.Write(w, apierr.New(http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed"))
+	})
+	for _, rt := range routes {
+		r.Method(rt.method, rt.path, h.serve(rt))
+	}
 	return r
+}
+
+func (h *Handlers) serve(rt route) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, err := apiauth.Authorize(r.Context(), rt.perm)
+		if err == nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			err = rt.handle(&call{Request: r, w: w, caller: p, store: h.Stores.Tenant(p.TenantID)})
+		}
+		if err != nil {
+			apierr.Write(w, toAPIError(r, err))
+		}
+	}
+}
+
+func toAPIError(r *http.Request, err error) *apierr.Error {
+	var known *apierr.Error
+	var invalid domain.InvalidError
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &known):
+		return known
+	case errors.As(err, &invalid):
+		return apierr.New(http.StatusBadRequest, "invalid", invalid.Error())
+	case errors.As(err, &tooLarge):
+		return apierr.New(http.StatusRequestEntityTooLarge, "too_large", "the request body is too large")
+	case errors.Is(err, port.ErrNotFound), errors.Is(err, acmesvc.ErrNotFound):
+		return apierr.ErrNotFound
+	case errors.Is(err, port.ErrBadReference):
+		return apierr.New(http.StatusBadRequest, "bad_reference", err.Error())
+	case errors.Is(err, port.ErrExists):
+		return apierr.New(http.StatusConflict, "exists", err.Error())
+	case errors.Is(err, port.ErrInUse):
+		return apierr.New(http.StatusConflict, "in_use", err.Error())
+	case errors.Is(err, port.ErrJobRunning), errors.Is(err, acmesvc.ErrInProgress):
+		return apierr.New(http.StatusConflict, "in_progress", err.Error())
+	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual):
+		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
+	case errors.Is(err, acmesvc.ErrIssuerUnsupported):
+		return apierr.New(http.StatusNotImplemented, "not_implemented", err.Error())
+	}
+	slog.ErrorContext(r.Context(), "API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+	return apierr.ErrInternal
+}
+
+// id reads a UUID from the path.
+func (c *call) id(param string) (uuid.UUID, error) {
+	id, err := uuid.Parse(chi.URLParam(c.Request, param))
+	if err != nil {
+		return id, apierr.New(http.StatusBadRequest, "invalid", param+" is not a UUID")
+	}
+	return id, nil
+}
+
+// decode reads the JSON body over v, so fields that are not sent keep their value.
+func (c *call) decode(v any) error {
+	dec := json.NewDecoder(c.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(v)
+	if err == nil {
+		if err = dec.Decode(&struct{}{}); errors.Is(err, io.EOF) {
+			return nil
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	var wrongType *json.UnmarshalTypeError
+	msg := "invalid JSON"
+	switch {
+	case errors.As(err, &tooLarge):
+		return err
+	case errors.As(err, &wrongType) && wrongType.Field != "":
+		msg = wrongType.Field + " has the wrong type"
+	case err != nil && strings.HasPrefix(err.Error(), "json: unknown field "):
+		msg = strings.TrimPrefix(err.Error(), "json: ")
+	}
+	return apierr.New(http.StatusBadRequest, "invalid", msg)
+}
+
+func (c *call) json(status int, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	c.w.Header().Set("Content-Type", "application/json")
+	c.w.WriteHeader(status)
+	_, _ = c.w.Write(append(b, '\n')) // #nosec G705 -- JSON
+	return nil
+}
+
+func (c *call) noContent() error {
+	c.w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// pem sends PEM text that must not be cached.
+func (c *call) pem(b []byte) error {
+	c.w.Header().Set("Cache-Control", "no-store")
+	c.w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = c.w.Write(b) // #nosec G705 -- plain text
+	return nil
+}
+
+// audit records a change in the caller's tenant.
+func (h *Handlers) audit(c *call, action domain.AuditAction, resource, id string, details map[string]string) error {
+	return h.Audit.Log(c.Context(), c.caller.TenantID, domain.AuditEvent{
+		Actor: c.caller.Actor, Action: action, ResourceType: resource, ResourceID: id, Details: details,
+	})
+}
+
+func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+func formatTimePtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := formatTime(*t)
+	return &s
+}
+
+func mapSlice[T, U any](in []T, f func(T) U) []U {
+	out := make([]U, 0, len(in))
+	for _, v := range in {
+		out = append(out, f(v))
+	}
+	return out
 }
 
 type statsResponse struct {
 	GeneratedAt    string                             `json:"generated_at"`
 	Total          int64                              `json:"total"`
-	Breakdowns     []domain.CertRequestStatsBreakdown `json:"breakdowns"`
+	Breakdowns     []domain.CertificateStatsBreakdown `json:"breakdowns"`
 	ByStatus       map[string]int64                   `json:"by_status"`
 	ByProviderKind map[string]int64                   `json:"by_provider_kind"`
 }
 
-func (h *Handlers) getStats(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	snap, err := h.Repo.CertRequestStats(ctx)
+func (h *Handlers) getStats(c *call) error {
+	snap, err := c.store.CertificateStats(c.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return err
 	}
 	byStatus := make(map[string]int64)
 	byProv := make(map[string]int64)
@@ -91,308 +245,11 @@ func (h *Handlers) getStats(w http.ResponseWriter, r *http.Request) {
 		byStatus[b.Status] += b.Count
 		byProv[b.ProviderKind] += b.Count
 	}
-	writeJSON(w, http.StatusOK, statsResponse{
-		GeneratedAt:    snap.GeneratedAt.UTC().Format(time.RFC3339Nano),
+	return c.json(http.StatusOK, statsResponse{
+		GeneratedAt:    formatTime(snap.GeneratedAt),
 		Total:          snap.Total,
 		Breakdowns:     snap.Breakdowns,
 		ByStatus:       byStatus,
 		ByProviderKind: byProv,
 	})
 }
-
-func (h *Handlers) listCertRequests(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	list, err := h.Repo.ListCertRequests(ctx)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	out := make([]certRequestDTO, 0, len(list))
-	for _, c := range list {
-		out = append(out, toDTO(c))
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (h *Handlers) createCertRequest(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	var in struct {
-		Name               string            `json:"name"`
-		ProviderKind       string            `json:"provider_kind"`
-		ACMEProvider       string            `json:"acme_provider,omitempty"`
-		CustomACMEURL      string            `json:"custom_acme_url,omitempty"`
-		ChallengeType      string            `json:"challenge_type,omitempty"`
-		Domains            []string          `json:"domains"`
-		Status             string            `json:"status,omitempty"`
-		Metadata           map[string]string `json:"metadata,omitempty"`
-		RenewalEnabled     *bool             `json:"renewal_enabled,omitempty"`
-		SunsetAt           *string           `json:"sunset_at,omitempty"`
-		RenewalLeadSeconds *int              `json:"renewal_lead_seconds,omitempty"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
-		return
-	}
-	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || len(in.Domains) == 0 {
-		http.Error(w, "name and domains required", http.StatusBadRequest)
-		return
-	}
-	pk := domain.ProviderKind(in.ProviderKind)
-	if pk != domain.ProviderKindACME && pk != domain.ProviderKindManual {
-		http.Error(w, "provider_kind must be acme or manual", http.StatusBadRequest)
-		return
-	}
-	sunset, err := parseSunset(in.SunsetAt)
-	if err != nil {
-		http.Error(w, "invalid sunset_at", http.StatusBadRequest)
-		return
-	}
-	req := domain.CertRequest{
-		Name:               in.Name,
-		ProviderKind:       pk,
-		ACMEProvider:       domain.ACMEProviderName(in.ACMEProvider),
-		CustomACMEURL:      in.CustomACMEURL,
-		ChallengeType:      domain.ChallengeType(in.ChallengeType),
-		Domains:            in.Domains,
-		Metadata:           in.Metadata,
-		RenewalEnabled:     true,
-		SunsetAt:           sunset,
-		RenewalLeadSeconds: in.RenewalLeadSeconds,
-	}
-	if in.RenewalEnabled != nil {
-		req.RenewalEnabled = *in.RenewalEnabled
-	}
-	if strings.TrimSpace(in.Status) == "" {
-		req.Status = domain.StatusDraft
-	} else {
-		req.Status = domain.CertRequestStatus(in.Status)
-	}
-	if err := h.Repo.CreateCertRequest(ctx, &req); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = h.Audit.Log(ctx, domain.AuditEvent{
-		Actor:        auth.Actor(ctx),
-		Action:       domain.AuditCertCreate,
-		ResourceType: "cert_request",
-		ResourceID:   req.ID.String(),
-		Details:      map[string]string{"name": req.Name, "provider_kind": string(req.ProviderKind)},
-	})
-	writeJSON(w, http.StatusCreated, toDTO(req))
-}
-
-// parseSunset reads an optional RFC3339 time; nil or blank means no sunset.
-func parseSunset(s *string) (*time.Time, error) {
-	if s == nil || strings.TrimSpace(*s) == "" {
-		return nil, nil
-	}
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(*s))
-	if err != nil {
-		return nil, err
-	}
-	utc := t.UTC()
-	return &utc, nil
-}
-
-func (h *Handlers) getCertRequest(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-	req, err := h.Repo.GetCertRequest(ctx, id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if req == nil {
-		http.NotFound(w, r)
-		return
-	}
-	dto := certRequestDetailDTO{certRequestDTO: toDTO(*req)}
-	iss, err := h.Repo.GetLatestIssuance(ctx, id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if iss != nil {
-		dto.LatestIssuance = &issuanceDTO{
-			NotBefore: iss.NotBefore.UTC().Format(time.RFC3339Nano),
-			NotAfter:  iss.NotAfter.UTC().Format(time.RFC3339Nano),
-			CreatedAt: iss.CreatedAt.UTC().Format(time.RFC3339Nano),
-		}
-	}
-	writeJSON(w, http.StatusOK, dto)
-}
-
-type certRequestPatchDTO struct {
-	Name               *string           `json:"name"`
-	ProviderKind       *string           `json:"provider_kind"`
-	ACMEProvider       *string           `json:"acme_provider"`
-	CustomACMEURL      *string           `json:"custom_acme_url"`
-	ChallengeType      *string           `json:"challenge_type"`
-	Domains            []string          `json:"domains"`
-	Status             *string           `json:"status"`
-	Metadata           map[string]string `json:"metadata"`
-	RenewalEnabled     *bool             `json:"renewal_enabled"`
-	SunsetAt           *string           `json:"sunset_at"`
-	RenewalLeadSeconds *int              `json:"renewal_lead_seconds"`
-}
-
-func (h *Handlers) patchCertRequest(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-	req, err := h.Repo.GetCertRequest(ctx, id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if req == nil {
-		http.NotFound(w, r)
-		return
-	}
-	var patch certRequestPatchDTO
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
-		return
-	}
-	if patch.Name != nil {
-		req.Name = strings.TrimSpace(*patch.Name)
-	}
-	if patch.ProviderKind != nil {
-		pk := domain.ProviderKind(*patch.ProviderKind)
-		if pk != domain.ProviderKindACME && pk != domain.ProviderKindManual {
-			http.Error(w, "provider_kind must be acme or manual", http.StatusBadRequest)
-			return
-		}
-		req.ProviderKind = pk
-	}
-	if patch.ACMEProvider != nil {
-		req.ACMEProvider = domain.ACMEProviderName(*patch.ACMEProvider)
-	}
-	if patch.CustomACMEURL != nil {
-		req.CustomACMEURL = *patch.CustomACMEURL
-	}
-	if patch.ChallengeType != nil {
-		req.ChallengeType = domain.ChallengeType(*patch.ChallengeType)
-	}
-	if patch.Domains != nil {
-		if len(patch.Domains) == 0 {
-			http.Error(w, "domains must not be empty", http.StatusBadRequest)
-			return
-		}
-		req.Domains = patch.Domains
-	}
-	if patch.Status != nil {
-		req.Status = domain.CertRequestStatus(*patch.Status)
-	}
-	if patch.Metadata != nil {
-		req.Metadata = patch.Metadata
-	}
-	if patch.RenewalEnabled != nil {
-		req.RenewalEnabled = *patch.RenewalEnabled
-	}
-	if patch.SunsetAt != nil {
-		sunset, err := parseSunset(patch.SunsetAt)
-		if err != nil {
-			http.Error(w, "invalid sunset_at", http.StatusBadRequest)
-			return
-		}
-		req.SunsetAt = sunset
-	}
-	if patch.RenewalLeadSeconds != nil {
-		req.RenewalLeadSeconds = patch.RenewalLeadSeconds
-	}
-	if err := h.Repo.UpdateCertRequest(ctx, req); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = h.Audit.Log(ctx, domain.AuditEvent{
-		Actor:        auth.Actor(ctx),
-		Action:       domain.AuditCertUpdate,
-		ResourceType: "cert_request",
-		ResourceID:   id.String(),
-	})
-	writeJSON(w, http.StatusOK, toDTO(*req))
-}
-
-type csrBody struct {
-	KeyType string `json:"key_type"`
-}
-
-func (h *Handlers) generateCSR(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	if h.Manual == nil {
-		http.Error(w, "manual service unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-	req, err := h.Repo.GetCertRequest(ctx, id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if req == nil {
-		http.NotFound(w, r)
-		return
-	}
-	var body csrBody
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	bundle, err := h.Manual.GenerateCSR(ctx, req, body.KeyType)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	_ = h.Audit.Log(ctx, domain.AuditEvent{
-		Actor:        auth.Actor(ctx),
-		Action:       domain.AuditCSRGenerate,
-		ResourceType: "cert_request",
-		ResourceID:   id.String(),
-	})
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write(bundle.PEM) // #nosec G705 -- plain text
-}
-
-func toDTO(c domain.CertRequest) certRequestDTO {
-	d := certRequestDTO{
-		ID:             c.ID.String(),
-		Name:           c.Name,
-		ProviderKind:   string(c.ProviderKind),
-		ACMEProvider:   string(c.ACMEProvider),
-		CustomACMEURL:  c.CustomACMEURL,
-		ChallengeType:  string(c.ChallengeType),
-		Domains:        c.Domains,
-		Status:         string(c.Status),
-		Metadata:       c.Metadata,
-		RenewalEnabled: c.RenewalEnabled,
-		CreatedAt:      c.CreatedAt.UTC().Format(time.RFC3339Nano),
-		UpdatedAt:      c.UpdatedAt.UTC().Format(time.RFC3339Nano),
-	}
-	if c.SunsetAt != nil {
-		s := c.SunsetAt.UTC().Format(time.RFC3339Nano)
-		d.SunsetAt = &s
-	}
-	if c.RenewalLeadSeconds != nil {
-		d.RenewalLeadSeconds = c.RenewalLeadSeconds
-	}
-	return d
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-// ErrInvalidID is returned by helpers that parse UUIDs from routes.
-var ErrInvalidID = errors.New("invalid id")

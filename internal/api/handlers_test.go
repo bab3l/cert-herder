@@ -35,7 +35,7 @@ func TestAPI_CreateAndList(t *testing.T) {
 		"challenge_type": "",
 	}
 	b, _ := json.Marshal(body)
-	res, err := http.Post(srv.URL+"/cert-requests", "application/json", bytes.NewReader(b))
+	res, err := http.Post(srv.URL+"/certificates", "application/json", bytes.NewReader(b))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestAPI_CreateAndList(t *testing.T) {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 
-	res2, err := http.Get(srv.URL + "/cert-requests")
+	res2, err := http.Get(srv.URL + "/certificates")
 	if err != nil {
 		t.Fatal(err)
 	}

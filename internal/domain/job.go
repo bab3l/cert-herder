@@ -6,7 +6,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// JobKind says what a job does. The subject is a certificate request for every kind so far.
+// JobKind says what a job does. The subject is a certificate for every kind so far.
 type JobKind string
 
 const (
@@ -29,6 +29,7 @@ const (
 // Job is a unit of background work that survives restarts.
 type Job struct {
 	ID          uuid.UUID
+	TenantID    TenantID // set by the store
 	Kind        JobKind
 	SubjectID   uuid.UUID
 	State       JobState

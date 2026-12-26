@@ -14,7 +14,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/integrationtests"
 )
 
-func TestIntegration_Postgres_MigrateAndCertRequest(t *testing.T) {
+func TestIntegration_Postgres_MigrateAndCertificate(t *testing.T) {
 	integrationtests.SkipUnlessEnabled(t)
 	integrationtests.RequireTCP(t, "tcp", "127.0.0.1:5433")
 
@@ -29,17 +29,17 @@ func TestIntegration_Postgres_MigrateAndCertRequest(t *testing.T) {
 	if err := Migrate(ctx, db, dialectPostgres); err != nil {
 		t.Fatal(err)
 	}
-	s := New(db, dialectPostgres)
-	req := &domain.CertRequest{
+	s := newTestStore(db, dialectPostgres)
+	req := &domain.Certificate{
 		Name:         "pg-int",
 		ProviderKind: domain.ProviderKindManual,
 		Domains:      []string{"pg.example"},
 		Status:       domain.StatusDraft,
 	}
-	if err := s.CreateCertRequest(ctx, req); err != nil {
+	if err := s.CreateCertificate(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.GetCertRequest(ctx, req.ID)
+	got, err := s.GetCertificate(ctx, req.ID)
 	if err != nil || got == nil || got.Name != req.Name {
 		t.Fatalf("get: %v %+v", err, got)
 	}
@@ -79,5 +79,5 @@ func TestIntegration_Postgres_Jobs(t *testing.T) {
 	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
 		t.Fatal(err)
 	}
-	checkJobs(t, New(db, dialectPostgres))
+	checkJobs(t, newTestStore(db, dialectPostgres))
 }

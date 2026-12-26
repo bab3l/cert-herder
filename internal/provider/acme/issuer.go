@@ -51,16 +51,16 @@ func NewIssuer(dns port.DNS01Solver, http port.HTTP01TokenStore, acct port.ACMEA
 	}
 }
 
-func (i *Issuer) Issue(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
+func (i *Issuer) Issue(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
 	return i.obtain(ctx, req)
 }
 
 // Renew obtains a replacement with a new private key, so an exposed key does not outlive its certificate.
-func (i *Issuer) Renew(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
+func (i *Issuer) Renew(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
 	return i.obtain(ctx, req)
 }
 
-func (i *Issuer) obtain(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
+func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
 	if req.ProviderKind != domain.ProviderKindACME {
 		return nil, fmt.Errorf("expected ACME provider kind")
 	}

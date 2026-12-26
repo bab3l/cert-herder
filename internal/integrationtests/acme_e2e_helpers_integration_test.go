@@ -130,7 +130,7 @@ func openPostgresIntegrationDB(t *testing.T, ctx context.Context) *sqlstore.Stor
 
 // runACMEDNS01WithSinksE2E runs Lego DNS-01 issuance into Postgres, writes to the given sinks, then runs afterIssue
 // (e.g. read back Vault or AWS to assert the sink matches the persisted issuance row).
-func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, o acmeDNSVaultOpts, st *sqlstore.Store, sinks []port.CertificateSink, afterIssue func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateIssuance, leaf *x509.Certificate, verify []string)) {
+func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, o acmeDNSVaultOpts, st *sqlstore.Store, sinks []port.CertificateSink, afterIssue func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string)) {
 	t.Helper()
 	if len(o.Domains) == 0 {
 		t.Fatal("domains required")
@@ -176,7 +176,7 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		Sinks:  sinks,
 	}
 
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		Name:           o.RequestName,
 		ProviderKind:   domain.ProviderKindACME,
 		ACMEProvider:   o.Provider,
@@ -185,7 +185,7 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		Status:         domain.StatusDraft,
 		RenewalEnabled: true,
 	}
-	if err := st.CreateCertRequest(ctx, req); err != nil {
+	if err := st.CreateCertificate(ctx, req); err != nil {
 		t.Fatal(err)
 	}
 
@@ -194,7 +194,7 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		t.Fatal(err)
 	}
 
-	gotReq, err := st.GetCertRequest(ctx, req.ID)
+	gotReq, err := st.GetCertificate(ctx, req.ID)
 	if err != nil || gotReq == nil {
 		t.Fatalf("get cert request: %v %+v", err, gotReq)
 	}
@@ -202,7 +202,7 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		t.Fatalf("cert request status %q want %q", gotReq.Status, domain.StatusIssued)
 	}
 
-	issRow, err := st.GetLatestIssuance(ctx, req.ID)
+	issRow, err := st.GetLatestVersion(ctx, req.ID)
 	if err != nil || issRow == nil {
 		t.Fatalf("latest issuance: %v %+v", err, issRow)
 	}
@@ -271,7 +271,7 @@ func runACMEDNS01VaultE2E(t *testing.T, ctx context.Context, zoneID string, o ac
 	const pfxPass = "e2e-integration-pfx"
 	vaultSink := storage.NewVaultSink(vClient, mount, vaultRoot, pfxPass)
 
-	runACMEDNS01WithSinksE2E(t, ctx, zoneID, o, st, []port.CertificateSink{vaultSink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, issRow *domain.CertificateIssuance, leafDB *x509.Certificate, verify []string) {
+	runACMEDNS01WithSinksE2E(t, ctx, zoneID, o, st, []port.CertificateSink{vaultSink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, issRow *domain.CertificateVersion, leafDB *x509.Certificate, verify []string) {
 		readPath := mount + "/data/" + vaultRoot + "/" + reqID.String()
 		sec, err := vClient.Logical().ReadWithContext(ctx, readPath)
 		if err != nil {

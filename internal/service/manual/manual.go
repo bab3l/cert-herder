@@ -2,7 +2,7 @@ package manual
 
 import (
 	"context"
-	"fmt"
+	"errors"
 
 	"github.com/google/uuid"
 
@@ -11,42 +11,38 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 )
 
-// SQLStore is implemented by the SQL persistence layer for manual artifacts.
-type SQLStore interface {
-	port.ManualCSRStore
-	SaveManualCert(ctx context.Context, requestID uuid.UUID, art domain.ManualCertArtifacts) error
-	GetManualCert(ctx context.Context, requestID uuid.UUID) (*domain.ManualCertArtifacts, error)
-}
+// ErrNotManual means the certificate is issued automatically.
+var ErrNotManual = errors.New("not a manual certificate")
 
-// Service handles manual certificate uploads and CSR generation.
+// Service handles manual certificate uploads and CSR generation for one tenant.
 type Service struct {
-	store SQLStore
+	store port.ManualStore
 }
 
-func NewSQLBacked(store SQLStore) *Service {
+func New(store port.ManualStore) *Service {
 	return &Service{store: store}
 }
 
 var _ port.ManualCertificateManager = (*Service)(nil)
 
-func (s *Service) GenerateCSR(ctx context.Context, req *domain.CertRequest, keyType string) (*domain.CSRBundle, error) {
-	if req.ProviderKind != domain.ProviderKindManual {
-		return nil, fmt.Errorf("not a manual request")
+func (s *Service) GenerateCSR(ctx context.Context, cert *domain.Certificate, keyType string) (*domain.CSRBundle, error) {
+	if cert.ProviderKind != domain.ProviderKindManual {
+		return nil, ErrNotManual
 	}
-	csrPEM, keyPEM, err := crypto.GenerateCSR(req, keyType)
+	csrPEM, keyPEM, err := crypto.GenerateCSR(cert, keyType)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.SaveCSR(ctx, req.ID, csrPEM, keyPEM); err != nil {
+	if err := s.store.SaveCSR(ctx, cert.ID, csrPEM, keyPEM); err != nil {
 		return nil, err
 	}
 	return &domain.CSRBundle{PEM: csrPEM}, nil
 }
 
-func (s *Service) StoreUploaded(ctx context.Context, requestID uuid.UUID, art domain.ManualCertArtifacts) error {
-	return s.store.SaveManualCert(ctx, requestID, art)
+func (s *Service) StoreUploaded(ctx context.Context, certificateID uuid.UUID, art domain.ManualCertArtifacts) error {
+	return s.store.SaveManualCert(ctx, certificateID, art)
 }
 
-func (s *Service) GetArtifacts(ctx context.Context, requestID uuid.UUID) (*domain.ManualCertArtifacts, error) {
-	return s.store.GetManualCert(ctx, requestID)
+func (s *Service) GetArtifacts(ctx context.Context, certificateID uuid.UUID) (*domain.ManualCertArtifacts, error) {
+	return s.store.GetManualCert(ctx, certificateID)
 }

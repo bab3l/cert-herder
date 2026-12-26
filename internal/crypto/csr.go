@@ -16,8 +16,8 @@ import (
 )
 
 // GenerateCSR builds a PEM CSR for the given domains and key algorithm.
-func GenerateCSR(req *domain.CertRequest, keyType string) (csrPEM, keyPEM []byte, err error) {
-	if len(req.Domains) == 0 {
+func GenerateCSR(cert *domain.Certificate, keyType string) (csrPEM, keyPEM []byte, err error) {
+	if len(cert.Domains) == 0 {
 		return nil, nil, fmt.Errorf("at least one domain is required")
 	}
 	keyType = strings.ToLower(strings.TrimSpace(keyType))
@@ -57,10 +57,10 @@ func GenerateCSR(req *domain.CertRequest, keyType string) (csrPEM, keyPEM []byte
 
 	tpl := &x509.CertificateRequest{
 		Subject: pkix.Name{
-			CommonName: req.Domains[0],
+			CommonName: cert.Domains[0],
 		},
-		DNSNames:    req.Domains,
-		IPAddresses: parseIPs(req.Domains),
+		DNSNames:    cert.Domains,
+		IPAddresses: parseIPs(cert.Domains),
 	}
 
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, tpl, priv)

@@ -2,7 +2,7 @@ package web
 
 import "github.com/cert-herder/cert-herder/internal/domain"
 
-templ IndexPage(requests []domain.CertRequest, actor string, sessionAuth bool) {
+templ IndexPage(certs []domain.Certificate, actor string, sessionAuth bool) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<head>
@@ -29,7 +29,7 @@ templ IndexPage(requests []domain.CertRequest, actor string, sessionAuth bool) {
 					</form>
 				</p>
 			}
-			<h1>Certificate requests</h1>
+			<h1>Certificates</h1>
 			<p class="hint">
 				Management UI — use the JSON API at <code>/api/v1/</code> with an <a href="/web/api-keys">API key</a> (Bearer or <code>X-API-Key</code>).
 			</p>
@@ -37,12 +37,12 @@ templ IndexPage(requests []domain.CertRequest, actor string, sessionAuth bool) {
 				<thead>
 					<tr><th>Name</th><th>Provider</th><th>Domains</th><th>Status</th><th>Renew</th><th>Sunset (UTC)</th></tr>
 				</thead>
-				<tbody id="req-rows">
-					@CertRowsPartial(requests)
+				<tbody id="cert-rows">
+					@CertRowsPartial(certs)
 				</tbody>
 			</table>
-			<h2>New request</h2>
-			<form hx-post="/web/cert-requests" hx-target="#req-rows" hx-swap="afterbegin" hx-on::after-request="this.reset()">
+			<h2>New certificate</h2>
+			<form hx-post="/web/certificates" hx-target="#cert-rows" hx-swap="afterbegin" hx-on::after-request="this.reset()">
 				<label>Name <input name="name" required placeholder="prod-api"/></label>
 				<label>Domains (comma-separated) <input name="domains" required placeholder="api.example.com"/></label>
 				<label>Provider kind

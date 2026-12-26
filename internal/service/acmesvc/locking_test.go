@@ -11,7 +11,6 @@ import (
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
 // hookIssuer runs hook during issuance, then behaves like fakeIssuer.
@@ -20,7 +19,7 @@ type hookIssuer struct {
 	hook func(ctx context.Context)
 }
 
-func (h *hookIssuer) Issue(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
+func (h *hookIssuer) Issue(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
 	h.hook(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -28,16 +27,16 @@ func (h *hookIssuer) Issue(ctx context.Context, req *domain.CertRequest) (*port.
 	return h.fakeIssuer.Issue(ctx, req)
 }
 
-func (h *hookIssuer) Renew(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
+func (h *hookIssuer) Renew(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
 	return h.Issue(ctx, req)
 }
 
-func lockingFixture(t *testing.T, now time.Time) (*sqlstore.Store, uuid.UUID, *port.IssuedCertificate) {
+func lockingFixture(t *testing.T, now time.Time) (testStore, uuid.UUID, *port.IssuedCertificate) {
 	t.Helper()
 	st, cleanup := testSQLiteStore(t)
 	t.Cleanup(cleanup)
 	id := uuid.New()
-	if err := st.CreateCertRequest(t.Context(), acmeTestRequest(id)); err != nil {
+	if err := st.CreateCertificate(t.Context(), acmeTestRequest(id)); err != nil {
 		t.Fatal(err)
 	}
 	certPEM, keyPEM, _ := testECCertPEM(t, now)
@@ -49,15 +48,15 @@ func TestService_callerCancelledMidIssue_stillCompletes(t *testing.T) {
 	st, id, issued := lockingFixture(t, now)
 	ctx, cancel := context.WithCancel(t.Context())
 	s := &Service{
-		Repo:   st,
-		Issuer: &hookIssuer{fakeIssuer: fakeIssuer{issued: issued}, hook: func(context.Context) { cancel() }},
+		Store:  st,
+		Issuer: perTenant(&hookIssuer{fakeIssuer: fakeIssuer{issued: issued}, hook: func(context.Context) { cancel() }}),
 		Audit:  &audit.Logger{Repo: st},
 		Clock:  fixedClock{t: now},
 	}
-	if err := s.IssueACME(ctx, id); err != nil {
+	if err := s.IssueACME(ctx, domain.DefaultTenant, id); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.GetCertRequest(t.Context(), id)
+	got, err := st.GetCertificate(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,13 +68,13 @@ func TestService_callerCancelledMidIssue_stillCompletes(t *testing.T) {
 func TestService_concurrentIssue_isRejected(t *testing.T) {
 	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
 	st, id, issued := lockingFixture(t, now)
-	s := &Service{Repo: st, Clock: fixedClock{t: now}}
+	s := &Service{Store: st, Clock: fixedClock{t: now}}
 	var inner error
-	s.Issuer = &hookIssuer{
+	s.Issuer = perTenant(&hookIssuer{
 		fakeIssuer: fakeIssuer{issued: issued},
-		hook:       func(ctx context.Context) { inner = s.RenewACME(ctx, id) },
-	}
-	if err := s.IssueACME(t.Context(), id); err != nil {
+		hook:       func(ctx context.Context) { inner = s.RenewACME(ctx, domain.DefaultTenant, id) },
+	})
+	if err := s.IssueACME(t.Context(), domain.DefaultTenant, id); err != nil {
 		t.Fatal(err)
 	}
 	if !errors.Is(inner, ErrInProgress) {
@@ -91,8 +90,8 @@ func TestService_staleLock_isTakenOver(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim %v %v", ok, err)
 	}
-	s := &Service{Repo: st, Issuer: &fakeIssuer{issued: issued}, Clock: fixedClock{t: now}}
-	if err := s.RenewACME(t.Context(), id); err != nil {
+	s := &Service{Store: st, Issuer: perTenant(&fakeIssuer{issued: issued}), Clock: fixedClock{t: now}}
+	if err := s.RenewACME(t.Context(), domain.DefaultTenant, id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -101,12 +100,12 @@ func TestService_failuresBackOffAndReset(t *testing.T) {
 	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
 	st, id, issued := lockingFixture(t, now)
 	iss := &fakeIssuer{err: errors.New("acme down")}
-	s := &Service{Repo: st, Issuer: iss, Clock: fixedClock{t: now}}
+	s := &Service{Store: st, Issuer: perTenant(iss), Clock: fixedClock{t: now}}
 	for i, wait := range []time.Duration{15 * time.Minute, 30 * time.Minute} {
-		if err := s.RenewACME(t.Context(), id); err == nil {
+		if err := s.RenewACME(t.Context(), domain.DefaultTenant, id); err == nil {
 			t.Fatal("expected failure")
 		}
-		got, err := st.GetCertRequest(t.Context(), id)
+		got, err := st.GetCertificate(t.Context(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,10 +114,10 @@ func TestService_failuresBackOffAndReset(t *testing.T) {
 		}
 	}
 	iss.err, iss.issued = nil, issued
-	if err := s.RenewACME(t.Context(), id); err != nil {
+	if err := s.RenewACME(t.Context(), domain.DefaultTenant, id); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.GetCertRequest(t.Context(), id)
+	got, err := st.GetCertificate(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,27 +133,27 @@ func TestService_RenewACMEIfDue_outdatedList(t *testing.T) {
 	for name, issueErr := range map[string]error{"renewed": nil, "failed": errors.New("acme down")} {
 		t.Run(name, func(t *testing.T) {
 			st, id, issued := lockingFixture(t, now)
-			if err := st.InsertCertificateIssuance(t.Context(), &domain.CertificateIssuance{
-				RequestID: id, NotBefore: now.Add(-89 * 24 * time.Hour), NotAfter: now.Add(24 * time.Hour), CreatedAt: now.Add(-89 * 24 * time.Hour),
+			if err := st.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{
+				CertificateID: id, NotBefore: now.Add(-89 * 24 * time.Hour), NotAfter: now.Add(24 * time.Hour), CreatedAt: now.Add(-89 * 24 * time.Hour),
 			}); err != nil {
 				t.Fatal(err)
 			}
 			orders := 0
-			s := &Service{Repo: st, Clock: fixedClock{t: now}, Issuer: &hookIssuer{
+			s := &Service{Store: st, Clock: fixedClock{t: now}, Issuer: perTenant(&hookIssuer{
 				fakeIssuer: fakeIssuer{issued: issued, err: issueErr},
 				hook:       func(context.Context) { orders++ },
-			}}
-			if err := s.RenewACMEIfDue(t.Context(), id, lead); !errors.Is(err, issueErr) {
+			})}
+			if err := s.RenewACMEIfDue(t.Context(), domain.DefaultTenant, id, lead); !errors.Is(err, issueErr) {
 				t.Fatal(err)
 			}
-			before, err := st.GetCertRequest(t.Context(), id)
+			before, err := st.GetCertificate(t.Context(), id)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.RenewACMEIfDue(t.Context(), id, lead); err != nil {
+			if err := s.RenewACMEIfDue(t.Context(), domain.DefaultTenant, id, lead); err != nil {
 				t.Fatal(err)
 			}
-			after, err := st.GetCertRequest(t.Context(), id)
+			after, err := st.GetCertificate(t.Context(), id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,24 +167,24 @@ func TestService_RenewACMEIfDue_outdatedList(t *testing.T) {
 func TestService_editDuringIssuance_isKept(t *testing.T) {
 	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
 	st, id, issued := lockingFixture(t, now)
-	s := &Service{Repo: st, Clock: fixedClock{t: now}, Issuer: &hookIssuer{
+	s := &Service{Store: st, Clock: fixedClock{t: now}, Issuer: perTenant(&hookIssuer{
 		fakeIssuer: fakeIssuer{issued: issued},
 		hook: func(ctx context.Context) {
-			req, err := st.GetCertRequest(ctx, id)
+			req, err := st.GetCertificate(ctx, id)
 			if err != nil {
 				t.Error(err)
 				return
 			}
 			req.RenewalEnabled = false
-			if err := st.UpdateCertRequest(ctx, req); err != nil {
+			if err := st.UpdateCertificate(ctx, req); err != nil {
 				t.Error(err)
 			}
 		},
-	}}
-	if err := s.IssueACME(t.Context(), id); err != nil {
+	})}
+	if err := s.IssueACME(t.Context(), domain.DefaultTenant, id); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.GetCertRequest(t.Context(), id)
+	got, err := st.GetCertificate(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -207,13 +207,13 @@ type stubAudit struct {
 	fn func()
 }
 
-func (s *stubAudit) Append(_ context.Context, _ *domain.AuditEvent) error {
+func (s *stubAudit) Append(_ context.Context, _ domain.TenantID, _ *domain.AuditEvent) error {
 	if s.fn != nil {
 		s.fn()
 	}
 	return nil
 }
 
-func (s *stubAudit) ListRecent(context.Context, int) ([]domain.AuditEvent, error) {
+func (s *stubAudit) ListRecent(context.Context, domain.TenantID, int) ([]domain.AuditEvent, error) {
 	return nil, nil
 }

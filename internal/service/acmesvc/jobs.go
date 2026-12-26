@@ -16,43 +16,49 @@ import (
 const (
 	// maxAttempts for requested work spans about five days of backoff.
 	maxAttempts = 12
-	// busyDelay is the wait when another worker holds the request's lock.
+	// busyDelay is the wait when another worker holds the certificate's lock.
 	busyDelay = 5 * time.Minute
 )
 
 var (
-	// ErrNotFound means there is no such certificate request.
-	ErrNotFound = errors.New("cert request not found")
-	// ErrNotACME means the request is managed by hand.
-	ErrNotACME = errors.New("not an ACME request")
+	// ErrNotFound means there is no such certificate.
+	ErrNotFound = errors.New("certificate not found")
+	// ErrNotACME means the certificate is managed by hand.
+	ErrNotACME = errors.New("not an ACME certificate")
+	// ErrIssuerUnsupported means issuing through configured issuers is not built yet.
+	ErrIssuerUnsupported = errors.New("issuing through a configured issuer is not available yet")
 )
 
 // Enqueue queues an issue or renewal requested by the caller. If one is already waiting, such as
 // for a retry, it runs now instead. It returns [ErrInProgress] if one has started.
-func (s *Service) Enqueue(ctx context.Context, id uuid.UUID, kind domain.JobKind) (*domain.Job, error) {
-	if s == nil || s.Repo == nil || s.Jobs == nil {
+func (s *Service) Enqueue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, kind domain.JobKind) (*domain.Job, error) {
+	if s == nil || s.Store == nil {
 		return nil, errors.New("acme service not configured")
 	}
-	req, err := s.Repo.GetCertRequest(ctx, id)
+	repo := s.Store.Tenant(tenant)
+	cert, err := repo.GetCertificate(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if req == nil {
+	if cert == nil {
 		return nil, ErrNotFound
 	}
-	if req.ProviderKind != domain.ProviderKindACME {
+	if cert.ProviderKind != domain.ProviderKindACME {
 		return nil, ErrNotACME
 	}
-	latest, err := s.Repo.GetLatestIssuance(ctx, id)
+	if cert.IssuerID != nil {
+		return nil, ErrIssuerUnsupported
+	}
+	latest, err := repo.GetLatestVersion(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	j := &domain.Job{
 		Kind: kind, SubjectID: id, MaxAttempts: maxAttempts, RunAt: s.now(),
 		RequestedBy: auth.Actor(ctx), TraceParent: jobs.TraceParent(ctx),
-		Baseline: issuanceID(latest),
+		Baseline: versionID(latest),
 	}
-	if err := s.Jobs.EnqueueJob(ctx, j); err != nil {
+	if err := repo.EnqueueJob(ctx, j); err != nil {
 		if errors.Is(err, port.ErrJobRunning) {
 			return nil, ErrInProgress
 		}
@@ -64,7 +70,7 @@ func (s *Service) Enqueue(ctx context.Context, id uuid.UUID, kind domain.JobKind
 	return j, nil
 }
 
-func issuanceID(iss *domain.CertificateIssuance) string {
+func versionID(iss *domain.CertificateVersion) string {
 	if iss == nil {
 		return ""
 	}
@@ -72,7 +78,7 @@ func issuanceID(iss *domain.CertificateIssuance) string {
 }
 
 // JobHandlers returns the job kinds this service runs. defaultLead is how long before expiry to
-// renew when a request does not say.
+// renew when a certificate does not say.
 func (s *Service) JobHandlers(defaultLead time.Duration) map[domain.JobKind]jobs.Handler {
 	return map[domain.JobKind]jobs.Handler{
 		domain.JobCertIssue: func(ctx context.Context, j *domain.Job) error {
@@ -81,9 +87,9 @@ func (s *Service) JobHandlers(defaultLead time.Duration) map[domain.JobKind]jobs
 		domain.JobCertRenew: func(ctx context.Context, j *domain.Job) error {
 			return s.obtainOnce(ctx, j, true)
 		},
-		// Not retried here: the scheduler queues a new job when the request's backoff has passed.
+		// Not retried here: the scheduler queues a new job when the certificate's backoff has passed.
 		domain.JobCertRenewDue: func(ctx context.Context, j *domain.Job) error {
-			return s.RenewACMEIfDue(ctx, j.SubjectID, defaultLead)
+			return s.RenewACMEIfDue(ctx, j.TenantID, j.SubjectID, defaultLead)
 		},
 	}
 }
@@ -91,8 +97,8 @@ func (s *Service) JobHandlers(defaultLead time.Duration) map[domain.JobKind]jobs
 // obtainOnce makes a job safe to run again: a certificate newer than the job's baseline means an
 // earlier run succeeded, but its worker died or lost the job before saying so.
 func (s *Service) obtainOnce(ctx context.Context, j *domain.Job, renew bool) error {
-	err := s.runObtain(ctx, j.SubjectID, renew, func(_ *domain.CertRequest, latest *domain.CertificateIssuance) decision {
-		if issuanceID(latest) != j.Baseline {
+	err := s.runObtain(ctx, j.TenantID, j.SubjectID, renew, func(_ *domain.Certificate, latest *domain.CertificateVersion) decision {
+		if versionID(latest) != j.Baseline {
 			return alreadyDone
 		}
 		return proceed
@@ -106,14 +112,14 @@ func (s *Service) jobError(ctx context.Context, j *domain.Job, err error) error 
 		return nil
 	case errors.Is(err, ErrInProgress):
 		return jobs.Postpone(err, s.now().Add(busyDelay))
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNotACME):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNotACME), errors.Is(err, ErrIssuerUnsupported):
 		return jobs.Permanent(err)
 	}
-	// Follow the request's own backoff, which allows for the current certificate's expiry.
+	// Follow the certificate's own backoff, which allows for the current version's expiry.
 	// A time in the past belongs to an earlier failure, so the default backoff applies.
-	if req, rerr := s.Repo.GetCertRequest(ctx, j.SubjectID); rerr == nil && req != nil &&
-		req.RenewalNextAttemptAt != nil && req.RenewalNextAttemptAt.After(s.now()) {
-		return jobs.RetryAt(err, *req.RenewalNextAttemptAt)
+	if cert, rerr := s.Store.Tenant(j.TenantID).GetCertificate(ctx, j.SubjectID); rerr == nil && cert != nil &&
+		cert.RenewalNextAttemptAt != nil && cert.RenewalNextAttemptAt.After(s.now()) {
+		return jobs.RetryAt(err, *cert.RenewalNextAttemptAt)
 	}
 	return err
 }

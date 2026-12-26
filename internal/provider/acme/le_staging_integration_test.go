@@ -153,7 +153,7 @@ func TestIntegration_LEStaging_DNS01_Certificate(t *testing.T) {
 		t.Fatalf("order status %q, want %q", ready.Status, leacme.StatusReady)
 	}
 
-	csrReq := &domain.CertRequest{Domains: []string{domainName}}
+	csrReq := &domain.Certificate{Domains: []string{domainName}}
 	csrPEM, _, err := certcrypto.GenerateCSR(csrReq, "ec256")
 	if err != nil {
 		t.Fatal(err)

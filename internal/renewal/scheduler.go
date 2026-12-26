@@ -14,10 +14,11 @@ import (
 // jobRetention is how long finished jobs stay visible. The audit log is kept separately.
 const jobRetention = 30 * 24 * time.Hour
 
-// Scheduler periodically queues a job for each ACME certificate in its renewal window.
+// Scheduler periodically queues a job for each ACME certificate, of any tenant, in its renewal window.
 type Scheduler struct {
-	Repo   port.CertRequestRepository
-	Jobs   port.JobRepository
+	Repo   port.SystemRepository
+	Store  port.Stores
+	Jobs   port.JobRunner
 	Wake   func() // optional
 	Cfg    config.ACMEConfig
 	Policy Policy
@@ -27,7 +28,7 @@ type Scheduler struct {
 
 // Run blocks until ctx is cancelled, polling the store for renewal candidates.
 func (s *Scheduler) Run(ctx context.Context) {
-	if s == nil || s.Repo == nil || s.Jobs == nil {
+	if s == nil || s.Repo == nil || s.Store == nil || s.Jobs == nil {
 		return
 	}
 	lg := s.Logger
@@ -51,7 +52,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 }
 
 func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) {
-	rows, err := s.Repo.ListACMERenewalScanRows(ctx)
+	rows, err := s.Repo.ListRenewalCandidates(ctx)
 	if err != nil {
 		lg.Error("renewal scan", "error", err)
 		return
@@ -63,12 +64,12 @@ func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) 
 		if !domain.ShouldRenewACME(row, now, lead, staleBefore) {
 			continue
 		}
-		queued, err := s.Jobs.EnqueueJobIfNone(ctx, &domain.Job{
-			Kind: domain.JobCertRenewDue, SubjectID: row.RequestID, MaxAttempts: 1, RunAt: now,
+		queued, err := s.Store.Tenant(row.TenantID).EnqueueJobIfNone(ctx, &domain.Job{
+			Kind: domain.JobCertRenewDue, SubjectID: row.CertificateID, MaxAttempts: 1, RunAt: now,
 			RequestedBy: domain.ActorRenewalScheduler,
 		})
 		if err != nil {
-			lg.Error("queue renewal", "request_id", row.RequestID, "error", err)
+			lg.Error("queue renewal", "tenant_id", row.TenantID, "certificate_id", row.CertificateID, "error", err)
 		} else if queued && s.Wake != nil {
 			s.Wake()
 		}

@@ -33,14 +33,14 @@ type fakeIssuer struct {
 	err    error
 }
 
-func (f *fakeIssuer) Issue(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
+func (f *fakeIssuer) Issue(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
 	return f.issued, nil
 }
 
-func (f *fakeIssuer) Renew(ctx context.Context, req *domain.CertRequest) (*port.IssuedCertificate, error) {
+func (f *fakeIssuer) Renew(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
 	return f.Issue(ctx, req)
 }
 
@@ -72,7 +72,17 @@ func testECCertPEM(t *testing.T, fixed time.Time) (certPEM, keyPEM []byte, notAf
 	return certPEM, keyPEM, na
 }
 
-func testSQLiteStore(t *testing.T) (*sqlstore.Store, func()) {
+// testStore is a store together with the data of its default tenant.
+type testStore struct {
+	*sqlstore.Store
+	port.TenantStore
+}
+
+func perTenant(i port.Issuer) func(domain.TenantID) port.Issuer {
+	return func(domain.TenantID) port.Issuer { return i }
+}
+
+func testSQLiteStore(t *testing.T) (testStore, func()) {
 	t.Helper()
 	name := strings.ReplaceAll(t.Name(), "/", "_")
 	db, err := sqlstore.Open("sqlite", "file:"+name+"?mode=memory&cache=shared")
@@ -83,11 +93,11 @@ func testSQLiteStore(t *testing.T) (*sqlstore.Store, func()) {
 		t.Fatal(err)
 	}
 	st := sqlstore.New(db, "sqlite")
-	return st, func() { _ = db.Close() }
+	return testStore{st, st.Tenant(domain.DefaultTenant)}, func() { _ = db.Close() }
 }
 
-func acmeTestRequest(id uuid.UUID) *domain.CertRequest {
-	return &domain.CertRequest{
+func acmeTestRequest(id uuid.UUID) *domain.Certificate {
+	return &domain.Certificate{
 		ID:             id,
 		Name:           "t",
 		ProviderKind:   domain.ProviderKindACME,
@@ -100,8 +110,8 @@ func acmeTestRequest(id uuid.UUID) *domain.CertRequest {
 }
 
 func TestService_IssueACME_notConfigured(t *testing.T) {
-	s := &Service{Issuer: &fakeIssuer{}}
-	err := s.IssueACME(t.Context(), uuid.New())
+	s := &Service{Issuer: perTenant(&fakeIssuer{})}
+	err := s.IssueACME(t.Context(), domain.DefaultTenant, uuid.New())
 	if err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Fatalf("got %v", err)
 	}
@@ -113,19 +123,19 @@ func TestService_IssueACME_wrongProvider(t *testing.T) {
 	id := uuid.New()
 	req := acmeTestRequest(id)
 	req.ProviderKind = domain.ProviderKindManual
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+	if err := st.CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
 	certPEM, keyPEM, _ := testECCertPEM(t, now)
 	s := &Service{
-		Repo:   st,
-		Issuer: &fakeIssuer{issued: &port.IssuedCertificate{CertificatePEM: certPEM, PrivateKeyPEM: keyPEM}},
+		Store:  st,
+		Issuer: perTenant(&fakeIssuer{issued: &port.IssuedCertificate{CertificatePEM: certPEM, PrivateKeyPEM: keyPEM}}),
 		Audit:  &audit.Logger{Repo: st},
 		Clock:  fixedClock{t: now},
 	}
-	err := s.IssueACME(auth.WithActor(t.Context(), "op"), id)
-	if err == nil || !strings.Contains(err.Error(), "not an ACME request") {
+	err := s.IssueACME(auth.WithActor(t.Context(), "op"), domain.DefaultTenant, id)
+	if err == nil || !strings.Contains(err.Error(), "not an ACME certificate") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -135,21 +145,21 @@ func TestService_IssueACME_issuerError(t *testing.T) {
 	defer cleanup()
 	id := uuid.New()
 	req := acmeTestRequest(id)
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+	if err := st.CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
 	s := &Service{
-		Repo:   st,
-		Issuer: &fakeIssuer{err: errors.New("acme down")},
+		Store:  st,
+		Issuer: perTenant(&fakeIssuer{err: errors.New("acme down")}),
 		Audit:  &audit.Logger{Repo: st},
 		Clock:  fixedClock{t: now},
 	}
-	err := s.IssueACME(auth.WithActor(t.Context(), "op"), id)
+	err := s.IssueACME(auth.WithActor(t.Context(), "op"), domain.DefaultTenant, id)
 	if err == nil || err.Error() != "acme down" {
 		t.Fatalf("got %v", err)
 	}
-	got, _ := st.GetCertRequest(t.Context(), id)
+	got, _ := st.GetCertificate(t.Context(), id)
 	if got == nil || got.Status != domain.StatusFailed {
 		t.Fatalf("status %v", got)
 	}
@@ -160,29 +170,29 @@ func TestService_IssueACME_success(t *testing.T) {
 	defer cleanup()
 	id := uuid.New()
 	req := acmeTestRequest(id)
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+	if err := st.CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
 	certPEM, keyPEM, notAfter := testECCertPEM(t, now)
 	s := &Service{
-		Repo: st,
-		Issuer: &fakeIssuer{issued: &port.IssuedCertificate{
+		Store: st,
+		Issuer: perTenant(&fakeIssuer{issued: &port.IssuedCertificate{
 			CertificatePEM: certPEM,
 			PrivateKeyPEM:  keyPEM,
-		}},
+		}}),
 		Audit: &audit.Logger{Repo: st},
 		Clock: fixedClock{t: now},
 	}
 	ctx := auth.WithActor(t.Context(), "op")
-	if err := s.IssueACME(ctx, id); err != nil {
+	if err := s.IssueACME(ctx, domain.DefaultTenant, id); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.GetCertRequest(t.Context(), id)
+	got, err := st.GetCertificate(t.Context(), id)
 	if err != nil || got == nil || got.Status != domain.StatusIssued {
 		t.Fatalf("req %+v err %v", got, err)
 	}
-	iss, err := st.GetLatestIssuance(t.Context(), id)
+	iss, err := st.GetLatestVersion(t.Context(), id)
 	if err != nil || iss == nil {
 		t.Fatalf("issuance %+v err %v", iss, err)
 	}
@@ -196,29 +206,29 @@ func TestService_RenewACME_success(t *testing.T) {
 	defer cleanup()
 	id := uuid.New()
 	req := acmeTestRequest(id)
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+	if err := st.CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
 	certPEM, keyPEM, notAfter := testECCertPEM(t, now)
 	s := &Service{
-		Repo: st,
-		Issuer: &fakeIssuer{issued: &port.IssuedCertificate{
+		Store: st,
+		Issuer: perTenant(&fakeIssuer{issued: &port.IssuedCertificate{
 			CertificatePEM: certPEM,
 			PrivateKeyPEM:  keyPEM,
-		}},
+		}}),
 		Audit: &audit.Logger{Repo: st},
 		Clock: clock.Real{},
 	}
 	ctx := auth.WithActor(t.Context(), "renewal-scheduler")
-	if err := s.RenewACME(ctx, id); err != nil {
+	if err := s.RenewACME(ctx, domain.DefaultTenant, id); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := st.GetCertRequest(t.Context(), id)
+	got, _ := st.GetCertificate(t.Context(), id)
 	if got == nil || got.Status != domain.StatusIssued {
 		t.Fatalf("status %+v", got)
 	}
-	iss, err := st.GetLatestIssuance(t.Context(), id)
+	iss, err := st.GetLatestVersion(t.Context(), id)
 	if err != nil || iss == nil || !iss.NotAfter.Equal(notAfter.UTC()) {
 		t.Fatalf("issuance %+v err %v", iss, err)
 	}

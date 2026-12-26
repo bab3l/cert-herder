@@ -23,8 +23,8 @@ func TestAPI_jobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := sqlstore.New(db, "sqlite")
-	req := &domain.CertRequest{Name: "a", ProviderKind: domain.ProviderKindACME, Domains: []string{"a.test"}, Status: domain.StatusDraft}
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+	req := &domain.Certificate{Name: "a", ProviderKind: domain.ProviderKindACME, Domains: []string{"a.test"}, Status: domain.StatusDraft}
+	if err := st.CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	h := (&Handlers{Repo: st, Jobs: st, ACME: &acmesvc.Service{Repo: st, Jobs: st}}).Routes()
@@ -42,10 +42,10 @@ func TestAPI_jobs(t *testing.T) {
 		}
 		return w.Header()
 	}
-	base := "/cert-requests/" + req.ID.String()
+	base := "/certificates/" + req.ID.String()
 	var j, again, got jobDTO
 	hdr := do("POST", base+"/issue", http.StatusAccepted, &j)
-	if j.State != "queued" || j.Kind != "cert.issue" || j.CertRequestID != req.ID.String() || hdr.Get("Location") != "/api/v1/jobs/"+j.ID {
+	if j.State != "queued" || j.Kind != "cert.issue" || j.CertificateID != req.ID.String() || hdr.Get("Location") != "/api/v1/jobs/"+j.ID {
 		t.Fatalf("%+v %v", j, hdr)
 	}
 	do("POST", base+"/renew", http.StatusAccepted, &again)
@@ -59,8 +59,8 @@ func TestAPI_jobs(t *testing.T) {
 		t.Fatalf("%+v", list)
 	}
 	missing := uuid.NewString()
-	do("POST", "/cert-requests/"+missing+"/issue", http.StatusNotFound, nil)
-	do("GET", "/cert-requests/"+missing+"/jobs", http.StatusNotFound, nil)
+	do("POST", "/certificates/"+missing+"/issue", http.StatusNotFound, nil)
+	do("GET", "/certificates/"+missing+"/jobs", http.StatusNotFound, nil)
 	do("GET", "/jobs/"+missing, http.StatusNotFound, nil)
 	do("GET", "/jobs/x", http.StatusBadRequest, nil)
 }

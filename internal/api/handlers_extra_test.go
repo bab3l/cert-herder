@@ -31,13 +31,13 @@ func apiTestStore(t *testing.T) *sqlstore.Store {
 	return sqlstore.New(db, "sqlite")
 }
 
-func TestHandlers_createCertRequest_validation(t *testing.T) {
+func TestHandlers_createCertificate_validation(t *testing.T) {
 	st := apiTestStore(t)
 	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: manual.NewSQLBacked(st)}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
 
-	res, err := http.Post(srv.URL+"/cert-requests", "application/json", strings.NewReader(`{}`))
+	res, err := http.Post(srv.URL+"/certificates", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestHandlers_createCertRequest_validation(t *testing.T) {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 
-	res2, err := http.Post(srv.URL+"/cert-requests", "application/json", strings.NewReader(
+	res2, err := http.Post(srv.URL+"/certificates", "application/json", strings.NewReader(
 		`{"name":"n","provider_kind":"bogus","domains":["x"]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -57,14 +57,14 @@ func TestHandlers_createCertRequest_validation(t *testing.T) {
 	}
 }
 
-func TestHandlers_getCertRequest(t *testing.T) {
+func TestHandlers_getCertificate(t *testing.T) {
 	st := apiTestStore(t)
 	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
 
 	id := uuid.New()
-	res, err := http.Get(srv.URL + "/cert-requests/" + id.String())
+	res, err := http.Get(srv.URL + "/certificates/" + id.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestHandlers_getCertRequest(t *testing.T) {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 
-	res2, err := http.Get(srv.URL + "/cert-requests/not-a-uuid")
+	res2, err := http.Get(srv.URL + "/certificates/not-a-uuid")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,20 +85,20 @@ func TestHandlers_getCertRequest(t *testing.T) {
 
 func TestHandlers_generateCSR(t *testing.T) {
 	st := apiTestStore(t)
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		Name:         "m",
 		ProviderKind: domain.ProviderKindManual,
 		Domains:      []string{"csr.example"},
 		Status:       domain.StatusDraft,
 	}
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+	if err := st.CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: manual.NewSQLBacked(st)}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
 
-	res, err := http.Post(srv.URL+"/cert-requests/"+req.ID.String()+"/csr", "application/json",
+	res, err := http.Post(srv.URL+"/certificates/"+req.ID.String()+"/csr", "application/json",
 		strings.NewReader(`{"key_type":"ec256"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -119,19 +119,19 @@ func TestHandlers_generateCSR(t *testing.T) {
 
 func TestHandlers_generateCSR_wrongProvider(t *testing.T) {
 	st := apiTestStore(t)
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		Name:         "a",
 		ProviderKind: domain.ProviderKindACME,
 		Domains:      []string{"a.com"},
 		Status:       domain.StatusDraft,
 	}
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+	if err := st.CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: manual.NewSQLBacked(st)}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
-	res, err := http.Post(srv.URL+"/cert-requests/"+req.ID.String()+"/csr", "application/json", nil)
+	res, err := http.Post(srv.URL+"/certificates/"+req.ID.String()+"/csr", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,19 +143,19 @@ func TestHandlers_generateCSR_wrongProvider(t *testing.T) {
 
 func TestHandlers_generateCSR_noManualService(t *testing.T) {
 	st := apiTestStore(t)
-	req := &domain.CertRequest{
+	req := &domain.Certificate{
 		Name:         "m",
 		ProviderKind: domain.ProviderKindManual,
 		Domains:      []string{"x.com"},
 		Status:       domain.StatusDraft,
 	}
-	if err := st.CreateCertRequest(t.Context(), req); err != nil {
+	if err := st.CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: nil}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
-	res, err := http.Post(srv.URL+"/cert-requests/"+req.ID.String()+"/csr", "application/json", nil)
+	res, err := http.Post(srv.URL+"/certificates/"+req.ID.String()+"/csr", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestHandlers_invalidJSON(t *testing.T) {
 	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
-	res, err := http.Post(srv.URL+"/cert-requests", "application/json", strings.NewReader(`{`))
+	res, err := http.Post(srv.URL+"/certificates", "application/json", strings.NewReader(`{`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestHandlers_invalidJSON(t *testing.T) {
 
 func Test_toDTO(t *testing.T) {
 	id := uuid.New()
-	c := domain.CertRequest{
+	c := domain.Certificate{
 		ID: id, Name: "n", ProviderKind: domain.ProviderKindManual,
 		Domains: []string{"d"}, Status: domain.StatusDraft,
 	}
@@ -204,14 +204,14 @@ func Test_writeJSON(t *testing.T) {
 	}
 }
 
-func TestHandlers_createCertRequest_renewalFields(t *testing.T) {
+func TestHandlers_createCertificate_renewalFields(t *testing.T) {
 	st := apiTestStore(t)
 	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: manual.NewSQLBacked(st)}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
 	post := func(body string) int {
 		t.Helper()
-		res, err := http.Post(srv.URL+"/cert-requests", "application/json", strings.NewReader(body))
+		res, err := http.Post(srv.URL+"/certificates", "application/json", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +224,7 @@ func TestHandlers_createCertRequest_renewalFields(t *testing.T) {
 	if got := post(`{"name":"off","provider_kind":"acme","domains":["x"],"renewal_enabled":false}`); got != http.StatusCreated {
 		t.Fatalf("status %d", got)
 	}
-	list, err := st.ListCertRequests(t.Context())
+	list, err := st.ListCertificates(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
