@@ -19,6 +19,7 @@ func (e InvalidError) Error() string { return string(e) }
 func invalidf(format string, args ...any) error { return InvalidError(fmt.Sprintf(format, args...)) }
 
 const (
+	maxName     = 253 // the longest DNS name
 	maxText     = 4096
 	maxPEM      = 256 << 10
 	maxItems    = 100
@@ -26,7 +27,7 @@ const (
 )
 
 var (
-	objectName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+	objectName  = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
 	hostName    = regexp.MustCompile(`^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$`)
 	namePattern = regexp.MustCompile(`^[a-z0-9_.:*-]{1,253}$`)
 	hostedZone  = regexp.MustCompile(`^[A-Z0-9]{1,32}$`)
@@ -35,10 +36,11 @@ var (
 	pathSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 )
 
-// CheckObjectName allows names that are safe as one segment of a delivery path.
+// CheckObjectName allows names that fit in one segment of a delivery path, where a leading "*." is
+// written as "_wildcard.".
 func CheckObjectName(s string) error {
-	if !objectName.MatchString(s) {
-		return invalidf("name must have 1 to 100 letters, digits, dots, dashes or underscores, and start with a letter or digit")
+	if len(s) > maxName || !objectName.MatchString(s) || strings.HasPrefix(s, "_wildcard.") {
+		return invalidf("name must have 1 to %d letters, digits, dots, dashes or underscores, with single dots only between other characters; it may start with *. but not with _wildcard.", maxName)
 	}
 	return nil
 }

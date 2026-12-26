@@ -15,6 +15,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
+	"github.com/cert-herder/cert-herder/internal/storage"
 )
 
 const resourceCertificate = "certificate"
@@ -40,16 +41,19 @@ type certificateInput struct {
 type certificateDTO struct {
 	ID string `json:"id"`
 	certificateInput
-	Status        string      `json:"status"`
-	Source        string      `json:"source"`
-	KeyExposed    bool        `json:"key_exposed"`
-	CreatedAt     string      `json:"created_at"`
-	UpdatedAt     string      `json:"updated_at"`
-	LatestVersion *versionDTO `json:"latest_version,omitempty"`
+	Status     string `json:"status"`
+	Source     string `json:"source"`
+	KeyExposed bool   `json:"key_exposed"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
+	// DeliveryPaths says where the certificate goes, by destination ID.
+	DeliveryPaths map[string]string `json:"delivery_paths,omitempty"`
+	LatestVersion *versionDTO       `json:"latest_version,omitempty"`
 }
 
 type versionDTO struct {
 	ID             string  `json:"id"`
+	Sequence       int64   `json:"sequence"`
 	NotBefore      string  `json:"not_before"`
 	NotAfter       string  `json:"not_after"`
 	Fingerprint    string  `json:"fingerprint,omitempty"`
@@ -66,7 +70,7 @@ func toInput(c domain.Certificate) certificateInput {
 		Name: c.Name, ProviderKind: string(c.ProviderKind), ACMEProvider: string(c.ACMEProvider), CustomACMEURL: c.CustomACMEURL,
 		ChallengeType: string(c.ChallengeType), Domains: slices.Clone(c.Domains), Metadata: c.Metadata,
 		ConsumerID: clonePtr(c.ConsumerID), ProfileID: clonePtr(c.ProfileID), IssuerID: clonePtr(c.IssuerID),
-		DestinationIDs: append([]uuid.UUID{}, c.DestinationIDs...), RenewalEnabled: c.RenewalEnabled,
+		DestinationIDs: mapSlice(c.Destinations, func(d domain.CertificateDestination) uuid.UUID { return d.ID }), RenewalEnabled: c.RenewalEnabled,
 		SunsetAt: formatTimePtr(c.SunsetAt), RenewalLeadSeconds: clonePtr(c.RenewalLeadSeconds),
 	}
 }
@@ -81,15 +85,19 @@ func clonePtr[T any](p *T) *T {
 }
 
 func toDTO(c domain.Certificate) certificateDTO {
+	paths := map[string]string{}
+	for _, d := range c.Destinations {
+		paths[d.ID.String()] = d.Path
+	}
 	return certificateDTO{
 		ID: c.ID.String(), certificateInput: toInput(c), Status: string(c.Status), Source: string(c.Source), KeyExposed: c.KeyExposed,
-		CreatedAt: formatTime(c.CreatedAt), UpdatedAt: formatTime(c.UpdatedAt),
+		CreatedAt: formatTime(c.CreatedAt), UpdatedAt: formatTime(c.UpdatedAt), DeliveryPaths: paths,
 	}
 }
 
 func toVersionDTO(v domain.CertificateVersion) versionDTO {
 	return versionDTO{
-		ID: v.ID.String(), NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter), Fingerprint: v.Fingerprint,
+		ID: v.ID.String(), Sequence: v.Sequence, NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter), Fingerprint: v.Fingerprint,
 		Serial: v.Serial, RenewAfter: formatTimePtr(v.RenewAfter), HasPrivateKey: v.HasPrivateKey, CreatedAt: formatTime(v.CreatedAt),
 	}
 }
@@ -162,27 +170,16 @@ func (h *Handlers) apply(c *call, in certificateInput, cert *domain.Certificate)
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(in.DestinationIDs, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 
 	cert.Name, cert.ProviderKind, cert.ACMEProvider = in.Name, domain.ProviderKind(in.ProviderKind), domain.ACMEProviderName(in.ACMEProvider)
 	cert.CustomACMEURL, cert.ChallengeType = in.CustomACMEURL, domain.ChallengeType(in.ChallengeType)
 	cert.Domains, cert.Metadata = domains, in.Metadata
 	cert.ConsumerID, cert.ProfileID, cert.IssuerID = in.ConsumerID, in.ProfileID, in.IssuerID
-	cert.DestinationIDs = slices.Compact(in.DestinationIDs)
 	cert.RenewalEnabled, cert.SunsetAt, cert.RenewalLeadSeconds = in.RenewalEnabled, sunset, in.RenewalLeadSeconds
 	if err := cert.ValidateSettings(h.DevMode); err != nil {
 		return err
 	}
-	if policy {
-		return checkPolicy(c, cert)
-	}
-	return nil
-}
-
-func checkPolicy(c *call, cert *domain.Certificate) error {
 	var consumer *domain.Consumer
-	var profile *domain.Profile
-	var err error
 	if cert.ConsumerID != nil {
 		if consumer, err = c.store.GetConsumer(c.Context(), *cert.ConsumerID); err != nil {
 			return err
@@ -191,6 +188,61 @@ func checkPolicy(c *call, cert *domain.Certificate) error {
 			return port.ErrBadReference
 		}
 	}
+	if policy {
+		if err := checkPolicy(c, cert, consumer); err != nil {
+			return err
+		}
+	}
+	return h.setDestinations(c, cert, consumer, uniqueIDs(in.DestinationIDs))
+}
+
+// setDestinations works out where the certificate goes at each destination.
+func (h *Handlers) setDestinations(c *call, cert *domain.Certificate, consumer *domain.Consumer, ids []uuid.UUID) error {
+	cert.Destinations = nil
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := domain.CheckObjectName(cert.Name); err != nil {
+		return domain.InvalidError("rename the certificate before adding destinations: " + err.Error())
+	}
+	if cert.ID == uuid.Nil {
+		cert.ID = uuid.New() // may be part of the path
+	}
+	tenant, err := h.Tenants.GetTenant(c.Context(), c.caller.TenantID)
+	if err != nil {
+		return err
+	}
+	if tenant == nil {
+		return port.ErrNotFound
+	}
+	values := storage.PathValues{Tenant: tenant.Name, Name: cert.Name, CertificateID: cert.ID}
+	if consumer != nil {
+		values.Consumer = consumer.Name
+	}
+	for _, id := range ids {
+		d, err := c.store.GetDestination(c.Context(), id)
+		if err != nil {
+			return err
+		}
+		if d == nil {
+			return port.ErrBadReference
+		}
+		settings, err := destinationSettings(d)
+		if err != nil {
+			return err
+		}
+		path, err := storage.ExpandPath(settings.Config.PathTemplate, values)
+		if err != nil {
+			return domain.InvalidError("destination " + d.Name + ": " + err.Error())
+		}
+		cert.Destinations = append(cert.Destinations, domain.CertificateDestination{ID: id, Path: path})
+	}
+	return nil
+}
+
+func checkPolicy(c *call, cert *domain.Certificate, consumer *domain.Consumer) error {
+	var profile *domain.Profile
+	var err error
 	if cert.ProfileID != nil {
 		if profile, err = c.store.GetProfile(c.Context(), *cert.ProfileID); err != nil {
 			return err

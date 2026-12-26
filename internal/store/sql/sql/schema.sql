@@ -110,6 +110,7 @@ CREATE TABLE certificates (
     tenant_id TEXT NOT NULL REFERENCES tenants (id),
     id TEXT NOT NULL,
     name TEXT NOT NULL,
+    name_conflict TEXT NOT NULL DEFAULT '',
     provider_kind TEXT NOT NULL,
     acme_provider TEXT,
     custom_acme_url TEXT,
@@ -136,7 +137,9 @@ CREATE TABLE certificates (
     FOREIGN KEY (tenant_id, issuer_id) REFERENCES issuers (tenant_id, id)
 );
 
-CREATE INDEX idx_certificates_consumer ON certificates (tenant_id, consumer_id);
+-- Names are unique for each consumer, and among certificates without one. Older versions did not ensure
+-- that: a certificate whose name was already taken has its own ID in name_conflict until it is renamed.
+CREATE UNIQUE INDEX idx_certificates_name ON certificates (tenant_id, COALESCE(consumer_id, ''), name, name_conflict);
 
 -- fingerprint is the lower-case hex SHA-256 of the leaf's DER bytes and serial its lower-case hex serial
 -- number; both are empty if the leaf cannot be parsed. renew_after is when the CA suggests renewing.
@@ -144,6 +147,7 @@ CREATE TABLE certificate_versions (
     tenant_id TEXT NOT NULL,
     id TEXT NOT NULL,
     certificate_id TEXT NOT NULL,
+    sequence BIGINT NOT NULL,
     not_before TEXT NOT NULL,
     not_after TEXT NOT NULL,
     leaf_pem TEXT NOT NULL,
@@ -158,16 +162,18 @@ CREATE TABLE certificate_versions (
     renew_after BIGINT,
     created_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, certificate_id, sequence),
     FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE
 );
 
-CREATE INDEX idx_versions_certificate_created ON certificate_versions (tenant_id, certificate_id, created_at DESC);
 
 CREATE TABLE certificate_destinations (
     tenant_id TEXT NOT NULL,
     certificate_id TEXT NOT NULL,
     destination_id TEXT NOT NULL,
+    path TEXT NOT NULL,
     PRIMARY KEY (tenant_id, certificate_id, destination_id),
+    UNIQUE (tenant_id, destination_id, path),
     FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, destination_id) REFERENCES destinations (tenant_id, id)
 );
@@ -177,7 +183,7 @@ CREATE TABLE deliveries (
     id TEXT NOT NULL,
     version_id TEXT NOT NULL,
     destination_id TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('pending', 'delivered', 'failed', 'drifted')),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'delivered', 'failed', 'drifted', 'superseded')),
     revision TEXT NOT NULL,
     last_error TEXT NOT NULL,
     delivered_at BIGINT,

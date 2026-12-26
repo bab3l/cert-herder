@@ -9,6 +9,17 @@ import (
 	"context"
 )
 
+const getTenant = `-- name: GetTenant :one
+SELECT id, name, created_at FROM tenants WHERE id = ?1
+`
+
+func (q *Queries) GetTenant(ctx context.Context, id string) (Tenant, error) {
+	row := q.db.QueryRowContext(ctx, getTenant, id)
+	var i Tenant
+	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	return i, err
+}
+
 const insertTenant = `-- name: InsertTenant :exec
 INSERT INTO tenants (id, name, created_at)
 VALUES (?1, ?2, ?3)

@@ -88,6 +88,17 @@ func (q *Queries) ClaimCertificateRenewal(ctx context.Context, arg ClaimCertific
 	return result.RowsAffected()
 }
 
+const countNameConflicts = `-- name: CountNameConflicts :one
+SELECT COUNT(*) FROM certificates WHERE name_conflict <> ''
+`
+
+func (q *Queries) CountNameConflicts(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countNameConflicts)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteCertificate = `-- name: DeleteCertificate :execrows
 DELETE FROM certificates WHERE tenant_id = ?1 AND id = ?2
 `
@@ -155,7 +166,7 @@ func (q *Queries) FinishCertificateRenewal(ctx context.Context, arg FinishCertif
 }
 
 const getCertificate = `-- name: GetCertificate :one
-SELECT tenant_id, id, name, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json, consumer_id, profile_id, issuer_id, source, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at, renewal_failures, renewal_next_attempt_at, created_at, updated_at FROM certificates WHERE tenant_id = ?1 AND id = ?2
+SELECT tenant_id, id, name, name_conflict, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json, consumer_id, profile_id, issuer_id, source, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at, renewal_failures, renewal_next_attempt_at, created_at, updated_at FROM certificates WHERE tenant_id = ?1 AND id = ?2
 `
 
 type GetCertificateParams struct {
@@ -170,6 +181,7 @@ func (q *Queries) GetCertificate(ctx context.Context, arg GetCertificateParams) 
 		&i.TenantID,
 		&i.ID,
 		&i.Name,
+		&i.NameConflict,
 		&i.ProviderKind,
 		&i.AcmeProvider,
 		&i.CustomAcmeUrl,
@@ -249,29 +261,36 @@ func (q *Queries) InsertCertificate(ctx context.Context, arg InsertCertificatePa
 }
 
 const insertCertificateDestination = `-- name: InsertCertificateDestination :exec
-INSERT INTO certificate_destinations (tenant_id, certificate_id, destination_id)
-VALUES (?1, ?2, ?3)
+INSERT INTO certificate_destinations (tenant_id, certificate_id, destination_id, path)
+VALUES (?1, ?2, ?3, ?4)
 `
 
 type InsertCertificateDestinationParams struct {
 	TenantID      string
 	CertificateID string
 	DestinationID string
+	Path          string
 }
 
 func (q *Queries) InsertCertificateDestination(ctx context.Context, arg InsertCertificateDestinationParams) error {
-	_, err := q.db.ExecContext(ctx, insertCertificateDestination, arg.TenantID, arg.CertificateID, arg.DestinationID)
+	_, err := q.db.ExecContext(ctx, insertCertificateDestination,
+		arg.TenantID,
+		arg.CertificateID,
+		arg.DestinationID,
+		arg.Path,
+	)
 	return err
 }
 
 const listCertificateDestinations = `-- name: ListCertificateDestinations :many
-SELECT certificate_id, destination_id FROM certificate_destinations
+SELECT certificate_id, destination_id, path FROM certificate_destinations
 WHERE tenant_id = ?1 ORDER BY certificate_id, destination_id
 `
 
 type ListCertificateDestinationsRow struct {
 	CertificateID string
 	DestinationID string
+	Path          string
 }
 
 func (q *Queries) ListCertificateDestinations(ctx context.Context, tenantID string) ([]ListCertificateDestinationsRow, error) {
@@ -283,7 +302,7 @@ func (q *Queries) ListCertificateDestinations(ctx context.Context, tenantID stri
 	items := []ListCertificateDestinationsRow{}
 	for rows.Next() {
 		var i ListCertificateDestinationsRow
-		if err := rows.Scan(&i.CertificateID, &i.DestinationID); err != nil {
+		if err := rows.Scan(&i.CertificateID, &i.DestinationID, &i.Path); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -298,7 +317,7 @@ func (q *Queries) ListCertificateDestinations(ctx context.Context, tenantID stri
 }
 
 const listCertificates = `-- name: ListCertificates :many
-SELECT tenant_id, id, name, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json, consumer_id, profile_id, issuer_id, source, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at, renewal_failures, renewal_next_attempt_at, created_at, updated_at FROM certificates WHERE tenant_id = ?1 ORDER BY created_at DESC
+SELECT tenant_id, id, name, name_conflict, provider_kind, acme_provider, custom_acme_url, challenge_type, status, domains_json, metadata_json, consumer_id, profile_id, issuer_id, source, key_exposed, renewal_enabled, sunset_at, renewal_lead_seconds, renewal_started_at, renewal_failures, renewal_next_attempt_at, created_at, updated_at FROM certificates WHERE tenant_id = ?1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListCertificates(ctx context.Context, tenantID string) ([]Certificate, error) {
@@ -314,6 +333,7 @@ func (q *Queries) ListCertificates(ctx context.Context, tenantID string) ([]Cert
 			&i.TenantID,
 			&i.ID,
 			&i.Name,
+			&i.NameConflict,
 			&i.ProviderKind,
 			&i.AcmeProvider,
 			&i.CustomAcmeUrl,
@@ -349,7 +369,7 @@ func (q *Queries) ListCertificates(ctx context.Context, tenantID string) ([]Cert
 }
 
 const listDestinationsOfCertificate = `-- name: ListDestinationsOfCertificate :many
-SELECT destination_id FROM certificate_destinations
+SELECT destination_id, path FROM certificate_destinations
 WHERE tenant_id = ?1 AND certificate_id = ?2 ORDER BY destination_id
 `
 
@@ -358,19 +378,24 @@ type ListDestinationsOfCertificateParams struct {
 	CertificateID string
 }
 
-func (q *Queries) ListDestinationsOfCertificate(ctx context.Context, arg ListDestinationsOfCertificateParams) ([]string, error) {
+type ListDestinationsOfCertificateRow struct {
+	DestinationID string
+	Path          string
+}
+
+func (q *Queries) ListDestinationsOfCertificate(ctx context.Context, arg ListDestinationsOfCertificateParams) ([]ListDestinationsOfCertificateRow, error) {
 	rows, err := q.db.QueryContext(ctx, listDestinationsOfCertificate, arg.TenantID, arg.CertificateID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []string{}
+	items := []ListDestinationsOfCertificateRow{}
 	for rows.Next() {
-		var destination_id string
-		if err := rows.Scan(&destination_id); err != nil {
+		var i ListDestinationsOfCertificateRow
+		if err := rows.Scan(&i.DestinationID, &i.Path); err != nil {
 			return nil, err
 		}
-		items = append(items, destination_id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -387,10 +412,10 @@ SELECT c.tenant_id, c.id, c.sunset_at, c.renewal_lead_seconds, c.renewal_started
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
 INNER JOIN (
-    SELECT tenant_id, certificate_id, MAX(created_at) AS max_created
+    SELECT tenant_id, certificate_id, MAX(sequence) AS max_sequence
     FROM certificate_versions
     GROUP BY tenant_id, certificate_id
-) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_created = v.created_at
+) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_sequence = v.sequence
 WHERE c.provider_kind = 'acme'
   AND c.issuer_id IS NULL
   AND c.renewal_enabled = 1
@@ -440,6 +465,24 @@ func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandi
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockCertificate = `-- name: LockCertificate :execrows
+UPDATE certificates SET name = name WHERE tenant_id = ?1 AND id = ?2
+`
+
+type LockCertificateParams struct {
+	TenantID string
+	ID       string
+}
+
+// Makes other transactions that do the same wait until this one ends.
+func (q *Queries) LockCertificate(ctx context.Context, arg LockCertificateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, lockCertificate, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setCertificateStatus = `-- name: SetCertificateStatus :execrows
@@ -516,14 +559,17 @@ func (q *Queries) TenantCertificateStats(ctx context.Context, tenantID string) (
 
 const updateCertificate = `-- name: UpdateCertificate :execrows
 UPDATE certificates SET
+    name_conflict = CASE
+        WHEN name = ?1 AND COALESCE(consumer_id, '') = COALESCE(?2, '') THEN name_conflict
+        ELSE '' END,
     name = ?1,
-    provider_kind = ?2,
-    acme_provider = ?3,
-    custom_acme_url = ?4,
-    challenge_type = ?5,
-    domains_json = ?6,
-    metadata_json = ?7,
-    consumer_id = ?8,
+    provider_kind = ?3,
+    acme_provider = ?4,
+    custom_acme_url = ?5,
+    challenge_type = ?6,
+    domains_json = ?7,
+    metadata_json = ?8,
+    consumer_id = ?2,
     profile_id = ?9,
     issuer_id = ?10,
     key_exposed = ?11,
@@ -536,13 +582,13 @@ WHERE tenant_id = ?16 AND id = ?17
 
 type UpdateCertificateParams struct {
 	Name               string
+	ConsumerID         sql.NullString
 	ProviderKind       string
 	AcmeProvider       sql.NullString
 	CustomAcmeUrl      sql.NullString
 	ChallengeType      sql.NullString
 	DomainsJson        string
 	MetadataJson       sql.NullString
-	ConsumerID         sql.NullString
 	ProfileID          sql.NullString
 	IssuerID           sql.NullString
 	KeyExposed         int64
@@ -557,13 +603,13 @@ type UpdateCertificateParams struct {
 func (q *Queries) UpdateCertificate(ctx context.Context, arg UpdateCertificateParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateCertificate,
 		arg.Name,
+		arg.ConsumerID,
 		arg.ProviderKind,
 		arg.AcmeProvider,
 		arg.CustomAcmeUrl,
 		arg.ChallengeType,
 		arg.DomainsJson,
 		arg.MetadataJson,
-		arg.ConsumerID,
 		arg.ProfileID,
 		arg.IssuerID,
 		arg.KeyExposed,

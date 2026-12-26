@@ -150,6 +150,7 @@ type CredentialValidator interface {
 
 // TenantRepository manages tenants themselves.
 type TenantRepository interface {
+	GetTenant(ctx context.Context, id domain.TenantID) (*domain.Tenant, error)
 	ListTenants(ctx context.Context) ([]domain.Tenant, error)
 	CreateTenant(ctx context.Context, t *domain.Tenant) error
 }

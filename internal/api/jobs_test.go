@@ -9,25 +9,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
 func TestAPI_jobs(t *testing.T) {
-	db, err := sqlstore.Open("sqlite", "file:TestAPI_jobs?mode=memory&cache=shared")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
-	st := sqlstore.New(db, "sqlite")
+	st := apiTestStore(t)
 	req := &domain.Certificate{Name: "a", ProviderKind: domain.ProviderKindACME, Domains: []string{"a.test"}, Status: domain.StatusDraft}
-	if err := st.CreateCertificate(t.Context(), req); err != nil {
+	if err := st.Tenant(domain.DefaultTenant).CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	h := (&Handlers{Repo: st, Jobs: st, ACME: &acmesvc.Service{Repo: st, Jobs: st}}).Routes()
+	h := serve(t, st).Config.Handler
 	do := func(method, path string, want int, out any) http.Header {
 		t.Helper()
 		w := httptest.NewRecorder()

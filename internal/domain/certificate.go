@@ -34,11 +34,11 @@ type Certificate struct {
 	Status   CertificateStatus
 	Metadata map[string]string
 
-	ConsumerID     *uuid.UUID
-	ProfileID      *uuid.UUID
-	IssuerID       *uuid.UUID // nil uses the ACME settings above and the environment
-	DestinationIDs []uuid.UUID
-	Source         CertificateSource
+	ConsumerID   *uuid.UUID
+	ProfileID    *uuid.UUID
+	IssuerID     *uuid.UUID // nil uses the ACME settings above and the environment
+	Destinations []CertificateDestination
+	Source       CertificateSource
 	// KeyExposed marks a private key that others may have, such as one that was kept in Git.
 	KeyExposed bool
 
@@ -52,6 +52,15 @@ type Certificate struct {
 	RenewalStartedAt     *time.Time
 	RenewalFailures      int
 	RenewalNextAttemptAt *time.Time
+}
+
+// CertificateDestination links a certificate to a destination.
+type CertificateDestination struct {
+	ID uuid.UUID
+	// Path is where the certificate goes, expanded from the destination's template when the certificate
+	// was saved. No other certificate has the same path there. Deliver to this path, rather than
+	// expanding the template again.
+	Path string
 }
 
 // ValidateSettings checks everything except the names, which certificates created by older versions
@@ -70,7 +79,7 @@ func (c *Certificate) ValidateSettings(dev bool) error {
 			return err
 		}
 	}
-	if len(c.DestinationIDs) > maxItems || len(c.Metadata) > maxItems {
+	if len(c.Destinations) > maxItems || len(c.Metadata) > maxItems {
 		return invalidf("at most %d destinations and metadata entries are allowed", maxItems)
 	}
 	return checkSeconds("renewal_lead_seconds", c.RenewalLeadSeconds)
@@ -91,6 +100,8 @@ type CertificateVersion struct {
 	// serial number. The store fills them in.
 	Fingerprint string
 	Serial      string
+	// Sequence numbers the versions of one certificate from 1. The store assigns it.
+	Sequence int64
 	// RenewAfter is when the CA suggests renewing (ARI), if it does.
 	RenewAfter    *time.Time
 	ProviderKind  ProviderKind

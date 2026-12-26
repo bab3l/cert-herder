@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -153,12 +152,12 @@ func (h *Handlers) createTenantCredential(c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
-	list, err := h.Tenants.ListTenants(c.Context())
+	id := domain.TenantID(chi.URLParam(c.Request, "id"))
+	t, err := h.Tenants.GetTenant(c.Context(), id)
 	if err != nil {
 		return err
 	}
-	id := domain.TenantID(chi.URLParam(c.Request, "id"))
-	if !slices.ContainsFunc(list, func(t domain.Tenant) bool { return t.ID == id }) {
+	if t == nil {
 		return apierr.ErrNotFound
 	}
 	_ = h.audit(c, domain.AuditCredentialCreate, "tenant", string(id), map[string]string{"name": in.Name})

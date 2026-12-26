@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,13 +44,13 @@ func (t *tenantStore) ListCertificates(ctx context.Context) ([]domain.Certificat
 		return nil, err
 	}
 	var p reader
-	byCert := map[uuid.UUID][]uuid.UUID{}
+	byCert := map[uuid.UUID][]domain.CertificateDestination{}
 	for _, l := range links {
 		id := p.id(l.CertificateID)
-		byCert[id] = append(byCert[id], p.id(l.DestinationID))
+		byCert[id] = append(byCert[id], domain.CertificateDestination{ID: p.id(l.DestinationID), Path: l.Path})
 	}
 	for i := range list {
-		list[i].DestinationIDs = byCert[list[i].ID]
+		list[i].Destinations = byCert[list[i].ID]
 	}
 	return list, p.err
 }
@@ -60,13 +61,13 @@ func (t *tenantStore) GetCertificate(ctx context.Context, id uuid.UUID) (*domain
 	if c == nil || err != nil {
 		return nil, err
 	}
-	ids, err := t.q.ListDestinationsOfCertificate(ctx, sqlcgen.ListDestinationsOfCertificateParams{TenantID: t.tenant, CertificateID: id.String()})
+	links, err := t.q.ListDestinationsOfCertificate(ctx, sqlcgen.ListDestinationsOfCertificateParams{TenantID: t.tenant, CertificateID: id.String()})
 	if err != nil {
 		return nil, err
 	}
 	var p reader
-	for _, d := range ids {
-		c.DestinationIDs = append(c.DestinationIDs, p.id(d))
+	for _, l := range links {
+		c.Destinations = append(c.Destinations, domain.CertificateDestination{ID: p.id(l.DestinationID), Path: l.Path})
 	}
 	return c, p.err
 }
@@ -133,10 +134,12 @@ func (t *tenantStore) UpdateCertificate(ctx context.Context, c *domain.Certifica
 }
 
 func (t *tenantStore) insertDestinations(ctx context.Context, q *sqlcgen.Queries, c *domain.Certificate) error {
-	for _, d := range c.DestinationIDs {
+	for _, d := range c.Destinations {
 		if err := q.InsertCertificateDestination(ctx, sqlcgen.InsertCertificateDestinationParams{
-			TenantID: t.tenant, CertificateID: c.ID.String(), DestinationID: d.String(),
-		}); err != nil {
+			TenantID: t.tenant, CertificateID: c.ID.String(), DestinationID: d.ID.String(), Path: d.Path,
+		}); isUniqueError(err) {
+			return fmt.Errorf("%w: another certificate has the path %s at this destination", port.ErrExists, d.Path)
+		} else if err != nil {
 			return writeError(err)
 		}
 	}
@@ -225,7 +228,7 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 	return domain.CertificateVersion{
 		ID: p.id(r.ID), CertificateID: p.id(r.CertificateID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
 		LeafPEM: []byte(r.LeafPem), ChainPEM: []byte(r.ChainPem), HasPrivateKey: r.PrivateKeyPem != "",
-		Fingerprint: r.Fingerprint, Serial: r.Serial, RenewAfter: fromNullMillis(r.RenewAfter),
+		Fingerprint: r.Fingerprint, Serial: r.Serial, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter),
 		ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 		CustomACMEURL: r.CustomAcmeUrl.String, ChallengeType: domain.ChallengeType(r.ChallengeType.String),
 		CreatedAt: p.time(r.CreatedAt),
@@ -243,14 +246,28 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 	}
 	v.HasPrivateKey = key != ""
 	v.Fingerprint, v.Serial = domain.LeafIdentity(v.LeafPEM)
-	return writeError(t.q.InsertCertificateVersion(ctx, sqlcgen.InsertCertificateVersionParams{
-		TenantID: t.tenant, ID: id, CertificateID: v.CertificateID.String(),
-		NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter),
-		LeafPem: string(v.LeafPEM), ChainPem: string(v.ChainPEM), PrivateKeyPem: key,
-		ProviderKind: string(v.ProviderKind), AcmeProvider: nullString(string(v.ACMEProvider)),
-		CustomAcmeUrl: nullString(v.CustomACMEURL), ChallengeType: nullString(string(v.ChallengeType)),
-		Fingerprint: v.Fingerprint, Serial: v.Serial, RenewAfter: nullMillis(v.RenewAfter), CreatedAt: formatTime(v.CreatedAt),
-	}))
+	certificate := v.CertificateID.String()
+	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		n, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: certificate})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return port.ErrBadReference
+		}
+		v.Sequence, err = q.NextVersionSequence(ctx, sqlcgen.NextVersionSequenceParams{TenantID: t.tenant, CertificateID: certificate})
+		if err != nil {
+			return err
+		}
+		return writeError(q.InsertCertificateVersion(ctx, sqlcgen.InsertCertificateVersionParams{
+			TenantID: t.tenant, ID: id, CertificateID: certificate, Sequence: v.Sequence,
+			NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter),
+			LeafPem: string(v.LeafPEM), ChainPem: string(v.ChainPEM), PrivateKeyPem: key,
+			ProviderKind: string(v.ProviderKind), AcmeProvider: nullString(string(v.ACMEProvider)),
+			CustomAcmeUrl: nullString(v.CustomACMEURL), ChallengeType: nullString(string(v.ChallengeType)),
+			Fingerprint: v.Fingerprint, Serial: v.Serial, RenewAfter: nullMillis(v.RenewAfter), CreatedAt: formatTime(v.CreatedAt),
+		}))
+	})
 }
 
 func (t *tenantStore) ListVersions(ctx context.Context, certificateID uuid.UUID) ([]domain.CertificateVersion, error) {

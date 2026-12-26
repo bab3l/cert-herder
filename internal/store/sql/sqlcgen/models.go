@@ -33,6 +33,7 @@ type Certificate struct {
 	TenantID             string
 	ID                   string
 	Name                 string
+	NameConflict         string
 	ProviderKind         string
 	AcmeProvider         sql.NullString
 	CustomAcmeUrl        sql.NullString
@@ -59,12 +60,14 @@ type CertificateDestination struct {
 	TenantID      string
 	CertificateID string
 	DestinationID string
+	Path          string
 }
 
 type CertificateVersion struct {
 	TenantID      string
 	ID            string
 	CertificateID string
+	Sequence      int64
 	NotBefore     string
 	NotAfter      string
 	LeafPem       string

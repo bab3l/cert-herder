@@ -2,7 +2,6 @@ package domain
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,8 +35,7 @@ type VaultKVConfig struct {
 	Address   string `json:"address"`
 	Namespace string `json:"namespace,omitempty"`
 	Mount     string `json:"mount"`
-	// PathTemplate is the path below the mount, with {consumer} and {name} standing for the names of
-	// the consumer and the certificate.
+	// PathTemplate is the path below the mount; see storage.ExpandPath.
 	PathTemplate string    `json:"path_template"`
 	Auth         VaultAuth `json:"auth"`
 	CAPEM        string    `json:"ca_pem,omitempty"`
@@ -50,12 +48,8 @@ type VaultAuth struct {
 	RoleID string `json:"role_id,omitempty"`
 }
 
-const (
-	placeholderConsumer = "{consumer}"
-	placeholderName     = "{name}"
-)
-
-// ValidateVaultKV checks a Vault destination against its decoded configuration, and stores it in Config.
+// ValidateVaultKV checks a Vault destination against its decoded configuration, except for the path
+// template, and stores it in Config.
 func (d *Destination) ValidateVaultKV(c VaultKVConfig, dev bool) error {
 	if d.Type != DestinationVaultKV {
 		return invalidf("type must be vault_kv")
@@ -72,12 +66,6 @@ func (d *Destination) ValidateVaultKV(c VaultKVConfig, dev bool) error {
 		}
 	}
 	if err := checkPath("mount", c.Mount); err != nil {
-		return err
-	}
-	if !strings.Contains(c.PathTemplate, placeholderName) {
-		return invalidf("path_template must contain %s, so that certificates do not overwrite each other", placeholderName)
-	}
-	if err := checkPath("path_template", expand(c.PathTemplate, "x", "x")); err != nil {
 		return err
 	}
 	if c.CAPEM != "" {
@@ -113,27 +101,6 @@ func (d *Destination) ValidateVaultKV(c VaultKVConfig, dev bool) error {
 	return setConfig(&d.Config, c)
 }
 
-func expand(template, consumer, name string) string {
-	return strings.NewReplacer(placeholderConsumer, consumer, placeholderName, name).Replace(template)
-}
-
-// Path returns where a certificate goes. consumer is empty if the certificate has none. It rejects
-// names that are unsafe in a path, which certificates created by older versions may have.
-func (c VaultKVConfig) Path(consumer, name string) (string, error) {
-	if err := CheckObjectName(name); err != nil {
-		return "", invalidf("certificate %s", err)
-	}
-	if strings.Contains(c.PathTemplate, placeholderConsumer) {
-		if consumer == "" {
-			return "", invalidf("path_template needs a consumer, and the certificate has none")
-		}
-		if err := CheckObjectName(consumer); err != nil {
-			return "", invalidf("consumer %s", err)
-		}
-	}
-	return expand(c.PathTemplate, consumer, name), nil
-}
-
 // DeliveryState is the state of a certificate version at a destination.
 type DeliveryState string
 
@@ -143,6 +110,8 @@ const (
 	DeliveryFailed    DeliveryState = "failed"
 	// DeliveryDrifted means the destination no longer holds what was delivered.
 	DeliveryDrifted DeliveryState = "drifted"
+	// DeliverySuperseded means a newer version took its place, before or after it was delivered.
+	DeliverySuperseded DeliveryState = "superseded"
 )
 
 // Delivery tracks one certificate version at one destination.

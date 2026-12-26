@@ -1,0 +1,253 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cert-herder/cert-herder/internal/domain"
+	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+)
+
+type client struct {
+	t   *testing.T
+	srv *httptest.Server
+	// seen collects every response, to search for secrets.
+	seen *strings.Builder
+}
+
+func newClient(t *testing.T) (client, *sqlstore.Store) {
+	st := apiTestStore(t)
+	return client{t, serve(t, st), &strings.Builder{}}, st
+}
+
+type object = map[string]any
+
+// do sends a request and returns the response body; a JSON object also comes decoded.
+func (c client) do(method, path, body string, want int) (object, string) {
+	c.t.Helper()
+	req, err := http.NewRequest(method, c.srv.URL+path, strings.NewReader(body))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, _ := io.ReadAll(res.Body)
+	c.seen.Write(b)
+	if res.StatusCode != want {
+		c.t.Fatalf("%s %s %s: status %d, want %d: %s", method, path, body, res.StatusCode, want, b)
+	}
+	var out object
+	_ = json.Unmarshal(b, &out)
+	if want >= 400 {
+		e, _ := out["error"].(object)
+		if e["code"] == nil || e["message"] == nil {
+			c.t.Fatalf("%s %s: error has another form: %s", method, path, b)
+		}
+	}
+	return out, string(b)
+}
+
+func (c client) create(path, body string) string {
+	c.t.Helper()
+	o, _ := c.do("POST", path, body, http.StatusCreated)
+	return o["id"].(string)
+}
+
+const (
+	testVault = `{"name":"vault","type":"vault_kv","config":{"address":"https://vault.test","mount":"kv","path_template":"certs/{name}",` +
+		`"auth":{"method":"approle","role_id":"r"}},"secrets":{"secret_id":"hush-1"}}`
+	testIssuer = `{"name":"le","type":"acme","config":{"directory_url":"https://ca.test/dir","eab_key_id":"k"},"secrets":{"eab_hmac":"aHVzaC0y"}}`
+)
+
+func manualCert(name, extra string) string {
+	return `{"name":"` + name + `","provider_kind":"manual","domains":["a.test"]` + extra + `}`
+}
+
+func TestAPI_secretsAreWriteOnly(t *testing.T) {
+	c, st := newClient(t)
+	dest := "/destinations/" + c.create("/destinations", testVault)
+	iss := "/issuers/" + c.create("/issuers", testIssuer)
+	for _, path := range []string{dest, iss, "/destinations", "/issuers"} {
+		_, body := c.do("GET", path, "", 200)
+		if !strings.Contains(body, `"secrets_set":{`) {
+			t.Errorf("%s does not say which secrets are set: %s", path, body)
+		}
+	}
+	// Changing something else keeps the secret.
+	c.do("PATCH", dest, `{"name":"vault2"}`, 200)
+	c.do("PATCH", iss, `{"name":"le2"}`, 200)
+	// Pointing it at another server must not send the stored secret there.
+	c.do("PATCH", dest, `{"config":{"address":"https://evil.test"}}`, 400)
+	c.do("PATCH", dest, `{"config":{"address":"https://other.test"},"secrets":{"secret_id":"hush-3"}}`, 200)
+	c.do("PATCH", dest, `{"secrets":{"secret_id":""}}`, 400)
+	c.do("PATCH", dest, `{"secrets":{"hush-4":"hush-5"}}`, 400)
+
+	d, err := st.Tenant(domain.DefaultTenant).GetDestination(t.Context(), uuid.MustParse(strings.TrimPrefix(dest, "/destinations/")))
+	if err != nil || d.Name != "vault2" || d.Secrets["secret_id"] != "hush-3" {
+		t.Fatalf("stored %v %v", d.Name, err)
+	}
+	events, err := st.ListRecent(t.Context(), domain.DefaultTenant, 100)
+	if err != nil || len(events) != 5 {
+		t.Fatalf("%d audit events, %v", len(events), err)
+	}
+	b, _ := json.Marshal(events)
+	for name, text := range map[string]string{"responses": c.seen.String(), "audit log": string(b)} {
+		for _, secret := range []string{"hush-1", "hush-3", "hush-5", "aHVzaC0y"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s contain %s", name, secret)
+			}
+		}
+	}
+}
+
+func TestAPI_rejectsBadInput(t *testing.T) {
+	c, _ := newClient(t)
+	for _, tc := range []struct{ path, body string }{
+		{"/consumers", `{"name":"x","name_patterns":["**"],"tenant_id":"other"}`},
+		{"/consumers", `{"name":"x"}`},
+		{"/consumers", `{"name":"a/b","name_patterns":["**"]}`},
+		{"/consumers", `{"name":"x","name_patterns":["**"]} {}`},
+		{"/profiles", `{"name":"x","usage":"other","key_type":"ec256","name_patterns":["**"]}`},
+		{"/issuers", `{"name":"x","type":"builtin","config":{"directory_url":"https://ca.test"}}`},
+		{"/issuers", `{"name":"x","type":"acme","config":{"directory_url":"http://ca.test"}}`},
+		{"/dns-zones", `{"provider":"route53","domain":"a.test","hosted_zone_id":"Z1","access_key":"AKIA"}`},
+		{"/dns-zones", `{"provider":"other","domain":"a.test","hosted_zone_id":"Z1"}`},
+		{"/destinations", strings.Replace(testVault, "https:", "http:", 1)},
+		{"/destinations", strings.Replace(testVault, "certs/{name}", "certs/fixed", 1)},
+		{"/destinations", strings.Replace(testVault, "certs/{name}", "../{name}", 1)},
+		{"/certificates", manualCert("a", `,"status":"issued"`)},
+		{"/certificates", manualCert("a/b", ``)},
+		{"/certificates", manualCert("_wildcard.a", ``)},
+		{"/certificates", manualCert("a..b", ``)},
+		{"/certificates", manualCert("a", `,"consumer_id":"`+uuid.NewString()+`"`)},
+		{"/certificates", manualCert("a", `,"destination_ids":["`+uuid.NewString()+`"]`)},
+		{"/credentials", `{"name":"x","role":"root","expires_at":"2099-01-01T00:00:00Z"}`},
+		{"/credentials", `{"name":"x","role":"consumer","expires_at":"2099-01-01T00:00:00Z"}`},
+		{"/credentials", `{"name":"x","role":"viewer","expires_at":"2001-01-01T00:00:00Z"}`},
+		{"/tenants", `{"name":""}`},
+	} {
+		c.do("POST", tc.path, tc.body, http.StatusBadRequest)
+	}
+	c.do("POST", "/consumers", `{"name":"`+strings.Repeat("x", maxBody)+`"}`, http.StatusRequestEntityTooLarge)
+	c.do("GET", "/nothing", "", http.StatusNotFound)
+	c.do("PUT", "/consumers", "", http.StatusMethodNotAllowed)
+}
+
+func TestAPI_deleteWhileReferenced(t *testing.T) {
+	c, _ := newClient(t)
+	profile := c.create("/profiles", `{"name":"web","usage":"server","key_type":"ec256","name_patterns":["**"]}`)
+	issuer := c.create("/issuers", testIssuer)
+	dest := c.create("/destinations", testVault)
+	consumer := c.create("/consumers", `{"name":"shop","name_patterns":["*.test"],"profile_ids":["`+profile+`"],"issuer_ids":["`+issuer+`"]}`)
+	cert := c.create("/certificates", manualCert("a", `,"consumer_id":"`+consumer+`","profile_id":"`+profile+`","destination_ids":["`+dest+`"]`))
+	paths := []string{"/profiles/" + profile, "/issuers/" + issuer, "/destinations/" + dest, "/consumers/" + consumer}
+	for _, p := range paths {
+		c.do("DELETE", p, "", http.StatusConflict)
+	}
+	c.do("DELETE", "/certificates/"+cert, "", http.StatusNoContent)
+	for _, p := range []string{paths[3], paths[0], paths[1], paths[2]} {
+		c.do("DELETE", p, "", http.StatusNoContent)
+		c.do("GET", p, "", http.StatusNotFound)
+	}
+}
+
+func TestAPI_consumerPolicy(t *testing.T) {
+	c, _ := newClient(t)
+	profile := c.create("/profiles", `{"name":"web","usage":"server","key_type":"ec256","name_patterns":["**"]}`)
+	consumer := c.create("/consumers", `{"name":"shop","name_patterns":["*.shop.test"]}`)
+	in := `,"consumer_id":"` + consumer + `"`
+	c.do("POST", "/certificates", manualCert("a", in), http.StatusBadRequest)
+	ok := `{"name":"a","provider_kind":"manual","domains":["WWW.shop.test"]` + in
+	c.do("POST", "/certificates", ok+`,"profile_id":"`+profile+`"}`, http.StatusBadRequest)
+	id := c.create("/certificates", ok+`}`)
+	c.do("PATCH", "/certificates/"+id, `{"domains":["evil.test"]}`, http.StatusBadRequest)
+	c.do("PATCH", "/certificates/"+id, `{"metadata":{"k":"v"}}`, http.StatusOK)
+	got, _ := c.do("GET", "/certificates/"+id, "", http.StatusOK)
+	if got["domains"].([]any)[0] != "www.shop.test" || got["metadata"].(object)["k"] != "v" || got["consumer_id"] != consumer {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestAPI_deliveryPaths(t *testing.T) {
+	c, st := newClient(t)
+	byConsumer := c.create("/destinations", strings.Replace(testVault, "certs/{name}", "{tenant}/{consumer}/{name}", 1))
+	flat := c.create("/destinations", strings.Replace(testVault, `"vault"`, `"flat"`, 1))
+	shop := c.create("/consumers", `{"name":"shop","name_patterns":["**"]}`)
+	blog := c.create("/consumers", `{"name":"blog","name_patterns":["**"]}`)
+	in := func(consumer, dest string) string {
+		return `,"consumer_id":"` + consumer + `","destination_ids":["` + dest + `"]`
+	}
+
+	id := c.create("/certificates", manualCert("*.a.test", in(shop, byConsumer)))
+	got, _ := c.do("GET", "/certificates/"+id, "", 200)
+	if p := got["delivery_paths"].(object)[byConsumer]; p != "default/shop/_wildcard.a.test" {
+		t.Fatalf("path %v", p)
+	}
+	// Names are unique within a consumer only, but a path has room for one certificate.
+	c.do("POST", "/certificates", manualCert("*.a.test", `,"consumer_id":"`+shop+`"`), http.StatusConflict)
+	c.create("/certificates", manualCert("*.a.test", in(blog, byConsumer)))
+	c.do("PATCH", "/certificates/"+id, `{"destination_ids":["`+byConsumer+`","`+flat+`"]}`, 200)
+	c.do("POST", "/certificates", manualCert("*.a.test", `,"destination_ids":["`+flat+`"]`), http.StatusConflict)
+	c.do("POST", "/certificates", manualCert("b", `,"destination_ids":["`+byConsumer+`"]`), http.StatusBadRequest) // no consumer
+
+	// Whatever a path was made from stays while the path is used.
+	c.do("PATCH", "/consumers/"+shop, `{"name":"store"}`, http.StatusConflict)
+	c.do("PATCH", "/destinations/"+flat, `{"config":{"path_template":"x/{name}"}}`, http.StatusConflict)
+	c.do("PATCH", "/certificates/"+id, `{"destination_ids":[]}`, 200)
+	c.do("PATCH", "/consumers/"+shop, `{"name":"store"}`, 200)
+	c.do("PATCH", "/destinations/"+flat, `{"config":{"path_template":"x/{name}"}}`, 200)
+
+	// Older versions allowed any text as a name.
+	old := &domain.Certificate{Name: "my old cert!", ProviderKind: domain.ProviderKindManual, Domains: []string{"o.test"}, Status: domain.StatusDraft}
+	if err := st.Tenant(domain.DefaultTenant).CreateCertificate(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	path := "/certificates/" + old.ID.String()
+	c.do("PATCH", path, `{"renewal_enabled":true}`, 200)
+	c.do("PATCH", path, `{"destination_ids":["`+flat+`"]}`, http.StatusBadRequest)
+	c.do("PATCH", path, `{"name":"old","destination_ids":["`+flat+`"]}`, 200)
+}
+
+func TestAPI_privateKeyDownload(t *testing.T) {
+	c, st := newClient(t)
+	store := st.Tenant(domain.DefaultTenant)
+	id := c.create("/certificates", manualCert("a", ""))
+	c.do("GET", "/certificates/"+id+"/versions/latest", "", http.StatusNotFound)
+	now := time.Now()
+	for _, key := range []string{"very-private", ""} {
+		v := &domain.CertificateVersion{CertificateID: uuid.MustParse(id), NotBefore: now, NotAfter: now.Add(time.Hour), PrivateKeyPEM: []byte(key)}
+		if err := store.InsertCertificateVersion(t.Context(), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, body := c.do("GET", "/certificates/"+id+"/versions", "", 200)
+	var list []versionDTO
+	if err := json.Unmarshal([]byte(body), &list); err != nil || len(list) != 2 {
+		t.Fatal(body, err)
+	}
+	if list[0].Sequence != 2 || list[1].Sequence != 1 || list[0].HasPrivateKey || !list[1].HasPrivateKey {
+		t.Fatalf("got %+v", list)
+	}
+	c.do("GET", "/certificates/"+id+"/versions/"+list[1].ID, "", 200)
+	c.do("GET", "/certificates/"+id+"/versions/latest/private-key", "", http.StatusNotFound)
+	if strings.Contains(c.seen.String(), "very-private") {
+		t.Fatal("the key is in an ordinary response")
+	}
+	if _, body := c.do("GET", "/certificates/"+id+"/versions/"+list[1].ID+"/private-key", "", 200); body != "very-private" {
+		t.Fatalf("got %q", body)
+	}
+	events, err := st.ListRecent(t.Context(), domain.DefaultTenant, 1)
+	if err != nil || events[0].Action != domain.AuditKeyRead || events[0].Actor != "alice" || events[0].Details["version_id"] != list[1].ID {
+		t.Fatalf("audit %+v %v", events, err)
+	}
+}

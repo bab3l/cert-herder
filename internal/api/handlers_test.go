@@ -4,29 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
-
-	"github.com/cert-herder/cert-herder/internal/audit"
-	"github.com/cert-herder/cert-herder/internal/service/manual"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
 func TestAPI_CreateAndList(t *testing.T) {
-	ctx := t.Context()
-	db, err := sqlstore.Open("sqlite", "file:memapi?mode=memory&cache=shared")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(ctx, db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
-	st := sqlstore.New(db, "sqlite")
-	man := manual.NewSQLBacked(st)
-	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: man}
-	srv := httptest.NewServer(h.Routes())
-	t.Cleanup(srv.Close)
+	srv := serve(t, apiTestStore(t))
 
 	body := map[string]any{
 		"name":           "svc",
@@ -55,20 +37,7 @@ func TestAPI_CreateAndList(t *testing.T) {
 }
 
 func TestAPI_Stats(t *testing.T) {
-	ctx := t.Context()
-	db, err := sqlstore.Open("sqlite", "file:memapistats?mode=memory&cache=shared")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(ctx, db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
-	st := sqlstore.New(db, "sqlite")
-	man := manual.NewSQLBacked(st)
-	h := &Handlers{Repo: st, Audit: &audit.Logger{Repo: st}, Manual: man}
-	srv := httptest.NewServer(h.Routes())
-	t.Cleanup(srv.Close)
+	srv := serve(t, apiTestStore(t))
 
 	res, err := http.Get(srv.URL + "/stats")
 	if err != nil {

@@ -10,6 +10,9 @@ VALUES (sqlc.arg(tenant_id), sqlc.arg(id), sqlc.arg(name), sqlc.arg(provider_kin
 
 -- name: UpdateCertificate :execrows
 UPDATE certificates SET
+    name_conflict = CASE
+        WHEN name = sqlc.arg(name) AND COALESCE(consumer_id, '') = COALESCE(sqlc.arg(consumer_id), '') THEN name_conflict
+        ELSE '' END,
     name = sqlc.arg(name),
     provider_kind = sqlc.arg(provider_kind),
     acme_provider = sqlc.arg(acme_provider),
@@ -26,6 +29,13 @@ UPDATE certificates SET
     renewal_lead_seconds = sqlc.arg(renewal_lead_seconds),
     updated_at = sqlc.arg(updated_at)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: LockCertificate :execrows
+-- Makes other transactions that do the same wait until this one ends.
+UPDATE certificates SET name = name WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: CountNameConflicts :one
+SELECT COUNT(*) FROM certificates WHERE name_conflict <> '';
 
 -- name: DeleteCertificate :execrows
 DELETE FROM certificates WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
@@ -53,16 +63,16 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
   AND renewal_started_at = sqlc.arg(started_at);
 
 -- name: ListCertificateDestinations :many
-SELECT certificate_id, destination_id FROM certificate_destinations
+SELECT certificate_id, destination_id, path FROM certificate_destinations
 WHERE tenant_id = sqlc.arg(tenant_id) ORDER BY certificate_id, destination_id;
 
 -- name: ListDestinationsOfCertificate :many
-SELECT destination_id FROM certificate_destinations
+SELECT destination_id, path FROM certificate_destinations
 WHERE tenant_id = sqlc.arg(tenant_id) AND certificate_id = sqlc.arg(certificate_id) ORDER BY destination_id;
 
 -- name: InsertCertificateDestination :exec
-INSERT INTO certificate_destinations (tenant_id, certificate_id, destination_id)
-VALUES (sqlc.arg(tenant_id), sqlc.arg(certificate_id), sqlc.arg(destination_id));
+INSERT INTO certificate_destinations (tenant_id, certificate_id, destination_id, path)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(certificate_id), sqlc.arg(destination_id), sqlc.arg(path));
 
 -- name: DeleteCertificateDestinations :exec
 DELETE FROM certificate_destinations WHERE tenant_id = sqlc.arg(tenant_id) AND certificate_id = sqlc.arg(certificate_id);
@@ -93,10 +103,10 @@ SELECT c.tenant_id, c.id, c.sunset_at, c.renewal_lead_seconds, c.renewal_started
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
 INNER JOIN (
-    SELECT tenant_id, certificate_id, MAX(created_at) AS max_created
+    SELECT tenant_id, certificate_id, MAX(sequence) AS max_sequence
     FROM certificate_versions
     GROUP BY tenant_id, certificate_id
-) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_created = v.created_at
+) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_sequence = v.sequence
 WHERE c.provider_kind = 'acme'
   AND c.issuer_id IS NULL
   AND c.renewal_enabled = 1

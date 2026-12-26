@@ -16,13 +16,20 @@ import (
 
 func (s *Store) ListTenants(ctx context.Context) ([]domain.Tenant, error) {
 	rows, err := s.q.ListTenants(ctx)
-	return convert(rows, err, func(r sqlcgen.Tenant) (domain.Tenant, error) {
-		t := domain.Tenant{ID: domain.TenantID(r.ID), Name: r.Name}
-		if r.CreatedAt > 0 {
-			t.CreatedAt = fromMillis(r.CreatedAt)
-		}
-		return t, nil
-	})
+	return convert(rows, err, tenantFromRow)
+}
+
+func (s *Store) GetTenant(ctx context.Context, id domain.TenantID) (*domain.Tenant, error) {
+	row, err := s.q.GetTenant(ctx, string(id))
+	return one(row, err, tenantFromRow)
+}
+
+func tenantFromRow(r sqlcgen.Tenant) (domain.Tenant, error) {
+	t := domain.Tenant{ID: domain.TenantID(r.ID), Name: r.Name}
+	if r.CreatedAt > 0 {
+		t.CreatedAt = fromMillis(r.CreatedAt)
+	}
+	return t, nil
 }
 
 // CreateTenant fills in the ID and time. The tenant's data key is created when first needed.

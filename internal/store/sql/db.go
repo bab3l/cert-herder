@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"regexp"
 	"strings"
 
@@ -58,10 +59,15 @@ func Migrate(ctx context.Context, db *sqlx.DB, driver string) error {
 	if err := migrateTo(ctx, db, driver, goose.MaxVersion); err != nil {
 		return err
 	}
-	if err := New(db, driver).fillVersionIdentity(ctx); err != nil {
+	s := New(db, driver)
+	if err := s.fillVersionIdentity(ctx); err != nil {
 		return fmt.Errorf("fingerprint existing certificates: %w", err)
 	}
-	return nil
+	n, err := s.q.CountNameConflicts(ctx)
+	if err == nil && n > 0 {
+		slog.Warn("certificates created by an older version share a name; rename them to make names unique", "count", n)
+	}
+	return err
 }
 
 func migrateTo(ctx context.Context, db *sqlx.DB, driver string, version int64) error {

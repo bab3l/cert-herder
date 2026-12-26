@@ -11,7 +11,7 @@ import (
 )
 
 const getCertificateVersion = `-- name: GetCertificateVersion :one
-SELECT tenant_id, id, certificate_id, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2 AND id = ?3
 `
 
@@ -28,6 +28,7 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 		&i.TenantID,
 		&i.ID,
 		&i.CertificateID,
+		&i.Sequence,
 		&i.NotBefore,
 		&i.NotAfter,
 		&i.LeafPem,
@@ -46,9 +47,9 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 }
 
 const getLatestVersion = `-- name: GetLatestVersion :one
-SELECT tenant_id, id, certificate_id, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
-ORDER BY created_at DESC, id LIMIT 1
+ORDER BY sequence DESC LIMIT 1
 `
 
 type GetLatestVersionParams struct {
@@ -63,6 +64,7 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 		&i.TenantID,
 		&i.ID,
 		&i.CertificateID,
+		&i.Sequence,
 		&i.NotBefore,
 		&i.NotAfter,
 		&i.LeafPem,
@@ -81,14 +83,15 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 }
 
 const insertCertificateVersion = `-- name: InsertCertificateVersion :exec
-INSERT INTO certificate_versions (tenant_id, id, certificate_id, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+INSERT INTO certificate_versions (tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
 `
 
 type InsertCertificateVersionParams struct {
 	TenantID      string
 	ID            string
 	CertificateID string
+	Sequence      int64
 	NotBefore     string
 	NotAfter      string
 	LeafPem       string
@@ -109,6 +112,7 @@ func (q *Queries) InsertCertificateVersion(ctx context.Context, arg InsertCertif
 		arg.TenantID,
 		arg.ID,
 		arg.CertificateID,
+		arg.Sequence,
 		arg.NotBefore,
 		arg.NotAfter,
 		arg.LeafPem,
@@ -127,9 +131,9 @@ func (q *Queries) InsertCertificateVersion(ctx context.Context, arg InsertCertif
 }
 
 const listCertificateVersions = `-- name: ListCertificateVersions :many
-SELECT tenant_id, id, certificate_id, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
-ORDER BY created_at DESC, id
+ORDER BY sequence DESC
 `
 
 type ListCertificateVersionsParams struct {
@@ -150,6 +154,7 @@ func (q *Queries) ListCertificateVersions(ctx context.Context, arg ListCertifica
 			&i.TenantID,
 			&i.ID,
 			&i.CertificateID,
+			&i.Sequence,
 			&i.NotBefore,
 			&i.NotAfter,
 			&i.LeafPem,
@@ -208,6 +213,23 @@ func (q *Queries) ListVersionsWithoutFingerprint(ctx context.Context) ([]ListVer
 		return nil, err
 	}
 	return items, nil
+}
+
+const nextVersionSequence = `-- name: NextVersionSequence :one
+SELECT CAST(COALESCE(MAX(sequence), 0) + 1 AS BIGINT) AS next FROM certificate_versions
+WHERE tenant_id = ?1 AND certificate_id = ?2
+`
+
+type NextVersionSequenceParams struct {
+	TenantID      string
+	CertificateID string
+}
+
+func (q *Queries) NextVersionSequence(ctx context.Context, arg NextVersionSequenceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, nextVersionSequence, arg.TenantID, arg.CertificateID)
+	var next int64
+	err := row.Scan(&next)
+	return next, err
 }
 
 const setVersionIdentity = `-- name: SetVersionIdentity :exec
