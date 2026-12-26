@@ -25,7 +25,7 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 )
 
-const fixturePassword = "fixture"
+const fixturePassword = "fixture" // pragma: allowlist secret
 
 func TestParseKeyEncodings(t *testing.T) {
 	root, _ := pki(t, "Encodings")
@@ -215,7 +215,7 @@ func TestParseOpenSSLPKCS12(t *testing.T) {
 			if got.ChainStatus != ChainComplete {
 				t.Errorf("chain status %s", got.ChainStatus)
 			}
-			for _, passwords := range []Passwords{{}, NewPasswords("wrong", "also wrong")} {
+			for _, passwords := range []Passwords{{}, NewPasswords("wrong", "also wrong")} { // pragma: allowlist secret
 				report := parse(t, Options{Passwords: passwords}, in)
 				if !strings.Contains(args, "env:PW") {
 					onlyCertificate(t, report)
@@ -277,7 +277,7 @@ func TestParseOpenSSLKeysAndText(t *testing.T) {
 
 func TestParseGoPKCS12(t *testing.T) {
 	root, _ := pki(t, "P12")
-	password := "pässword ✓"
+	password := "pässword ✓" // pragma: allowlist secret
 	for name, encoder := range map[string]*pkcs12.Encoder{
 		"RC2": pkcs12.LegacyRC2, "3DES": pkcs12.LegacyDES, "modern": pkcs12.Modern2023, "2026": pkcs12.Modern2026, "passwordless": pkcs12.Passwordless,
 	} {

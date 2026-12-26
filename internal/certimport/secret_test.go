@@ -65,7 +65,7 @@ func TestSecretsAreNeverPrinted(t *testing.T) {
 		if strings.Contains(text, "PRIVATE KEY") {
 			t.Errorf("a PEM key was printed: %.300s", text)
 		}
-		for _, secret := range secrets {
+		for _, secret := range secrets { // pragma: allowlist secret
 			if strings.Contains(text, secret) {
 				t.Errorf("a secret was printed: %.300s", text)
 			}
