@@ -210,6 +210,7 @@ paths:
       operationId: patchCertificate
       description: |
         Giving a certificate to another consumer lets that consumer read its private keys, so only an administrator may do it.
+        A certificate whose `acme_provider` no longer exists can be changed only if its renewal is, or is being, disabled.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1596,7 +1597,9 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Conflict:
-      description: The name or delivery path is taken, or the object is in use
+      description: |
+        The name or delivery path is taken (`exists`), the object is in use (`in_use`), a job is running (`in_progress`),
+        or someone else changed the object at the same moment (`changed`): read it again and retry
       content:
         application/json:
           schema:
@@ -1665,7 +1668,7 @@ components:
         issuer_id: {type: string, format: uuid, nullable: true, description: "Not supported for issuing yet"}
         destination_ids: {type: array, items: {type: string, format: uuid}}
         renewal_enabled: {type: boolean, description: "Defaults to true. When false, automated renewal is skipped"}
-        sunset_at: {type: string, format: date-time, nullable: true, description: "Stop automated renewal from this time"}
+        sunset_at: {type: string, format: date-time, nullable: true, description: "Stop automated renewal from this time. The year must be 1 to 9999 in UTC"}
         renewal_lead_seconds: {type: integer, nullable: true, description: "How long before expiry to renew; omit for the server default"}
 
     CertificateCreate:
