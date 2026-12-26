@@ -67,6 +67,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 - [ ] ACM (reusing ARNs), AWS Secrets Manager and Azure destinations; Azure DNS
 - [ ] Discovery of existing certificates in Vault and ACM
+- [ ] Import PKCS#7 (`.p7b`) files, using an established library
 - [ ] KMS and Vault Transit master keys; KMS or HSM for CA keys
 - [ ] Delivery to Icinga hosts, Datadog and New Relic; workload identity for agents
 - [ ] Notifications; multi-replica deployment guide
