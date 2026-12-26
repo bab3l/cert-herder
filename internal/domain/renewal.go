@@ -56,12 +56,21 @@ const (
 	renewalRetryMax  = 24 * time.Hour
 )
 
-// RenewalRetryDelay is the wait after the given number of consecutive failures:
-// 15m, 30m, 1h and so on, up to 24h.
-func RenewalRetryDelay(failures int) time.Duration {
+// RenewalRetryDelay is the wait after the given number of consecutive failures: 15m, 30m, 1h
+// and so on, up to 24h. notAfter is the current certificate's expiry, or zero if there is none;
+// the wait is kept well below the time left, so a short-lived certificate still gets retries.
+func RenewalRetryDelay(failures int, now, notAfter time.Time) time.Duration {
+	limit := renewalRetryMax
+	if !notAfter.IsZero() {
+		if left := notAfter.Sub(now); left > 0 {
+			limit = min(limit, max(left/4, renewalRetryBase))
+		} else {
+			limit = time.Hour
+		}
+	}
 	d := renewalRetryBase
-	for i := 1; i < failures && d < renewalRetryMax; i++ {
+	for i := 1; i < failures && d < limit; i++ {
 		d *= 2
 	}
-	return min(d, renewalRetryMax)
+	return min(d, limit)
 }

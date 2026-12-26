@@ -637,6 +637,27 @@ func (s *Store) ListACMERenewalScanRows(ctx context.Context) ([]domain.ACMERenew
 	return out, nil
 }
 
+// SetStatus changes only the status, so it cannot undo an edit made while work was running.
+func (s *Store) SetStatus(ctx context.Context, requestID uuid.UUID, status domain.CertRequestStatus) error {
+	p := sqlitec.SetCertRequestStatusParams{
+		Status:    string(status),
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		ID:        requestID.String(),
+	}
+	var n int64
+	var err error
+	switch s.dialect {
+	case dialectSQLite:
+		n, err = s.qs.SetCertRequestStatus(ctx, p)
+	default:
+		n, err = s.qp.SetCertRequestStatus(ctx, pgc.SetCertRequestStatusParams(p))
+	}
+	if err == nil && n == 0 {
+		err = fmt.Errorf("cert request not found")
+	}
+	return err
+}
+
 // ClaimRenewal takes the per-request issuance lock. It returns false when another worker
 // holds a lock taken at or after staleBefore.
 func (s *Store) ClaimRenewal(ctx context.Context, requestID uuid.UUID, startedAt, staleBefore time.Time) (bool, error) {

@@ -20,6 +20,7 @@ type CertRequestRepository interface {
 	GetCertRequest(ctx context.Context, id uuid.UUID) (*domain.CertRequest, error)
 	CreateCertRequest(ctx context.Context, req *domain.CertRequest) error
 	UpdateCertRequest(ctx context.Context, req *domain.CertRequest) error
+	SetStatus(ctx context.Context, requestID uuid.UUID, status domain.CertRequestStatus) error
 	CertRequestStats(ctx context.Context) (domain.CertRequestStatsSnapshot, error)
 	GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*domain.CertificateIssuance, error)
 	InsertCertificateIssuance(ctx context.Context, iss *domain.CertificateIssuance) error

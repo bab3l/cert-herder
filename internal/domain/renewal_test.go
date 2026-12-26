@@ -85,11 +85,27 @@ func TestShouldRenewACME_lifetimeAndBackoff(t *testing.T) {
 }
 
 func TestRenewalRetryDelay(t *testing.T) {
-	for failures, want := range map[int]time.Duration{
-		1: 15 * time.Minute, 2: 30 * time.Minute, 3: time.Hour, 7: 16 * time.Hour, 8: 24 * time.Hour, 1000: 24 * time.Hour,
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		failures int
+		left     time.Duration // zero means no certificate yet
+		want     time.Duration
+	}{
+		{1, 0, 15 * time.Minute},
+		{2, 0, 30 * time.Minute},
+		{7, 0, 16 * time.Hour},
+		{1000, 0, 24 * time.Hour},
+		{1000, 30 * 24 * time.Hour, 24 * time.Hour},
+		{1000, 8 * time.Hour, 2 * time.Hour},
+		{1000, time.Minute, 15 * time.Minute},
+		{1000, -time.Hour, time.Hour},
 	} {
-		if got := RenewalRetryDelay(failures); got != want {
-			t.Errorf("%d failures: got %v want %v", failures, got, want)
+		var notAfter time.Time
+		if tc.left != 0 {
+			notAfter = now.Add(tc.left)
+		}
+		if got := RenewalRetryDelay(tc.failures, now, notAfter); got != tc.want {
+			t.Errorf("%d failures, %v left: got %v want %v", tc.failures, tc.left, got, tc.want)
 		}
 	}
 }
