@@ -33,8 +33,7 @@ func requireRoute53Zone(t *testing.T) string {
 
 // TestIntegration_ACMEService_LEStaging_DNS01_Postgres_Vault exercises the production issuance path:
 // Lego issuer, Route 53 DNS-01 against real AWS, Let's Encrypt **staging**, Postgres persistence
-// of the issuance row, and Vault KV v2 storage of leaf PEM, chain PEM, private key PEM, and
-// password-protected PFX (base64).
+// of the issuance row, and delivery to Vault KV v2 through an AppRole.
 //
 // Requires: docker compose integration stack (Postgres 5433, Vault 8200), CERT_HERDER_INTEGRATION=1,
 // CERT_HERDER_INTEGRATION_LE_DOMAIN, CERT_HERDER_INTEGRATION_R53_HOSTED_ZONE_ID, real AWS credentials,
