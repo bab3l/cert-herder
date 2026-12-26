@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/integrationtests"
@@ -45,7 +46,9 @@ func TestIntegration_Postgres_MigrateAndCertRequest(t *testing.T) {
 	checkRenewalLock(t, s)
 }
 
-func TestIntegration_Postgres_Encryption(t *testing.T) {
+// privateSchema returns a connection to an empty schema, separate from other tests' data.
+func privateSchema(t *testing.T) *sqlx.DB {
+	t.Helper()
 	integrationtests.SkipUnlessEnabled(t)
 	integrationtests.RequireTCP(t, "tcp", "127.0.0.1:5433")
 	dsn := "postgres://cert:cert@127.0.0.1:5433/certherder?sslmode=disable"
@@ -54,9 +57,7 @@ func TestIntegration_Postgres_Encryption(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Close() })
-
-	// A private schema keeps this test's keys away from other tests' data.
-	schema := "enc_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	schema := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
 		t.Fatal(err)
 	}
@@ -66,5 +67,17 @@ func TestIntegration_Postgres_Encryption(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	checkEncryption(t, db, dialectPostgres)
+	return db
+}
+
+func TestIntegration_Postgres_Encryption(t *testing.T) {
+	checkEncryption(t, privateSchema(t), dialectPostgres)
+}
+
+func TestIntegration_Postgres_Jobs(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkJobs(t, New(db, dialectPostgres))
 }

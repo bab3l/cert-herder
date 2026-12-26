@@ -82,6 +82,32 @@ type DataKey struct {
 	CreatedAt        string `json:"created_at"`
 }
 
+type Http01Token struct {
+	Token     string `json:"token"`
+	KeyAuth   string `json:"key_auth"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type Job struct {
+	ID          string `json:"id"`
+	TenantID    string `json:"tenant_id"`
+	Kind        string `json:"kind"`
+	SubjectID   string `json:"subject_id"`
+	State       string `json:"state"`
+	Attempts    int64  `json:"attempts"`
+	MaxAttempts int64  `json:"max_attempts"`
+	RunAt       int64  `json:"run_at"`
+	LockedBy    string `json:"locked_by"`
+	LockedUntil int64  `json:"locked_until"`
+	LastError   string `json:"last_error"`
+	RequestedBy string `json:"requested_by"`
+	TraceParent string `json:"trace_parent"`
+	Baseline    string `json:"baseline"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
+	FinishedAt  int64  `json:"finished_at"`
+}
+
 type ManualCert struct {
 	RequestID string `json:"request_id"`
 	CertPem   string `json:"cert_pem"`

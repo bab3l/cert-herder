@@ -30,7 +30,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 - [x] Encrypt private keys at rest, with a required master key; new key on renewal by default
 - [x] Login required by default; LDAP over TLS; login rate limit
 - [ ] Tenants, consumers, scoped credentials, issuers, profiles, zones, destinations
-- [ ] Durable job queue for issuing and delivery
+- [x] Durable job queue for issuing
 - [ ] Traces, metrics and logs for jobs and outgoing calls
 - [x] README and configuration reference
 

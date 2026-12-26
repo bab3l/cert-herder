@@ -76,7 +76,7 @@ func TestRun_HTTPServerUsesInjectedHandler(t *testing.T) {
 		NewHandler: func(cfg config.Config, db *sqlx.DB) http.Handler {
 			return http.NotFoundHandler()
 		},
-		RunHTTPServer: func(cfg config.Config, h http.Handler) error {
+		RunHTTPServer: func(cfg config.Config, h http.Handler, _ func()) error {
 			sawAddr = cfg.ListenAddr
 			_ = h
 			return nil

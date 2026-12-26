@@ -22,6 +22,8 @@ tags:
     description: Inventory and monitoring aggregates
   - name: CertificateRequests
     description: Certificate request lifecycle (ACME or manual)
+  - name: Jobs
+    description: Background issuing and renewal
 
 paths:
   /health:
@@ -261,7 +263,7 @@ paths:
   /api/v1/cert-requests/{id}/issue:
     post:
       tags: [CertificateRequests]
-      summary: Issue ACME certificate now
+      summary: Queue issuing of an ACME certificate
       operationId: postCertRequestIssue
       security:
         - ApiKeyAuth: []
@@ -274,20 +276,33 @@ paths:
             type: string
             format: uuid
       responses:
-        "200":
-          description: Issuance completed
+        "202":
+          description: |
+            Queued. Follow the job at the `Location` URL. If a job was already waiting for a retry,
+            it runs now instead.
+          headers:
+            Location:
+              description: URL of the job
+              schema:
+                type: string
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OkStatus"
+                $ref: "#/components/schemas/Job"
         "400":
-          description: Validation or ACME failure
+          description: Invalid id, or not an ACME request
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: No such certificate request
           content:
             text/plain:
               schema:
                 type: string
         "409":
-          description: Issuance or renewal already in progress for this request
+          description: A job for this request is already running
           content:
             text/plain:
               schema:
@@ -314,7 +329,7 @@ paths:
   /api/v1/cert-requests/{id}/renew:
     post:
       tags: [CertificateRequests]
-      summary: Renew ACME certificate now (with a new private key)
+      summary: Queue renewal of an ACME certificate, with a new private key
       operationId: postCertRequestRenew
       security:
         - ApiKeyAuth: []
@@ -327,20 +342,33 @@ paths:
             type: string
             format: uuid
       responses:
-        "200":
-          description: Renewal completed
+        "202":
+          description: |
+            Queued. Follow the job at the `Location` URL. If a job was already waiting for a retry,
+            it runs now instead.
+          headers:
+            Location:
+              description: URL of the job
+              schema:
+                type: string
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OkStatus"
+                $ref: "#/components/schemas/Job"
         "400":
-          description: Validation or ACME failure
+          description: Invalid id, or not an ACME request
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: No such certificate request
           content:
             text/plain:
               schema:
                 type: string
         "409":
-          description: Issuance or renewal already in progress for this request
+          description: A job for this request is already running
           content:
             text/plain:
               schema:
@@ -353,6 +381,102 @@ paths:
                 type: string
         "503":
           description: ACME service unavailable
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: Server error
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/v1/cert-requests/{id}/jobs:
+    get:
+      tags: [Jobs]
+      summary: List a certificate request's 50 newest jobs
+      operationId: listCertRequestJobs
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Jobs, newest first. Finished jobs are deleted after 30 days.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Job"
+        "400":
+          description: Invalid id
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Missing or invalid API key
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: No such certificate request
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: Server error
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/v1/jobs/{id}:
+    get:
+      tags: [Jobs]
+      summary: Get a job
+      operationId: getJob
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          description: Invalid id
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: Missing or invalid API key
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: No such job
           content:
             text/plain:
               schema:
@@ -434,6 +558,43 @@ components:
       description: Raw API key value (same as X-API-Key), not a JWT.
 
   schemas:
+    Job:
+      type: object
+      required: [id, kind, cert_request_id, state, attempts, max_attempts, requested_by, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [cert.issue, cert.renew, cert.renew_due]
+        cert_request_id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed]
+          description: A job waiting to be retried is `queued` and has a `last_error`.
+        attempts:
+          type: integer
+        max_attempts:
+          type: integer
+        next_attempt_at:
+          type: string
+          format: date-time
+        last_error:
+          type: string
+        requested_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
     CertRequest:
       type: object
       description: Certificate request resource (RFC3339 nanosecond timestamps).
@@ -541,15 +702,6 @@ components:
           format: date-time
         renewal_lead_seconds:
           type: integer
-
-    OkStatus:
-      type: object
-      required:
-        - status
-      properties:
-        status:
-          type: string
-          enum: [ok]
 
     CertRequestCreate:
       type: object

@@ -29,19 +29,29 @@ var ACMERenewalWindowDesc = prometheus.NewDesc(
 	nil,
 )
 
+// JobsDesc counts background jobs. Finished jobs are kept for 30 days.
+var JobsDesc = prometheus.NewDesc(
+	"cert_herder_jobs",
+	"Background jobs stored, by kind and state. Jobs waiting for a retry are queued.",
+	[]string{"kind", "state"},
+	nil,
+)
+
 type certStatsCollector struct {
+	jobs   port.JobRepository
 	repo   port.CertRequestRepository
 	policy renewal.Policy
 }
 
 // NewCertStatsCollector builds a Prometheus collector that reads the DB on each scrape.
-func NewCertStatsCollector(repo port.CertRequestRepository, policy renewal.Policy) prometheus.Collector {
-	return &certStatsCollector{repo: repo, policy: policy}
+func NewCertStatsCollector(repo port.CertRequestRepository, jobs port.JobRepository, policy renewal.Policy) prometheus.Collector {
+	return &certStatsCollector{repo: repo, jobs: jobs, policy: policy}
 }
 
 func (c *certStatsCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- CertRequestsDesc
 	ch <- ACMERenewalWindowDesc
+	ch <- JobsDesc
 }
 
 func (c *certStatsCollector) Collect(ch chan<- prometheus.Metric) {
@@ -78,11 +88,20 @@ func (c *certStatsCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 	ch <- prometheus.MustNewConstMetric(ACMERenewalWindowDesc, prometheus.GaugeValue, float64(n))
+
+	counts, err := c.jobs.CountJobs(ctx)
+	if err != nil {
+		ch <- prometheus.NewInvalidMetric(JobsDesc, err)
+		return
+	}
+	for _, j := range counts {
+		ch <- prometheus.MustNewConstMetric(JobsDesc, prometheus.GaugeValue, float64(j.Total), string(j.Kind), string(j.State))
+	}
 }
 
 // Handler serves Prometheus text exposition for Grafana or other scrapers.
-func Handler(repo port.CertRequestRepository, policy renewal.Policy) http.Handler {
+func Handler(repo port.CertRequestRepository, jobs port.JobRepository, policy renewal.Policy) http.Handler {
 	reg := prometheus.NewPedanticRegistry()
-	reg.MustRegister(NewCertStatsCollector(repo, policy))
+	reg.MustRegister(NewCertStatsCollector(repo, jobs, policy))
 	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
 }

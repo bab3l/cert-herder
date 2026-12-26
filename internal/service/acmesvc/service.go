@@ -6,6 +6,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +24,8 @@ type Service struct {
 	Repo   port.CertRequestRepository
 	Issuer port.Issuer
 	Sinks  []port.CertificateSink
+	Jobs   port.JobRepository
+	Wake   func() // optional; tells a local worker that a job was queued
 	Audit  *audit.Logger
 	Clock  clock.Clock
 	// StaleAfter is how long an issuance lock is honoured before another worker may take over.
@@ -54,21 +58,25 @@ func (s *Service) RenewACME(ctx context.Context, id uuid.UUID) error {
 	return s.runObtain(ctx, id, true, nil)
 }
 
-// RenewACMEIfDue implements [port.ACMERenewRunner]. The scheduler decides from a list that may be
+// RenewACMEIfDue renews only if the request is still due once its lock is held. It does nothing,
+// without error, if another worker has renewed it, is renewing it, or just failed. The scheduler decides from a list that may be
 // out of date by the time it reaches a request, so the decision is repeated under the lock.
 func (s *Service) RenewACMEIfDue(ctx context.Context, id uuid.UUID, defaultLead time.Duration) error {
-	err := s.runObtain(ctx, id, true, func(req *domain.CertRequest, latest *domain.CertificateIssuance) bool {
+	err := s.runObtain(ctx, id, true, func(req *domain.CertRequest, latest *domain.CertificateIssuance) decision {
 		if !req.RenewalEnabled || req.ProviderKind != domain.ProviderKindACME || latest == nil {
-			return false
+			return notDue
 		}
-		return domain.ShouldRenewACME(domain.ACMERenewalScanRow{
+		if domain.ShouldRenewACME(domain.ACMERenewalScanRow{
 			RequestID:          id,
 			NotBefore:          latest.NotBefore,
 			NotAfter:           latest.NotAfter,
 			SunsetAt:           req.SunsetAt,
 			RenewalLeadSeconds: req.RenewalLeadSeconds,
 			NextAttemptAt:      req.RenewalNextAttemptAt,
-		}, s.now(), defaultLead, time.Time{})
+		}, s.now(), defaultLead, time.Time{}) {
+			return proceed
+		}
+		return notDue
 	})
 	if errors.Is(err, ErrInProgress) {
 		return nil
@@ -83,13 +91,22 @@ func (s *Service) staleAfter() time.Duration {
 	return defaultStaleAfter
 }
 
+// decision is the outcome of a check made while holding the request's lock.
+type decision int
+
+const (
+	proceed     decision = iota
+	notDue               // leave the request as it is
+	alreadyDone          // an earlier run finished the work but could not record it
+)
+
 // runObtain holds the per-request lock around one issuance. Once started, the work no longer
 // depends on the caller's context: abandoning an order midway could lose a certificate the CA
 // has already issued, or leave the request stuck in "renewing".
 //
-// A nil due means the caller wants the work done regardless of timing.
+// A nil check means the caller wants the work done regardless of timing.
 func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool,
-	due func(*domain.CertRequest, *domain.CertificateIssuance) bool,
+	check func(*domain.CertRequest, *domain.CertificateIssuance) decision,
 ) (err error) {
 	if s == nil || s.Repo == nil || s.Issuer == nil {
 		return fmt.Errorf("acme service not configured")
@@ -110,7 +127,7 @@ func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool,
 		return err
 	}
 	if req == nil {
-		return fmt.Errorf("cert request not found")
+		return ErrNotFound
 	}
 	if !claimed {
 		return ErrInProgress
@@ -136,7 +153,7 @@ func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool,
 		}
 	}()
 	if req.ProviderKind != domain.ProviderKindACME {
-		return fmt.Errorf("not an ACME request")
+		return ErrNotACME
 	}
 	latest, err := s.Repo.GetLatestIssuance(ctx, id)
 	if err != nil {
@@ -145,10 +162,28 @@ func (s *Service) runObtain(ctx context.Context, id uuid.UUID, renew bool,
 	if latest != nil {
 		notAfter = latest.NotAfter
 	}
-	if due != nil && !due(req, latest) {
-		return nil
+	if check != nil {
+		switch check(req, latest) {
+		case notDue:
+			return nil
+		case alreadyDone:
+			attempted = true
+			return s.Repo.SetStatus(ctx, id, domain.StatusIssued)
+		}
 	}
 	attempted = true
+	return s.obtainSafely(ctx, req, renew)
+}
+
+// obtainSafely turns a panic into an error, so that it counts as a failure and backs off.
+func (s *Service) obtainSafely(ctx context.Context, req *domain.CertRequest, renew bool) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("issuance panicked", "request_id", req.ID, "panic", p, "stack", string(debug.Stack()))
+			_ = s.Repo.SetStatus(ctx, req.ID, domain.StatusFailed)
+			err = errors.New("internal error")
+		}
+	}()
 	return s.obtainLocked(ctx, req, renew)
 }
 
