@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,8 +166,18 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 		EABByDirectory:       nil,
 	}
 
-	r53 := NewRoute53ClientForAWS(ctx, t)
-	solver := &dns.Route53Solver{API: r53, HostedZone: zoneID}
+	// The zone's own domain is not known here, so each name stands in for it.
+	var zones []dns.Route53Zone
+	for _, d := range o.Domains {
+		z := dns.Route53Zone{Domain: strings.TrimPrefix(d, "*."), HostedZoneID: zoneID}
+		if !slices.Contains(zones, z) {
+			zones = append(zones, z)
+		}
+	}
+	solver, err := dns.NewRoute53Solver(AWSConfig(ctx, t), zones)
+	if err != nil {
+		t.Fatal(err)
+	}
 	iss := acme.NewIssuer(solver, nil, st, acmeCfg)
 	alog := &audit.Logger{Repo: st}
 	svc := &acmesvc.Service{
