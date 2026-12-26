@@ -84,7 +84,7 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 		ResourceType: "http",
 		ResourceID:   "/web/login",
 	})
-	http.Redirect(w, r, next, http.StatusSeeOther)
+	http.Redirect(w, r, next, http.StatusSeeOther) // #nosec G710 -- next comes from safeNext
 }
 
 // LogoutPOST clears the session cookie.

@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
@@ -31,17 +31,18 @@ jobs:
       - name: Install goimports and gosec
         run: |
           go install golang.org/x/tools/cmd/goimports@v0.31.0
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.22.4
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
+      # Includes golangci-lint, which must be rebuilt when the Go version changes.
       - name: Cache pre-commit
         uses: actions/cache@v6
         with:
           path: ~/.cache/pre-commit
-          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml', 'go.mod') }}
 
       - name: Install pre-commit and run hooks (commit stage)
         run: |
