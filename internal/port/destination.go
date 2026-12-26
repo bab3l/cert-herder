@@ -20,8 +20,8 @@ type DeliveryRequest struct {
 	VersionID     uuid.UUID
 	// Sequence orders the versions of one certificate: 1 for the first, higher for later ones.
 	Sequence int64
-	Names         []string
-	NotAfter      time.Time
+	Names    []string
+	NotAfter time.Time
 	// Fingerprint is the lower-case hex SHA-256 of the leaf certificate's DER bytes.
 	Fingerprint string
 	Certificate StoredCertificate
