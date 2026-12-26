@@ -286,6 +286,12 @@ paths:
             text/plain:
               schema:
                 type: string
+        "409":
+          description: Issuance or renewal already in progress for this request
+          content:
+            text/plain:
+              schema:
+                type: string
         "401":
           description: Missing or invalid API key
           content:
@@ -329,6 +335,12 @@ paths:
                 $ref: "#/components/schemas/OkStatus"
         "400":
           description: Validation or ACME failure
+          content:
+            text/plain:
+              schema:
+                type: string
+        "409":
+          description: Issuance or renewal already in progress for this request
           content:
             text/plain:
               schema:

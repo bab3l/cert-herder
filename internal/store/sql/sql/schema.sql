@@ -13,7 +13,9 @@ CREATE TABLE cert_requests (
     renewal_enabled INTEGER NOT NULL DEFAULT 1,
     sunset_at TEXT,
     renewal_lead_seconds INTEGER,
-    renewal_started_at TEXT
+    renewal_started_at TEXT,
+    renewal_failures INTEGER NOT NULL DEFAULT 0,
+    renewal_next_attempt_at TEXT
 );
 
 CREATE TABLE audit_events (

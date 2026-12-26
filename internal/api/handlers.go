@@ -140,6 +140,11 @@ func (h *Handlers) createCertRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "provider_kind must be acme or manual", http.StatusBadRequest)
 		return
 	}
+	sunset, err := parseSunset(in.SunsetAt)
+	if err != nil {
+		http.Error(w, "invalid sunset_at", http.StatusBadRequest)
+		return
+	}
 	req := domain.CertRequest{
 		Name:               in.Name,
 		ProviderKind:       pk,
@@ -149,7 +154,7 @@ func (h *Handlers) createCertRequest(w http.ResponseWriter, r *http.Request) {
 		Domains:            in.Domains,
 		Metadata:           in.Metadata,
 		RenewalEnabled:     true,
-		SunsetAt:           sunsetFromDTO(in.SunsetAt),
+		SunsetAt:           sunset,
 		RenewalLeadSeconds: in.RenewalLeadSeconds,
 	}
 	if in.RenewalEnabled != nil {
@@ -174,23 +179,17 @@ func (h *Handlers) createCertRequest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toDTO(req))
 }
 
-func sunsetFromDTO(s *string) *time.Time {
-	if s == nil {
-		return nil
+// parseSunset reads an optional RFC3339 time; nil or blank means no sunset.
+func parseSunset(s *string) (*time.Time, error) {
+	if s == nil || strings.TrimSpace(*s) == "" {
+		return nil, nil
 	}
-	v := strings.TrimSpace(*s)
-	if v == "" {
-		return nil
-	}
-	t, err := time.Parse(time.RFC3339, v)
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(*s))
 	if err != nil {
-		t, err = time.Parse(time.RFC3339Nano, v)
-	}
-	if err != nil {
-		return nil
+		return nil, err
 	}
 	utc := t.UTC()
-	return &utc
+	return &utc, nil
 }
 
 func (h *Handlers) getCertRequest(w http.ResponseWriter, r *http.Request) {
@@ -297,21 +296,12 @@ func (h *Handlers) patchCertRequest(w http.ResponseWriter, r *http.Request) {
 		req.RenewalEnabled = *patch.RenewalEnabled
 	}
 	if patch.SunsetAt != nil {
-		s := strings.TrimSpace(*patch.SunsetAt)
-		if s == "" {
-			req.SunsetAt = nil
-		} else {
-			t, err := time.Parse(time.RFC3339, s)
-			if err != nil {
-				t, err = time.Parse(time.RFC3339Nano, s)
-			}
-			if err != nil {
-				http.Error(w, "invalid sunset_at", http.StatusBadRequest)
-				return
-			}
-			utc := t.UTC()
-			req.SunsetAt = &utc
+		sunset, err := parseSunset(patch.SunsetAt)
+		if err != nil {
+			http.Error(w, "invalid sunset_at", http.StatusBadRequest)
+			return
 		}
+		req.SunsetAt = sunset
 	}
 	if patch.RenewalLeadSeconds != nil {
 		req.RenewalLeadSeconds = patch.RenewalLeadSeconds
@@ -341,7 +331,7 @@ func (h *Handlers) issueACME(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.ACME.IssueACME(ctx, id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), acmeErrorStatus(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -359,10 +349,17 @@ func (h *Handlers) renewACME(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.ACME.RenewACME(ctx, id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), acmeErrorStatus(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func acmeErrorStatus(err error) int {
+	if errors.Is(err, acmesvc.ErrInProgress) {
+		return http.StatusConflict
+	}
+	return http.StatusBadRequest
 }
 
 type csrBody struct {

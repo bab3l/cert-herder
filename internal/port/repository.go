@@ -20,11 +20,15 @@ type CertRequestRepository interface {
 	GetCertRequest(ctx context.Context, id uuid.UUID) (*domain.CertRequest, error)
 	CreateCertRequest(ctx context.Context, req *domain.CertRequest) error
 	UpdateCertRequest(ctx context.Context, req *domain.CertRequest) error
+	SetStatus(ctx context.Context, requestID uuid.UUID, status domain.CertRequestStatus) error
 	CertRequestStats(ctx context.Context) (domain.CertRequestStatsSnapshot, error)
 	GetLatestIssuance(ctx context.Context, requestID uuid.UUID) (*domain.CertificateIssuance, error)
 	InsertCertificateIssuance(ctx context.Context, iss *domain.CertificateIssuance) error
 	ListACMERenewalScanRows(ctx context.Context) ([]domain.ACMERenewalScanRow, error)
-	SetRenewalStarted(ctx context.Context, requestID uuid.UUID, started *time.Time) error
+	// ClaimRenewal takes the per-request issuance lock; false means another worker holds it.
+	ClaimRenewal(ctx context.Context, requestID uuid.UUID, startedAt, staleBefore time.Time) (bool, error)
+	// FinishRenewal releases the lock taken at startedAt and stores retry state.
+	FinishRenewal(ctx context.Context, requestID uuid.UUID, startedAt time.Time, failures int, nextAttempt *time.Time) error
 }
 
 // ACMEAccountRepository stores encrypted ACME account private keys per CA directory (+ optional EAB kid).
