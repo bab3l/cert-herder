@@ -21,7 +21,7 @@ type assembler struct {
 	bySubject map[string][]*foundCert // raw subject
 	issuers   map[*foundCert][]*foundCert
 	hasIssued map[*foundCert]bool
-	checks    int // signature checks still allowed
+	checks    int // comparisons still allowed
 	exhausted bool
 }
 
@@ -57,12 +57,13 @@ func (c *collector) assemble(ctx context.Context) (*Report, error) {
 }
 
 func (a *assembler) findIssuers(f *foundCert) error {
+	if a.selfSigned(f) && keyIDsMatch(f.cert, f.cert) {
+		a.issuers[f] = []*foundCert{f}
+		return nil
+	}
 	for _, ca := range a.bySubject[string(f.cert.RawIssuer)] {
 		if a.ctx.Err() != nil {
 			return a.ctx.Err()
-		}
-		if ca != f && !mayIssue(ca.cert, f.cert) {
-			continue
 		}
 		if a.checks == 0 {
 			if !a.exhausted {
@@ -72,22 +73,25 @@ func (a *assembler) findIssuers(f *foundCert) error {
 			return nil
 		}
 		a.checks--
-		// CheckSignatureFrom would refuse SHA-1, which old chains still use.
-		if ca.cert.CheckSignature(f.cert.SignatureAlgorithm, f.cert.RawTBSCertificate, f.cert.Signature) == nil {
+		if ca != f && mayIssue(ca.cert, f.cert) {
 			a.issuers[f] = append(a.issuers[f], ca)
-			if ca != f {
-				a.hasIssued[ca] = true
-			}
+			a.hasIssued[ca] = true
 		}
 	}
 	slices.SortFunc(a.issuers[f], a.compareIssuers)
 	return nil
 }
 
+// mayIssue decides for two certificates whose names fit. It does not check the signature.
 func mayIssue(ca, c *x509.Certificate) bool {
 	if ca.Version >= 3 && !ca.IsCA {
 		return false
 	}
+	return keyIDsMatch(ca, c)
+}
+
+// keyIDsMatch gives the benefit of the doubt when an identifier is missing.
+func keyIDsMatch(ca, c *x509.Certificate) bool {
 	return len(ca.SubjectKeyId) == 0 || len(c.AuthorityKeyId) == 0 || bytes.Equal(ca.SubjectKeyId, c.AuthorityKeyId)
 }
 
@@ -111,7 +115,7 @@ func (a *assembler) compareIssuers(x, y *foundCert) int {
 	)
 }
 
-// selfSigned goes by the names, as the signature may not have been checked yet.
+// selfSigned goes by the names.
 func (a *assembler) selfSigned(f *foundCert) bool {
 	return bytes.Equal(f.cert.RawSubject, f.cert.RawIssuer)
 }

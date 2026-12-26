@@ -6,8 +6,27 @@
 // be printed, logged and encoded as JSON: it never contains key material or passwords.
 // Private keys are only available from [Certificate.PrivateKeyPEM] and [Key.PrivateKeyPEM].
 //
-// The package does not consult system roots or the network, so a complete chain says
-// nothing about trust.
+// The package does not consult system roots or the network, and matches certificates to
+// issuers by name and key identifier without checking signatures. A complete chain
+// therefore says nothing about trust.
+//
+// # Encrypted files
+//
+// This package contains no cryptography. PKCS#12 files are opened by go-pkcs12, which
+// takes one key with its certificates, or a Java trust store. Old encrypted PEM keys
+// are opened by crypto/x509. Encrypted PKCS#8 keys are only reported.
+//
+// # Remaining risk with PKCS#12
+//
+// A PKCS#12 file says how often the password is to be hashed, and go-pkcs12 obeys
+// without a limit and cannot be interrupted. [Limits.KDFIterations] refuses files whose
+// visible counts are too high. But a key may be wrapped in a second layer of encryption,
+// where its count cannot be seen beforehand. Somebody who can upload a file with a
+// password of their own choice can so occupy one CPU core until the process restarts.
+// To limit the damage, one PKCS#12 file is decoded at a time in the whole process.
+// Callers still return when their ctx ends, but until that decoding is done no other
+// PKCS#12 file can be opened. Give ctx a deadline, and accept PKCS#12 uploads only from
+// people you trust with that.
 package certimport
 
 import (
@@ -29,12 +48,12 @@ const (
 type Limits struct {
 	FileSize     int64 // bytes per file; default 1 MiB
 	Files        int   // files examined, relevant or not; default 50,000
-	Blocks       int   // PEM blocks or PKCS#12 entries per file; default 1,000
+	Blocks       int   // PEM blocks per file; default 1,000
 	Certificates int   // certificates and keys in total; default 20,000
 
-	// KDFIterations is the password hashing allowed per file, summed over all keys
-	// and passwords tried; default 5,000,000. PKCS#12 files name their own cost,
-	// so without a limit a tiny file could keep a CPU busy for hours.
+	// KDFIterations is the password hashing allowed per file: the visible iteration
+	// counts, summed over all passwords tried; default 5,000,000. See the package
+	// documentation for what it cannot catch.
 	KDFIterations int64
 }
 
@@ -59,7 +78,7 @@ func (l Limits) withDefaults() Limits {
 
 // Options controls [Parse] and [Scan]. The zero value is usable.
 type Options struct {
-	Passwords   Passwords     // tried on every encrypted key and PKCS#12 file
+	Passwords   Passwords     // tried on PKCS#12 files and old encrypted PEM keys
 	Now         time.Time     // default: the current time
 	ExpiresSoon time.Duration // default: 30 days
 	Limits      Limits

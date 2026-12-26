@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -195,43 +194,6 @@ func mustMarshal(t testing.TB, v any) []byte {
 	return der
 }
 
-func explicit(der []byte) asn1.RawValue {
-	return asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: der}
-}
-
-func pbeAlgorithm(t testing.TB, iterations int) pkix.AlgorithmIdentifier {
-	t.Helper()
-	return pkix.AlgorithmIdentifier{
-		Algorithm:  append(slices.Clone(oidPKCS12PBE), 3),
-		Parameters: asn1.RawValue{FullBytes: mustMarshal(t, pbeParams{Salt: []byte("saltsalt"), Iterations: iterations})},
-	}
-}
-
-// encryptPBE encrypts with one iteration.
-func encryptPBE(t testing.TB, plain []byte, pw password) (pkix.AlgorithmIdentifier, []byte) {
-	t.Helper()
-	alg := pbeAlgorithm(t, 1)
-	block, iv, err := (&kdfBudget{ctx: context.Background(), left: 100}).pkcs12PBE(alg, pw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pad := 8 - len(plain)%8
-	out := slices.Concat(plain, bytes.Repeat([]byte{byte(pad)}, pad))
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(out, out)
-	return alg, out
-}
-
-// encryptedKey returns PKCS#8 encrypted with fixturePassword.
-func encryptedKey(t testing.TB, key crypto.Signer) []byte {
-	t.Helper()
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	alg, data := encryptPBE(t, der, passwordCandidates(NewPasswords(fixturePassword))[2])
-	return mustMarshal(t, encryptedPrivateKeyInfo{Algorithm: alg, Data: data})
-}
-
 // samplePFX holds a certificate for pfx.example, its key and its root.
 func samplePFX(t testing.TB, encoder *pkcs12.Encoder) []byte {
 	t.Helper()
@@ -246,19 +208,6 @@ func samplePFX(t testing.TB, encoder *pkcs12.Encoder) []byte {
 		t.Fatal(err)
 	}
 	return data
-}
-
-// makePFX encrypts the safe contents and leaves out the MAC.
-func makePFX(t testing.TB, contents []byte, pw password) []byte {
-	t.Helper()
-	alg, contents := encryptPBE(t, contents, pw)
-	var enc encryptedData
-	enc.Info.Type, enc.Info.Algorithm, enc.Info.Content = oidPKCS7Data, alg, contents
-	safe := mustMarshal(t, []contentInfo{{Type: oidPKCS7Crypt, Content: explicit(mustMarshal(t, enc))}})
-	return mustMarshal(t, struct {
-		Version  int
-		AuthSafe contentInfo
-	}{3, contentInfo{Type: oidPKCS7Data, Content: explicit(mustMarshal(t, safe))}})
 }
 
 func ecKeyPEM(t testing.TB) []byte {

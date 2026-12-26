@@ -48,8 +48,8 @@ func TestWrongChain(t *testing.T) {
 		t.Error("the right issuer from another file was not used")
 	}
 
-	// Same name but another key: the signature decides.
-	impostor := issue(t, nil, "Right Issuing CA", ecKey(t), isCA, func(x *x509.Certificate) { x.SubjectKeyId = ca.cert.SubjectKeyId })
+	// Same name but another key: the key identifier decides.
+	impostor := issue(t, nil, "Right Issuing CA", ecKey(t), isCA)
 	got = onlyCertificate(t, parse(t, Options{}, input("full.pem", c.certPEM(), impostor.certPEM())))
 	if got.ChainStatus != ChainMissing {
 		t.Errorf("accepted an issuer with the wrong key: %+v", got)
@@ -235,7 +235,8 @@ func TestManyPossibleIssuers(t *testing.T) {
 	var parts [][]byte
 	parent := issued{cert: &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Same"}}, key: key}
 	for range 300 {
-		parts = append(parts, issue(t, &parent, "Same", key, isCA, func(c *x509.Certificate) { c.SubjectKeyId = []byte{1} }).certPEM())
+		// The key identifiers differ from the issuer's, or these would count as self-signed.
+		parts = append(parts, issue(t, &parent, "Same", key, isCA, func(c *x509.Certificate) { c.SubjectKeyId, c.AuthorityKeyId = []byte{1}, []byte{2} }).certPEM())
 	}
 	report := parse(t, Options{}, input("x", parts...))
 	wantFinding(t, report.Findings, CodeLimit, Error)
@@ -252,5 +253,21 @@ func TestReportDoesNotDependOnInputOrder(t *testing.T) {
 	slices.Reverse(inputs)
 	if got := encode(t, parse(t, Options{}, inputs...)); !reflect.DeepEqual(got, want) {
 		t.Errorf("reports differ:\n%s\n%s", got, want)
+	}
+}
+
+// Two generations of a self-signed server certificate must not count as each other's issuer.
+func TestSelfSignedGenerations(t *testing.T) {
+	noKeyID := func(c *x509.Certificate) { c.SubjectKeyId = nil }
+	old := issue(t, nil, "nas.example", ecKey(t), noKeyID, validity(testNow.AddDate(-1, 0, 0), testNow.AddDate(0, 1, 0)))
+	current := issue(t, nil, "nas.example", ecKey(t), isCA)
+	report := parse(t, Options{}, input("x", old.certPEM(), current.certPEM()))
+	if len(report.Certificates) != 2 || len(report.CAs) != 0 {
+		t.Fatalf("%+v", report)
+	}
+	for _, c := range report.Certificates {
+		if c.ChainStatus != ChainSelfSigned || len(c.Chain) != 0 {
+			t.Errorf("%+v", c)
+		}
 	}
 }
