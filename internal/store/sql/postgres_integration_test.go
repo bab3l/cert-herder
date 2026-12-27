@@ -81,6 +81,14 @@ func TestIntegration_Postgres_Jobs(t *testing.T) {
 	checkJobs(t, newTestStore(db, dialectPostgres))
 }
 
+func TestIntegration_Postgres_Deliveries(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkDeliveries(t, newTestStore(db, dialectPostgres))
+}
+
 func TestIntegration_Postgres_Upgrade(t *testing.T) {
 	checkUpgrade(t, privateSchema(t), dialectPostgres)
 }

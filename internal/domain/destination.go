@@ -106,9 +106,11 @@ func (d *Destination) ValidateVaultKV(c VaultKVConfig, dev bool) error {
 type DeliveryState string
 
 const (
+	// DeliveryPending means not there yet. After an attempt that will be repeated, LastError says why.
 	DeliveryPending   DeliveryState = "pending"
 	DeliveryDelivered DeliveryState = "delivered"
-	DeliveryFailed    DeliveryState = "failed"
+	// DeliveryFailed means that trying again is pointless until something changes.
+	DeliveryFailed DeliveryState = "failed"
 	// DeliveryDrifted means the destination no longer holds what was delivered.
 	DeliveryDrifted DeliveryState = "drifted"
 	// DeliverySuperseded means a newer version took its place, before or after it was delivered.
@@ -122,7 +124,8 @@ type Delivery struct {
 	DestinationID uuid.UUID
 	State         DeliveryState
 	Revision      string // the destination's own version of the entry
-	LastError     string
+	// LastError on a delivered version says that someone else had changed it, and it was written again.
+	LastError string
 	// Path is where the version was last sent, and DestinationRevision the destination's revision then.
 	// If either has changed since, a delivery that failed may work now.
 	Path                string
@@ -132,4 +135,45 @@ type Delivery struct {
 	DeliveredAt *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+}
+
+// Applies reports whether d describes the current version at t as both are now configured.
+func (d *Delivery) Applies(t DeliveryTarget) bool {
+	return d != nil && d.State != DeliverySuperseded && d.Path == t.Path && d.DestinationRevision == t.DestinationRevision
+}
+
+// DeliveryTarget is a place where a certificate should be, with the work waiting for it.
+type DeliveryTarget struct {
+	DestinationID       uuid.UUID
+	Path                string
+	DestinationRevision int64
+	// NextAttemptAt is when a waiting job runs, and JobError why it has not succeeded yet.
+	NextAttemptAt *time.Time
+	JobError      string
+	// LoginRetryAt is set while the destination refuses our login, and LoginError says why.
+	LoginRetryAt *time.Time
+	LoginError   string
+}
+
+// DeliverySummary is the state of one certificate's current version at one destination.
+type DeliverySummary struct {
+	CertificateID uuid.UUID
+	State         DeliveryState
+}
+
+// DueDelivery is work found by the reconciler.
+type DueDelivery struct {
+	TenantID      TenantID
+	CertificateID uuid.UUID
+	DestinationID uuid.UUID
+	// Check means that the version was delivered and only needs to be looked at.
+	Check bool
+}
+
+// DeliveryCount is the number of places where certificates should be, by state.
+type DeliveryCount struct {
+	State DeliveryState
+	// Retrying means that at least one attempt has failed.
+	Retrying bool
+	Total    int64
 }

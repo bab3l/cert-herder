@@ -353,24 +353,6 @@ func (t *tenantStore) SetVersionRenewAfter(ctx context.Context, versionID uuid.U
 	}))
 }
 
-func (t *tenantStore) SaveDelivery(ctx context.Context, d *domain.Delivery) error {
-	now := time.Now().UTC()
-	if err := t.q.UpsertDelivery(ctx, sqlcgen.UpsertDeliveryParams{
-		TenantID: t.tenant, ID: uuid.NewString(), VersionID: d.VersionID.String(), DestinationID: d.DestinationID.String(),
-		State: string(d.State), Revision: d.Revision, LastError: d.LastError, DeliveredAt: nullMillis(d.DeliveredAt),
-		Path: d.Path, DestinationRevision: d.DestinationRevision, CheckedAt: nullMillis(d.CheckedAt),
-		CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
-	}); err != nil {
-		return writeError(err)
-	}
-	row, err := t.q.GetDelivery(ctx, sqlcgen.GetDeliveryParams{TenantID: t.tenant, VersionID: d.VersionID.String(), DestinationID: d.DestinationID.String()})
-	if err != nil {
-		return err
-	}
-	*d, err = deliveryFromRow(row)
-	return err
-}
-
 func (t *tenantStore) ListDeliveries(ctx context.Context, certificateID uuid.UUID) ([]domain.Delivery, error) {
 	rows, err := t.q.ListDeliveries(ctx, sqlcgen.ListDeliveriesParams{TenantID: t.tenant, CertificateID: certificateID.String()})
 	return convert(rows, err, deliveryFromRow)

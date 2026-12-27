@@ -117,10 +117,18 @@ type InventoryRepository interface {
 
 // DeliveryRepository persists the state of certificate versions at destinations.
 type DeliveryRepository interface {
-	// SaveDelivery creates or replaces the delivery of d.VersionID to d.DestinationID.
+	// SaveDelivery creates or replaces the delivery of d.VersionID to d.DestinationID. Those of older
+	// versions become superseded, except that one still in place stays delivered until a newer one is.
 	SaveDelivery(ctx context.Context, d *domain.Delivery) error
 	// ListDeliveries returns those of every version of a certificate, newest first.
 	ListDeliveries(ctx context.Context, certificateID uuid.UUID) ([]domain.Delivery, error)
+	// ListDeliveryTargets returns every place where the certificate should be.
+	ListDeliveryTargets(ctx context.Context, certificateID uuid.UUID) ([]domain.DeliveryTarget, error)
+	// DeliverySummaries returns one entry for each certificate and destination, or only those of one
+	// certificate. What has not been attempted is pending.
+	DeliverySummaries(ctx context.Context, certificateID *uuid.UUID) ([]domain.DeliverySummary, error)
+	// DestinationPath returns the path of any certificate at the destination, or "" if there is none.
+	DestinationPath(ctx context.Context, destinationID uuid.UUID) (string, error)
 }
 
 // ACMEAccountRepository stores encrypted ACME account private keys per CA directory (+ optional EAB kid).
@@ -172,4 +180,18 @@ type SystemRepository interface {
 	// ListRenewalCandidates leaves out, and logs, a certificate whose data cannot be read.
 	ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error)
 	AllCertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
+	// CountDeliveries covers the current versions of certificates that have one.
+	CountDeliveries(ctx context.Context) ([]domain.DeliveryCount, error)
+}
+
+// DueDeliveries finds work for the delivery service across all tenants.
+type DueDeliveries interface {
+	// ListDueDeliveries returns up to limit certificates and destinations where the current version is not
+	// delivered with the present settings or was last looked at before checkedBefore. It leaves out those
+	// that have a job, whose last job failed after failedBefore, whose destination refuses the login, that
+	// were rejected, or that drifted from what was delivered after repairBefore. It logs, and leaves out,
+	// what cannot be read.
+	ListDueDeliveries(ctx context.Context, checkedBefore, failedBefore, repairBefore time.Time, limit int) ([]domain.DueDelivery, error)
+	// DeleteDeliveryChecks deletes the jobs of checks that succeeded before the given time.
+	DeleteDeliveryChecks(ctx context.Context, before time.Time) error
 }

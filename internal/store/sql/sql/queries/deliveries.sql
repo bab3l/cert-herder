@@ -20,3 +20,85 @@ SELECT d.* FROM deliveries d
 INNER JOIN certificate_versions v ON v.tenant_id = d.tenant_id AND v.id = d.version_id
 WHERE d.tenant_id = sqlc.arg(tenant_id) AND v.certificate_id = sqlc.arg(certificate_id)
 ORDER BY d.created_at DESC, d.id;
+
+-- name: SupersedeDeliveries :exec
+-- Marks what a newer version at the same destination replaces. One that is in place stays delivered until a
+-- newer one is delivered too.
+UPDATE deliveries SET state = 'superseded', updated_at = sqlc.arg(updated_at)
+WHERE deliveries.tenant_id = sqlc.arg(tenant_id) AND deliveries.destination_id = sqlc.arg(destination_id) AND deliveries.state <> 'superseded'
+  AND deliveries.version_id IN (SELECT v.id FROM certificate_versions v WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.certificate_id = sqlc.arg(certificate_id))
+  AND EXISTS (
+    SELECT 1 FROM deliveries newer
+    INNER JOIN certificate_versions nv ON nv.tenant_id = newer.tenant_id AND nv.id = newer.version_id
+    INNER JOIN certificate_versions ov ON ov.tenant_id = nv.tenant_id AND ov.certificate_id = nv.certificate_id AND ov.sequence < nv.sequence
+    WHERE ov.tenant_id = deliveries.tenant_id AND ov.id = deliveries.version_id AND newer.destination_id = deliveries.destination_id
+      AND (newer.state = 'delivered' OR deliveries.state <> 'delivered'));
+
+-- name: GetVersionCertificate :one
+SELECT certificate_id FROM certificate_versions WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: ListDeliveryTargets :many
+SELECT cd.destination_id, cd.path, dst.revision AS destination_revision,
+       COALESCE(j.run_at, 0) AS job_run_at, COALESCE(j.last_error, '') AS job_error,
+       COALESCE(l.run_at, 0) AS login_run_at, COALESCE(l.last_error, '') AS login_error
+FROM certificate_destinations cd
+INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
+LEFT JOIN jobs j ON j.tenant_id = cd.tenant_id AND j.subject_id = cd.certificate_id AND j.target_id = cd.destination_id AND j.state IN ('queued', 'running')
+LEFT JOIN jobs l ON l.tenant_id = cd.tenant_id AND l.subject_id = cd.destination_id AND l.target_id = '' AND l.state IN ('queued', 'running')
+    AND l.baseline = CAST(dst.revision AS TEXT)
+WHERE cd.tenant_id = sqlc.arg(tenant_id) AND cd.certificate_id = sqlc.arg(certificate_id)
+ORDER BY cd.destination_id;
+
+-- name: GetDestinationPath :one
+SELECT path FROM certificate_destinations
+WHERE tenant_id = sqlc.arg(tenant_id) AND destination_id = sqlc.arg(destination_id) ORDER BY path LIMIT 1;
+
+-- name: DeliverySummaries :many
+SELECT cd.certificate_id,
+       CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state <> 'superseded' THEN d.state ELSE 'pending' END AS TEXT) AS state
+FROM certificate_destinations cd
+INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
+LEFT JOIN certificate_versions v ON v.tenant_id = cd.tenant_id AND v.certificate_id = cd.certificate_id
+    AND v.sequence = (SELECT MAX(m.sequence) FROM certificate_versions m WHERE m.tenant_id = cd.tenant_id AND m.certificate_id = cd.certificate_id)
+LEFT JOIN deliveries d ON d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.destination_id = cd.destination_id
+WHERE cd.tenant_id = sqlc.arg(tenant_id) AND (CAST(sqlc.arg(certificate_id) AS TEXT) = '' OR cd.certificate_id = sqlc.arg(certificate_id));
+
+-- The queries below cover every tenant.
+
+-- name: CountDeliveries :many
+SELECT CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state <> 'superseded' THEN d.state ELSE 'pending' END AS TEXT) AS state,
+       CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state = 'pending' AND d.last_error <> '' THEN 1 ELSE 0 END AS BIGINT) AS retrying,
+       COUNT(*) AS total
+FROM certificate_destinations cd
+INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
+INNER JOIN certificate_versions v ON v.tenant_id = cd.tenant_id AND v.certificate_id = cd.certificate_id
+    AND v.sequence = (SELECT MAX(m.sequence) FROM certificate_versions m WHERE m.tenant_id = cd.tenant_id AND m.certificate_id = cd.certificate_id)
+LEFT JOIN deliveries d ON d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.destination_id = cd.destination_id
+GROUP BY 1, 2 ORDER BY 1, 2;
+
+-- name: ListDueDeliveries :many
+-- A job that failed for good was rejected, which the delivery's state says too, or broke down. Then it is not
+-- repeated at once, unless the settings have changed.
+SELECT cd.tenant_id, cd.certificate_id, cd.destination_id,
+       CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state = 'delivered' THEN 1 ELSE 0 END AS BIGINT) AS only_check
+FROM certificate_destinations cd
+INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
+INNER JOIN certificate_versions v ON v.tenant_id = cd.tenant_id AND v.certificate_id = cd.certificate_id
+    AND v.sequence = (SELECT MAX(m.sequence) FROM certificate_versions m WHERE m.tenant_id = cd.tenant_id AND m.certificate_id = cd.certificate_id)
+LEFT JOIN deliveries d ON d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.destination_id = cd.destination_id
+WHERE (d.id IS NULL OR d.path <> cd.path OR d.destination_revision <> dst.revision OR d.state IN ('pending', 'superseded')
+       OR (d.state = 'delivered' AND COALESCE(d.checked_at, 0) < sqlc.arg(checked_before))
+       OR (d.state = 'drifted' AND COALESCE(d.delivered_at, 0) < sqlc.arg(repair_before)))
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs j WHERE j.tenant_id = cd.tenant_id AND j.subject_id = cd.certificate_id AND j.target_id = cd.destination_id
+      AND j.state IN ('queued', 'running'))
+  AND (d.path <> cd.path OR d.destination_revision <> dst.revision OR sqlc.arg(failed_before) > COALESCE((
+    SELECT MAX(f.finished_at) FROM jobs f WHERE f.tenant_id = cd.tenant_id AND f.subject_id = cd.certificate_id AND f.target_id = cd.destination_id
+      AND f.state = 'failed'), 0))
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs l WHERE l.tenant_id = cd.tenant_id AND l.subject_id = cd.destination_id AND l.target_id = ''
+      AND l.state IN ('queued', 'running') AND l.baseline = CAST(dst.revision AS TEXT))
+LIMIT sqlc.arg(row_limit);
+
+-- name: DeleteDeliveryChecks :exec
+DELETE FROM jobs WHERE kind = 'delivery.check' AND state = 'succeeded' AND finished_at < sqlc.arg(finished_before);

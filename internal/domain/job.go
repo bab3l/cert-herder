@@ -6,8 +6,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// JobKind says what a job does. The subject is a certificate for every kind so far, and the target the
-// destination of a delivery.
+// JobKind says what a job does. The subject is a certificate, except for
+// [JobDestinationLogin], and the target the destination of a delivery.
 type JobKind string
 
 const (
@@ -19,6 +19,9 @@ const (
 	JobDeliver JobKind = "delivery.deliver"
 	// JobDeliveryCheck looks whether a destination still holds what was delivered.
 	JobDeliveryCheck JobKind = "delivery.check"
+	// JobDestinationLogin waits until a destination accepts our login again. Its subject is the destination,
+	// and its baseline the destination's revision. Deliveries there wait for it.
+	JobDestinationLogin JobKind = "delivery.login"
 )
 
 // JobState is the lifecycle state of a job. A job waiting to be retried is queued.

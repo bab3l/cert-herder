@@ -34,7 +34,10 @@ const (
 )
 
 // Well-known audit actor strings (not interactive users).
-const ActorRenewalScheduler = "renewal-scheduler"
+const (
+	ActorRenewalScheduler = "renewal-scheduler"
+	ActorDelivery         = "delivery"
+)
 
 // AuditEvent is an append-only record for compliance and operations.
 type AuditEvent struct {
