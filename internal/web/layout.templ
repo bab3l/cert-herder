@@ -75,6 +75,7 @@ templ moment(t time.Time) {
 
 templ momentAnd(t, now time.Time) {
 	@moment(t)
+	{ " " }
 	<span class="hint">{ distance(t, now) }</span>
 }
 

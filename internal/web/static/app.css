@@ -99,10 +99,11 @@ th, td { padding: .6rem .75rem; text-align: left; vertical-align: top; border-bo
 th { font-size: .85rem; color: var(--dim); white-space: nowrap; }
 td { min-width: 6.5rem; }
 td.first { min-width: 9rem; font-weight: 600; }
-td.first.name { min-width: 15rem; }
+td.first.name { min-width: 17rem; }
+td.when { min-width: 13rem; }
+td.who { min-width: 8rem; }
 td.wide { min-width: 14rem; }
 h1 + .notice { margin-top: 1rem; }
-time + .hint { margin-left: .35rem; }
 td p { margin: 0 0 .25rem; }
 time { white-space: nowrap; }
 .pages { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-top: 1rem; }
@@ -136,7 +137,7 @@ summary { cursor: pointer; font-weight: 600; padding: .4rem 0; }
 	.cards { background: none; border: 0; }
 	.cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 	.cards tr { margin-bottom: .75rem; padding: .6rem .9rem; background: var(--panel); border: 1px solid var(--line); border-radius: .4rem; }
-	.cards td, .cards td.wide, .cards td.first.name { min-width: 0; padding: .2rem 0; border: 0; }
+	.cards td, .cards td.wide, .cards td.when, .cards td.who, .cards td.first.name { min-width: 0; padding: .2rem 0; border: 0; }
 	.cards td[data-label]::before { content: attr(data-label) ": "; color: var(--dim); font-size: .9rem; }
 }
 .filter.htmx-request ~ #results { opacity: .6; }

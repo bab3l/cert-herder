@@ -96,7 +96,7 @@ templ auditPageView(v auditView) {
 						<td role="cell" class="first">
 							@moment(e.CreatedAt)
 						</td>
-						<td role="cell" data-label="Who">{ e.Actor }</td>
+						<td role="cell" class="who" data-label="Who">{ e.Actor }</td>
 						<td role="cell" class="wide" data-label="Event">
 							if p := eventPath(e); p != "" {
 								<a href={ templ.SafeURL(p) }><code>{ string(e.Action) }</code></a>

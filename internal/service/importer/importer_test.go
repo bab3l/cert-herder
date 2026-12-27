@@ -685,10 +685,10 @@ func TestExposed_oldKeyComesBack(t *testing.T) {
 func TestUpload_files(t *testing.T) {
 	f := newFixture(t)
 	c := f.manualCert("files", "files.test")
-	ca := certtest.CA(t, nil, "CA")
+	ca := certtest.CA(t, certtest.CA(t, nil, "Root"), "CA")
 	leaf := certtest.Server(t, ca, "files.test")
 	parts := Upload{Files: []certimport.Input{
-		{Path: "cert.der", Content: leaf.Raw}, {Path: "ca.pem", Content: ca.PEM()}, {Path: "key.pem", Content: leaf.KeyPEM(t)},
+		certimport.NewInput("cert.der", leaf.Raw), certimport.NewInput("ca.pem", ca.PEM()), certimport.NewInput("key.pem", leaf.KeyPEM(t)),
 	}}
 	got, err := f.upload(c, parts)
 	if err != nil {

@@ -192,9 +192,12 @@ func (h *health) reason(why domain.RenewalReason, at time.Time) string {
 	case domain.RenewalByCALate:
 		return "the CA advises " + formatTime(*h.RenewAfter) + ", but that leaves too little time if something goes wrong"
 	case domain.RenewalByLead:
-		where := "certificate"
-		if h.RenewalLeadSeconds == nil {
-			where = "profile"
+		where, seconds := "certificate", h.RenewalLeadSeconds
+		if seconds == nil {
+			where, seconds = "profile", h.ProfileLeadSeconds
+		}
+		if time.Duration(*seconds)*time.Second >= h.NotAfter.Sub(h.NotBefore) {
+			return duration(h.NotAfter.Sub(at)) + " before expiry, because the time set on the " + where + " is longer than the certificate is valid"
 		}
 		return duration(h.NotAfter.Sub(at)) + " before expiry, because of the setting on the " + where
 	case domain.RenewalByAge:

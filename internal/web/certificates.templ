@@ -278,7 +278,7 @@ templ jobRow(v certificateView, j job) {
 		<td role="cell">
 			@badge(l, text)
 		</td>
-		<td role="cell" data-label="By">{ j.RequestedBy }</td>
+		<td role="cell" class="who" data-label="By">{ j.RequestedBy }</td>
 		<td role="cell" data-label="Result">
 			if j.LastError != "" {
 				<span class="error">{ sentence(j.LastError) }</span>
@@ -332,6 +332,7 @@ templ deliveryTable(v certificateView, list []delivery) {
 						if d.DeliveredAt != nil {
 							Delivered 
 							@moment(*d.DeliveredAt)
+							{ " " }
 						}
 						if d.CheckedAt != nil {
 							<span class="hint">Last checked { distance(*d.CheckedAt, v.now) }</span>

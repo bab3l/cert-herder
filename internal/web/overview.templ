@@ -139,11 +139,12 @@ templ results(o overview) {
 									<span class="hint">and { strconv.Itoa(len(h.Domains) - 3) } more</span>
 								}
 							</td>
-							<td role="cell" data-label="Expires">
+							<td role="cell" class="when" data-label="Expires">
 								if h.VersionID == uuid.Nil {
 									<span class="hint">Not issued</span>
 								} else {
 									<time datetime={ h.NotAfter.Format("2006-01-02T15:04:05Z07:00") }>{ h.NotAfter.UTC().Format("2006-01-02") }</time>
+									{ " " }
 									<span class="hint">{ distance(h.NotAfter, o.now) }</span>
 								}
 							</td>
