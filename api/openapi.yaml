@@ -167,6 +167,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -289,6 +291,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -443,6 +447,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -821,6 +827,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -890,6 +898,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -968,6 +978,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1035,6 +1047,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1113,6 +1127,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1182,6 +1198,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1261,6 +1279,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1329,6 +1349,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1407,6 +1429,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1479,6 +1503,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1555,6 +1581,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1673,6 +1701,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1713,6 +1743,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1779,6 +1811,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1851,6 +1885,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":

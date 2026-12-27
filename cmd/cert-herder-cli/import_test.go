@@ -563,8 +563,8 @@ func TestServer_slowUploads(t *testing.T) {
 		w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 		start := time.Now()
 		s.handler.ServeHTTP(w, req)
-		// The deadline must pass through everything that wraps the connection, and must not affect the next request.
-		if len(w.deadlines) != 2 || w.deadlines[0].Before(start) || w.deadlines[0].After(start.Add(time.Minute)) || !w.deadlines[1].IsZero() {
+		// The deadline must pass through everything that wraps the connection, and must stay after the failure.
+		if n := len(w.deadlines); n == 0 || w.deadlines[n-1].Before(start) || w.deadlines[n-1].After(start.Add(time.Minute)) {
 			t.Errorf("%s: deadlines %v", path, w.deadlines)
 		}
 		if w.Code != http.StatusRequestTimeout {

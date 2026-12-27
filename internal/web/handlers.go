@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/a-h/templ"
@@ -50,7 +51,6 @@ const (
 	maxForm = 1 << 20
 	// maxFiles is what fits in the API's limit once it is written as base64.
 	maxFiles = 5 << 20
-	readTime = 60 * time.Second // to receive a form
 )
 
 type route struct {
@@ -72,6 +72,9 @@ type call struct {
 func (h *Handlers) Mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(secureHeaders, h.sameOriginOnly())
+		if h.AuthCfg.Mode == "disabled" {
+			r.Use(h.knownHostOnly())
+		}
 		r.Get("/web/static/{file}", serveStatic)
 		r.Group(func(r chi.Router) {
 			r.Use(noStore)
@@ -145,16 +148,15 @@ func (h *Handlers) serve(rt route) http.HandlerFunc {
 	}
 }
 
-// readForm keeps uploaded files in memory: they can hold private keys, which must not reach a disk.
+// readForm keeps uploaded files in memory: they can hold private keys, which must not reach a disk. For that,
+// the whole body must fit into the memory given to ParseMultipartForm.
 func (c *call) readForm() error {
 	if c.Method != http.MethodPost {
 		return nil
 	}
-	control := http.NewResponseController(c.w)
-	_ = control.SetReadDeadline(time.Now().Add(readTime)) // not every ResponseWriter has deadlines
-	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
-	c.Body = http.MaxBytesReader(c.w, c.Body, maxFiles+maxForm)
-	err := c.ParseMultipartForm(maxFiles + maxForm)
+	const limit = maxFiles + maxForm
+	c.Body = http.MaxBytesReader(c.w, c.Body, limit)
+	err := c.ParseMultipartForm(limit)
 	if errors.Is(err, http.ErrNotMultipart) {
 		err = nil // it was an ordinary form, which has been read
 	}
@@ -162,6 +164,8 @@ func (c *call) readForm() error {
 	switch {
 	case errors.As(err, &tooLarge):
 		return apierr.New(http.StatusRequestEntityTooLarge, "too_large", "That is too much for one upload. Files may have 5 MB in total.")
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return apierr.New(http.StatusRequestTimeout, "timeout", "The form took too long to arrive. Try again.")
 	case err != nil:
 		return apierr.New(http.StatusBadRequest, "invalid", "The form could not be read. Go back and try again.")
 	}
