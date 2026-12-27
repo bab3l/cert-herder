@@ -2,7 +2,6 @@ package web
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
 )
@@ -143,9 +142,14 @@ templ results(o overview) {
 								@badge(h.level(), h.label())
 							</td>
 							<td role="cell" data-label="Domains">
-								<span class="names">
-									@dotted(strings.Join(h.Domains[:min(3, len(h.Domains))], ", "))
-								</span>
+								for i, d := range h.Domains[:min(3, len(h.Domains))] {
+									if i > 0 {
+										{ ", " }
+									}
+									<span class="domain">
+										@dotted(d)
+									</span>
+								}
 								if len(h.Domains) > 3 {
 									<span class="hint">and { strconv.Itoa(len(h.Domains) - 3) } more</span>
 								}
