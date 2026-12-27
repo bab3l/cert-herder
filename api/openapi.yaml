@@ -37,8 +37,8 @@ tags:
     description: Background issuing and renewal
   - name: Configuration
     description: |
-      Consumers, profiles, issuers, DNS zones and destinations. They are stored and checked, but issuing does not use
-      issuers, profiles or zones yet, and nothing is delivered yet. An object still in use cannot be deleted.
+      Consumers, profiles, issuers, DNS zones and destinations. Issuing does not use issuers, profiles or zones
+      yet. An object still in use cannot be deleted.
   - name: Credentials
     description: API keys
   - name: Tenants
@@ -443,8 +443,11 @@ paths:
           format: uuid
     get:
       tags: [Certificates]
-      summary: List where each version was delivered
+      summary: Show where the certificate is delivered
       operationId: listDeliveries
+      description: |
+        First the current version at each of the certificate's destinations, including those not tried yet. Then older
+        versions and former destinations.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -459,6 +462,49 @@ paths:
                   $ref: "#/components/schemas/Delivery"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/deliver:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Certificates]
+      summary: Deliver the current version now
+      operationId: deliverCertificate
+      description: |
+        Queues a delivery to each destination and returns at once, also after a delivery has failed. Follow it with
+        `GET /api/v1/certificates/{id}/deliveries`. While a destination refuses cert-herder's login, deliveries there
+        still wait for the next login attempt.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Delivery"
+        "400":
+          description: Invalid ID, or the certificate has no version or no destination
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -514,7 +560,7 @@ paths:
       - name: version_id
         in: path
         required: true
-        description: A version's ID, or `latest`
+        description: A version's ID, or `current` for the newest. `latest` means the same
         schema:
           type: string
     get:
@@ -553,7 +599,7 @@ paths:
       - name: version_id
         in: path
         required: true
-        description: A version's ID, or `latest`
+        description: A version's ID, or `current` for the newest. `latest` means the same
         schema:
           type: string
     get:
@@ -562,12 +608,19 @@ paths:
       operationId: getPrivateKey
       description: |
         Every download is recorded in the audit log.
+
+        To get a certificate and key that belong together, get the version first and use its `id` here. With `current`,
+        the certificate can be renewed between the two requests; compare `X-Certificate-Version` with that `id`.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: PEM private key
+          headers:
+            X-Certificate-Version:
+              description: ID of the version the key belongs to
+              schema: {type: string, format: uuid}
           content:
             text/plain:
               schema:
@@ -1294,7 +1347,8 @@ paths:
       operationId: patchDestination
       description: |
         `type` cannot change, nor can `path_template` while certificates use the destination. Changing the address or
-        login method discards the stored secrets, so send them again.
+        login method discards the stored secrets, so send them again. Every certificate at the destination is delivered
+        again, which writes only what differs. An empty object `{}` does just that, and retries a refused login.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1641,8 +1695,9 @@ components:
       required: [id, kind, certificate_id, state, attempts, max_attempts, requested_by, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
-        kind: {type: string, enum: [cert.issue, cert.renew, cert.renew_due]}
+        kind: {type: string, enum: [cert.issue, cert.renew, cert.renew_due, delivery.deliver, delivery.check]}
         certificate_id: {type: string, format: uuid}
+        destination_id: {type: string, format: uuid, description: Only for deliveries}
         state: {type: string, enum: [queued, running, succeeded, failed], description: "A job waiting to be retried is queued and has a last_error"}
         attempts: {type: integer}
         max_attempts: {type: integer}
@@ -1689,6 +1744,7 @@ components:
             source: {type: string, enum: [acme, manual, imported]}
             key_exposed: {type: boolean, description: "Others may have the private key, for example because it was kept in Git"}
             delivery_paths: {type: object, additionalProperties: {type: string}, description: Path at each destination by destination ID}
+            delivery_state: {type: string, enum: [pending, delivered, failed, drifted], description: "The worst state of the current version at the destinations, so delivered means everywhere. Absent without destinations"}
             created_at: {type: string, format: date-time}
             updated_at: {type: string, format: date-time}
 
@@ -1717,17 +1773,20 @@ components:
 
     Delivery:
       type: object
-      required: [id, version_id, destination_id, state, created_at, updated_at]
+      required: [destination_id, current, state, has_private_key]
       properties:
-        id: {type: string, format: uuid}
-        version_id: {type: string, format: uuid}
         destination_id: {type: string, format: uuid}
-        state: {type: string, enum: [pending, delivered, failed, drifted, superseded], description: "drifted means the destination no longer holds what was delivered; superseded means a newer version took its place"}
+        path: {type: string}
+        current: {type: boolean, description: False for older versions and former destinations}
+        state: {type: string, enum: [pending, delivered, failed, drifted, superseded], description: "pending is tried again by itself, also after an error; failed is not, until something changes; drifted means the destination no longer holds what was delivered; superseded means a newer version took its place"}
+        version_id: {type: string, format: uuid, description: Absent if there is no version yet}
+        sequence: {type: integer}
+        has_private_key: {type: boolean, description: "False if the version is delivered without its key, because cert-herder does not have it"}
         revision: {type: string, description: "The destination's own version of the entry"}
-        last_error: {type: string}
+        last_error: {type: string, description: "Why the last attempt failed, or a note that someone had changed the entry"}
+        next_attempt_at: {type: string, format: date-time}
         delivered_at: {type: string, format: date-time}
-        created_at: {type: string, format: date-time}
-        updated_at: {type: string, format: date-time}
+        checked_at: {type: string, format: date-time}
 
     ConsumerPatch:
       type: object

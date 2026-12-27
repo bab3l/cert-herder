@@ -17,16 +17,17 @@ import (
 	"github.com/cert-herder/cert-herder/internal/metrics"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	"github.com/cert-herder/cert-herder/internal/web"
 )
 
 // NewHandler builds the HTTP mux: public health + ACME http-01, API key–protected JSON API, then HTMX UI (templ) with scs sessions when auth is enabled.
 // Optional authOpts (e.g. [auth.WithLDAPDialer]) apply to the web login form and credential checks.
-func NewHandler(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) http.Handler {
-	return otelhttp.NewHandler(newRouter(cfg, data, alog, acme, policy, authOpts...), "cert-herder")
+func NewHandler(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, deliveries *delivery.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) http.Handler {
+	return otelhttp.NewHandler(newRouter(cfg, data, alog, acme, deliveries, policy, authOpts...), "cert-herder")
 }
 
-func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) chi.Router {
+func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, deliveries *delivery.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
@@ -40,7 +41,7 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 
 	r.Route("/api/v1", func(ar chi.Router) {
 		ar.Use(apiauth.Middleware(data, alog))
-		apiH := &api.Handlers{Stores: data, Tenants: data, Audit: alog, ACME: acme, DevMode: cfg.DevMode}
+		apiH := &api.Handlers{Stores: data, Tenants: data, Audit: alog, ACME: acme, Delivery: deliveries, DevMode: cfg.DevMode}
 		ar.Mount("/", apiH.Routes())
 	})
 
