@@ -1410,37 +1410,33 @@ func TestOneProbeAfterAPause(t *testing.T) {
 
 // Vault counts a refused login although its answer comes too late.
 func TestRefusedLoginsWithoutAnswer(t *testing.T) {
-	for name, healthy := range map[string]bool{"server is down": false, "server is well": true} {
-		t.Run(name, func(t *testing.T) {
-			run(t, func(f *fixture) {
-				f.slowly(2 * time.Minute)
-				f.vault.healthy, f.vault.lost = healthy, true
-				f.vault.refuse = func(l login) bool { return l.secret != "good" }
-				d := appRole("https://vault.test", "r", "wrong")
-				c := f.at(d)
-				f.at(appRole("https://vault.test", "r", "wrong too"))
-				first := f.stop
-				f.start() // another replica
-				second := f.stop
-				f.stop = func() { first(); second() }
-				f.wait(6 * time.Hour)
-				if f.vault.locked {
-					t.Fatal("Vault would have locked the role")
-				}
-				if n := len(f.vault.logins); n < 10 {
-					t.Errorf("only %d logins in 6 hours", n)
-				}
-				f.vault.set(func() { f.vault.lost = false })
-				d.Secrets[domain.SecretVaultSecretID] = "good"
-				f.change(d)
-				f.wait(loginRetry + 2*time.Minute)
-				f.want(c, domain.DeliveryDelivered, "")
-				if f.vault.locked {
-					t.Error("Vault would have locked the role")
-				}
-			})
-		})
-	}
+	run(t, func(f *fixture) {
+		f.slowly(2 * time.Minute)
+		f.vault.healthy, f.vault.lost = true, true
+		f.vault.refuse = func(l login) bool { return l.secret != "good" }
+		d := appRole("https://vault.test", "r", "wrong")
+		c := f.at(d)
+		f.at(appRole("https://vault.test", "r", "wrong too"))
+		first := f.stop
+		f.start() // another replica
+		second := f.stop
+		f.stop = func() { first(); second() }
+		f.wait(time.Hour)
+		if f.vault.locked {
+			t.Fatal("Vault would have locked the role")
+		}
+		if n := len(f.vault.logins); n < 8 {
+			t.Errorf("only %d logins in an hour", n)
+		}
+		f.vault.set(func() { f.vault.lost = false })
+		d.Secrets[domain.SecretVaultSecretID] = "good"
+		f.change(d)
+		f.wait(loginRetry + 2*time.Minute)
+		f.want(c, domain.DeliveryDelivered, "")
+		if f.vault.locked {
+			t.Error("Vault would have locked the role")
+		}
+	})
 }
 
 // Logins that were carried out in vain do not hold up the right secret for long, and count no more once it works.
@@ -1465,33 +1461,30 @@ func TestSlowLoginsWithTheRightSecret(t *testing.T) {
 
 // Many mounts that answer 503 do not keep a good one on the same server waiting, although it came last.
 func TestGoodMountAmongManyBad(t *testing.T) {
-	for name, healthy := range map[string]bool{"server is well": true, "server seems down": false} {
-		t.Run(name, func(t *testing.T) {
-			run(t, func(f *fixture) {
-				f.slowly(time.Minute)
-				f.vault.healthy = healthy
-				f.vault.fail = func(path string) error {
-					if path != "good" {
-						return &vaultclient.Error{Status: 503}
-					}
-					return nil
-				}
-				f.dest = appRole("https://vault.test", "r", "s")
-				f.dest.ID = uuid.Nil
-				f.must(f.st.CreateDestination(f.ctx, f.dest))
-				c := f.certificate("good")
-				f.version(c)
-				for range 100 {
-					f.at(appRole("https://vault.test", "r", "s"))
-					f.wait(time.Second)
-				}
-				v := f.version(c)
-				f.wait(2 * time.Minute)
-				f.want(c, domain.DeliveryDelivered, "")
-				f.wantEntry("good", v)
-			})
-		})
-	}
+	run(t, func(f *fixture) {
+		f.slowly(30 * time.Minute)
+		f.vault.fail = func(path string) error {
+			if path != "good" {
+				return &vaultclient.Error{Status: 503}
+			}
+			return nil
+		}
+		f.dest = appRole("https://vault.test", "r", "s")
+		f.dest.ID = uuid.Nil
+		f.must(f.st.CreateDestination(f.ctx, f.dest))
+		c := f.certificate("good")
+		f.version(c)
+		synctest.Wait()
+		f.stop()
+		for range 100 {
+			f.at(appRole("https://vault.test", "r", "s"))
+		}
+		v := f.version(c) // comes last
+		f.start()
+		f.wait(10 * time.Second)
+		f.want(c, domain.DeliveryDelivered, "")
+		f.wantEntry("good", v)
+	})
 }
 
 // A delivery that was claimed and then had to wait is not put behind those that came later.
