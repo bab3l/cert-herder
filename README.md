@@ -1,8 +1,7 @@
 # cert-herder
 
-Issues, renews and will deliver TLS certificates. Early development: see
-[ROADMAP.md](ROADMAP.md) for what works. HTTP-01 is currently the only usable validation method,
-and issued certificates are not yet delivered anywhere.
+Issues and renews TLS certificates and delivers them to HashiCorp Vault or OpenBao. Early development: see
+[ROADMAP.md](ROADMAP.md) for what works. HTTP-01 is currently the only usable validation method.
 
 ## Run it locally
 
@@ -50,6 +49,19 @@ a stop timeout of a minute (`docker stop -t 60`, or `stop_grace_period: 1m` in C
 job interrupted by a restart is picked up again. Posting again while a job waits for a retry runs
 it immediately.
 
+## Delivery and download
+
+Create a destination with `POST /api/v1/destinations` and name it in a certificate's
+`destination_ids`. Every version is then delivered there, and entries that are missing or were changed
+are repaired. [docs/vault.md](docs/vault.md) describes the setup and what happens after errors.
+
+A certificate can also be downloaded, for example with a `consumer` key:
+
+1. `GET /api/v1/certificates/{id}/versions/current` returns the certificate, its chain and the
+   version's `id`.
+2. `GET /api/v1/certificates/{id}/versions/{version_id}/private-key`, with that `id`, returns the key
+   that belongs to it, even if the certificate was renewed in between.
+
 ## Access
 
 Each API key has a role:
@@ -64,8 +76,8 @@ Each API key has a role:
 Create keys in the web interface, or a consumer's key with `POST /api/v1/credentials`. Everyone who
 can log in to the web interface is an administrator. Every private key download is audited.
 
-The API also manages consumers, profiles, issuers, DNS zones and destinations. Issuing does not use
-them yet, apart from the names a consumer or profile permits.
+The API also manages consumers, profiles, issuers and DNS zones. Issuing does not use them yet, apart
+from the names a consumer or profile permits.
 
 ## Settings
 
