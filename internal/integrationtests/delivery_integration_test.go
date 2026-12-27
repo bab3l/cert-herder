@@ -277,6 +277,47 @@ func TestIntegration_Delivery(t *testing.T) {
 		f.want(c, domain.DeliveryDelivered, "")
 		f.wantInVault(c, versions[i])
 	}
+
+	// Three destinations share the role, and all get wrong secrets, one after another. Vault would lock the
+	// role after five refusals, and then refuse the right secret too.
+	first := *f.dest
+	dests := []*domain.Destination{&first}
+	shared := []*domain.Certificate{certs[0]}
+	for _, name := range []string{"two", "three"} {
+		d := &domain.Destination{Name: name, Type: first.Type, Config: first.Config, Secrets: domain.Secrets{domain.SecretVaultSecretID: "wrong"}}
+		if err := f.store.CreateDestination(t.Context(), d); err != nil {
+			t.Fatal(err)
+		}
+		f.dest = d
+		c := f.certificate(name)
+		dests, shared = append(dests, d), append(shared, c)
+		f.renew(c)
+		f.want(c, domain.DeliveryPending, "vault login failed")
+	}
+	set := func(secret func() string) {
+		t.Helper()
+		for _, d := range dests {
+			d.Secrets = domain.Secrets{domain.SecretVaultSecretID: secret()}
+			if err := f.store.UpdateDestination(t.Context(), d); err != nil {
+				t.Fatal(err)
+			}
+			f.svc.DestinationChanged()
+		}
+	}
+	role.revokeTokens(t)
+	for range 3 {
+		set(uuid.NewString)
+		time.Sleep(500 * time.Millisecond)
+	}
+	for _, c := range shared[1:] {
+		f.want(c, domain.DeliveryPending, "vault login failed")
+	}
+	right := role.newSecretID(t)
+	set(func() string { return right })
+	f.later(17 * time.Minute)
+	for _, c := range shared[1:] {
+		f.want(c, domain.DeliveryDelivered, "")
+	}
 }
 
 // TestIntegration_Delivery_SealedVault needs a server that has never been initialised, and leaves it unsealed.
