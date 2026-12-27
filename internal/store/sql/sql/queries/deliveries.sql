@@ -63,6 +63,42 @@ LEFT JOIN certificate_versions v ON v.tenant_id = cd.tenant_id AND v.certificate
 LEFT JOIN deliveries d ON d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.destination_id = cd.destination_id
 WHERE cd.tenant_id = sqlc.arg(tenant_id) AND (CAST(sqlc.arg(certificate_id) AS TEXT) = '' OR cd.certificate_id = sqlc.arg(certificate_id));
 
+-- name: WakeDestinationJobs :exec
+-- Runs what waits to try the destination again, now that its settings have changed.
+UPDATE jobs SET run_at = sqlc.arg(run_at), attempts = 0, updated_at = sqlc.arg(run_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND target_id = sqlc.arg(destination_id) AND state = 'queued' AND run_at > sqlc.arg(run_at);
+
+-- Login attempts are kept as jobs that have already ended. The subject is the role, the target one of the
+-- destinations that use it, and the baseline the credential.
+
+-- name: InsertLoginAttempt :exec
+INSERT INTO jobs (id, tenant_id, kind, subject_id, target_id, state, attempts, max_attempts, run_at, requested_by, trace_parent, baseline, finished_at, created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), 'delivery.login_attempt', sqlc.arg(role_id), sqlc.arg(destination_id), 'failed', 1, 1,
+        sqlc.arg(at), sqlc.arg(requested_by), '', sqlc.arg(credential), sqlc.arg(at), sqlc.arg(at), sqlc.arg(at));
+
+-- name: ListLoginAttempts :many
+SELECT * FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND kind = 'delivery.login_attempt'
+ORDER BY finished_at DESC, id;
+
+-- name: SetLoginRefusal :exec
+UPDATE jobs SET last_error = sqlc.arg(last_error), updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'delivery.login_attempt';
+
+-- name: ForgiveLogins :exec
+UPDATE jobs SET state = 'succeeded'
+WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(role_id) AND kind = 'delivery.login_attempt' AND last_error <> '';
+
+-- name: DeleteCredentialLogins :exec
+DELETE FROM jobs
+WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(role_id) AND kind = 'delivery.login_attempt'
+  AND baseline = sqlc.arg(credential) AND last_error <> '';
+
+-- name: DeleteLoginAttempt :exec
+DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'delivery.login_attempt';
+
+-- name: DeleteOldLoginAttempts :exec
+DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND kind = 'delivery.login_attempt' AND finished_at < sqlc.arg(finished_before);
+
 -- The queries below cover every tenant.
 
 -- name: CountDeliveries :many
@@ -80,14 +116,14 @@ GROUP BY 1, 2 ORDER BY 1, 2;
 -- A job that failed for good was rejected, which the delivery's state says too, or broke down. Then it is not
 -- repeated at once, unless the settings have changed.
 SELECT cd.tenant_id, cd.certificate_id, cd.destination_id,
-       CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state = 'delivered' THEN 1 ELSE 0 END AS BIGINT) AS only_check
+       CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state IN ('delivered', 'failed') THEN 1 ELSE 0 END AS BIGINT) AS only_check
 FROM certificate_destinations cd
 INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
 INNER JOIN certificate_versions v ON v.tenant_id = cd.tenant_id AND v.certificate_id = cd.certificate_id
     AND v.sequence = (SELECT MAX(m.sequence) FROM certificate_versions m WHERE m.tenant_id = cd.tenant_id AND m.certificate_id = cd.certificate_id)
 LEFT JOIN deliveries d ON d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.destination_id = cd.destination_id
 WHERE (d.id IS NULL OR d.path <> cd.path OR d.destination_revision <> dst.revision OR d.state IN ('pending', 'superseded')
-       OR (d.state = 'delivered' AND COALESCE(d.checked_at, 0) < sqlc.arg(checked_before))
+       OR ((d.state = 'delivered' OR (d.state = 'failed' AND d.delivered_at IS NOT NULL)) AND COALESCE(d.checked_at, 0) < sqlc.arg(checked_before))
        OR (d.state = 'drifted' AND COALESCE(d.delivered_at, 0) < sqlc.arg(repair_before)))
   AND NOT EXISTS (
     SELECT 1 FROM jobs j WHERE j.tenant_id = cd.tenant_id AND j.subject_id = cd.certificate_id AND j.target_id = cd.destination_id

@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,6 +95,10 @@ func checkDeliveries(t *testing.T, s testStore) {
 	want("pending", true, false)
 	save(domain.DeliveryFailed, nil, ago(9*time.Hour))
 	want("rejected", false, false)
+	save(domain.DeliveryFailed, ago(9*time.Hour), ago(time.Hour))
+	want("rejected later", false, false)
+	save(domain.DeliveryFailed, ago(9*time.Hour), ago(7*time.Hour))
+	want("rejected later, not looked at for long", true, true)
 	summary(domain.DeliveryFailed)
 	save(domain.DeliveryDelivered, ago(9*time.Hour), ago(time.Hour))
 	want("delivered", false, false)
@@ -220,5 +225,84 @@ func checkDeliveries(t *testing.T, s testStore) {
 		if got, err := s.GetJob(ctx, j.ID); err != nil || (got == nil) != (kind == domain.JobDeliveryCheck) {
 			t.Errorf("%s: %+v %v", kind, got, err)
 		}
+	}
+}
+
+func TestStore_loginAttempts(t *testing.T) { checkLoginAttempts(t, openTestDB(t)) }
+
+func checkLoginAttempts(t *testing.T, s testStore) {
+	t.Helper()
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	role, now := uuid.New(), time.Now().UTC().Truncate(time.Millisecond)
+	full := errors.New("full")
+	limit := func(earlier []domain.LoginAttempt) error {
+		if len(earlier) >= 4 {
+			return full
+		}
+		return nil
+	}
+	// However many ask at once, each sees the reservations before its own.
+	var mu sync.Mutex
+	var got []*domain.LoginAttempt
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			a := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: "a", At: now}
+			err := s.ReserveLogin(ctx, a, limit)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				got = append(got, a)
+			} else if !errors.Is(err, full) {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if len(got) != 4 {
+		t.Fatalf("%d reservations", len(got))
+	}
+	list := func() []domain.LoginAttempt {
+		t.Helper()
+		all, err := s.ListLoginAttempts(ctx)
+		must(err)
+		return all
+	}
+	must(s.LoginRefused(ctx, got[0].ID, "no"))
+	must(s.LoginEnded(ctx, got[1], false))
+	must(s.LoginEnded(ctx, got[2], false))
+	other := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: "b", At: now}
+	must(s.ReserveLogin(ctx, other, limit))
+	if n := len(list()); n != 3 {
+		t.Fatalf("%d attempts", n)
+	}
+	other.At = now.Add(time.Second)
+	other2 := *other
+	must(s.LoginEnded(ctx, other, true))
+	for _, a := range list() {
+		if a.Role != role || !a.At.Equal(now) || a.Forgiven != (a.ID == got[0].ID) || (a.Refusal == "no") != (a.ID == got[0].ID) {
+			t.Errorf("got %+v", a)
+		}
+	}
+	other2.Credential, other2.ID = "a", uuid.Nil
+	must(s.ReserveLogin(ctx, &other2, limit))
+	must(s.LoginEnded(ctx, &other2, true))
+	if all := list(); len(all) != 1 || all[0].ID != got[3].ID {
+		t.Errorf("left %+v", all)
+	}
+	// Old ones go.
+	must(s.ReserveLogin(ctx, &domain.LoginAttempt{Role: uuid.New(), Credential: "a", At: now.Add(25 * time.Hour)}, limit))
+	if all := list(); len(all) != 1 || all[0].Role == role {
+		t.Errorf("left %+v", all)
+	}
+	foreign := s.Tenant("other")
+	if all, err := foreign.ListLoginAttempts(ctx); err != nil || len(all) != 0 {
+		t.Errorf("another tenant sees %v %v", all, err)
 	}
 }

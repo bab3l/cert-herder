@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -119,4 +120,65 @@ func (s *Store) ListDueDeliveries(ctx context.Context, checkedBefore, failedBefo
 
 func (s *Store) DeleteDeliveryChecks(ctx context.Context, before time.Time) error {
 	return s.q.DeleteDeliveryChecks(ctx, before.UnixMilli())
+}
+
+// loginRetention is how long refused logins can be shown.
+const loginRetention = 24 * time.Hour
+
+func loginAttemptFromRow(r sqlcgen.Job) (domain.LoginAttempt, error) {
+	var p reader
+	return domain.LoginAttempt{
+		ID: p.id(r.ID), Role: p.id(r.SubjectID), DestinationID: p.id(r.TargetID), Credential: r.Baseline, At: fromMillis(r.FinishedAt),
+		Refusal: r.LastError, Forgiven: r.State == string(domain.JobSucceeded),
+	}, p.err
+}
+
+func (t *tenantStore) ReserveLogin(ctx context.Context, a *domain.LoginAttempt, allow func([]domain.LoginAttempt) error) error {
+	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		if _, err := q.LockTenant(ctx, t.tenant); err != nil {
+			return err
+		}
+		if err := q.DeleteOldLoginAttempts(ctx, sqlcgen.DeleteOldLoginAttemptsParams{
+			TenantID: t.tenant, FinishedBefore: a.At.Add(-loginRetention).UnixMilli(),
+		}); err != nil {
+			return err
+		}
+		rows, err := q.ListLoginAttempts(ctx, t.tenant)
+		earlier, err := convert(rows, err, loginAttemptFromRow)
+		if err != nil {
+			return err
+		}
+		earlier = slices.DeleteFunc(earlier, func(e domain.LoginAttempt) bool { return e.Role != a.Role })
+		if err := allow(earlier); err != nil {
+			return err
+		}
+		return q.InsertLoginAttempt(ctx, sqlcgen.InsertLoginAttemptParams{
+			ID: newID(&a.ID), TenantID: t.tenant, RoleID: a.Role.String(), DestinationID: a.DestinationID.String(),
+			At: a.At.UnixMilli(), RequestedBy: domain.ActorDelivery, Credential: a.Credential,
+		})
+	})
+}
+
+func (t *tenantStore) ListLoginAttempts(ctx context.Context) ([]domain.LoginAttempt, error) {
+	rows, err := t.q.ListLoginAttempts(ctx, t.tenant)
+	return convert(rows, err, loginAttemptFromRow)
+}
+
+func (t *tenantStore) LoginRefused(ctx context.Context, id uuid.UUID, reason string) error {
+	return t.q.SetLoginRefusal(ctx, sqlcgen.SetLoginRefusalParams{
+		LastError: reason, UpdatedAt: time.Now().UnixMilli(), TenantID: t.tenant, ID: id.String(),
+	})
+}
+
+func (t *tenantStore) LoginEnded(ctx context.Context, a *domain.LoginAttempt, accepted bool) error {
+	role := a.Role.String()
+	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := q.DeleteLoginAttempt(ctx, sqlcgen.DeleteLoginAttemptParams{TenantID: t.tenant, ID: a.ID.String()}); err != nil || !accepted {
+			return err
+		}
+		if err := q.DeleteCredentialLogins(ctx, sqlcgen.DeleteCredentialLoginsParams{TenantID: t.tenant, RoleID: role, Credential: a.Credential}); err != nil {
+			return err
+		}
+		return q.ForgiveLogins(ctx, sqlcgen.ForgiveLoginsParams{TenantID: t.tenant, RoleID: role})
+	})
 }
