@@ -15,7 +15,7 @@ failures=0
 
 cleanup() {
 	[[ -n "${KEEP:-}" ]] && return
-	docker rm -f "$name"-{1,2,pebble,postgres,vault} >/dev/null 2>&1
+	docker rm -fv "$name"-{1,2,pebble,postgres,vault} >/dev/null 2>&1
 	docker network rm "$name" >/dev/null 2>&1
 	rm -rf "$work"
 }
