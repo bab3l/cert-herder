@@ -116,7 +116,8 @@ func Unprocessed(err error) bool {
 	var e *Error
 	if errors.As(err, &e) {
 		// The last is what a standby server says while there is no active one.
-		return e.Status < 400 || e.Has("is sealed") || e.Has("local node not active")
+		return e.Status < 400 || e.Has("is sealed") || e.Has("local node not active") ||
+			e.Status == http.StatusTooManyRequests && e.Has("quota exceeded")
 	}
 	var n notSentError
 	return errors.As(err, &n)

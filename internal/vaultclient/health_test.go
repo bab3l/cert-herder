@@ -52,6 +52,8 @@ func TestUnprocessed(t *testing.T) {
 		{"untrusted certificate", secure.URL, nil, true},
 		{"sealed", "", says(503, "Vault is sealed"), true},
 		{"no active server", "", says(500, "local node not active but active cluster node not found"), true},
+		{"Vault's own limit", "", says(429, `request path "auth/approle/login": rate limit quota exceeded`), true},
+		{"a proxy's limit", "", says(429, "slow down"), false},
 		{"redirect", "", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(307) }, true},
 		{"busy proxy", "", says(503, "upstream reset"), false},
 		{"proxy gave up", "", says(504, ""), false},
@@ -72,6 +74,7 @@ func TestUnprocessed(t *testing.T) {
 			if test.name == "timeout" {
 				c.http.Timeout = 50 * time.Millisecond
 			}
+			c.loginAfter = time.Unix(1, 0) // not the first login, which asks for the server's health
 			var result error
 			c.gate = func(context.Context) (func(error), error) { return func(err error) { result = err }, nil }
 			if err := get(c, "x"); err == nil || result == nil || Unprocessed(result) != test.want {
@@ -81,11 +84,12 @@ func TestUnprocessed(t *testing.T) {
 	}
 }
 
-// A server that hangs gets one login. The next waits until the server answers, and is then made at once.
-func TestNoLoginAtAServerThatHangs(t *testing.T) {
-	f, c, _ := newFake(t)
+// A server that is down gets no login, first or later, until it answers again. If it never answers that question,
+// logins go on after a while.
+func TestNoLoginAtAServerThatIsDown(t *testing.T) {
+	f, c, clk := newFake(t)
 	c.gate = func(context.Context) (func(error), error) { return func(error) {}, nil }
-	hangs := true
+	hangs, healthy := true, false
 	f.loginFail = func(w http.ResponseWriter) bool {
 		if hangs {
 			vaultError(w, 504, "no answer")
@@ -94,20 +98,48 @@ func TestNoLoginAtAServerThatHangs(t *testing.T) {
 	}
 	transport := c.http.Transport
 	c.http.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
-		if hangs && r.URL.Path == "/v1/sys/health" {
+		if !healthy && r.URL.Path == "/v1/sys/health" {
 			return nil, errors.New("no answer")
 		}
 		return transport.RoundTrip(r)
 	})
-	for range 5 {
-		if err := get(c, "secret/ok"); !Unavailable(err) {
-			t.Errorf("got %v", err)
+	fails := func(logins int) {
+		t.Helper()
+		for range 5 {
+			if err := get(c, "secret/ok"); !Unavailable(err) {
+				t.Errorf("got %v", err)
+			}
 		}
+		wantCounts(t, f, logins, 0)
 	}
-	wantCounts(t, f, 1, 0)
-	hangs = false
+	fails(0)
+	healthy = true
+	if err := get(c, "secret/ok"); !Unavailable(err) {
+		t.Errorf("got %v", err)
+	}
+	healthy = false
+	fails(1)
+	clk.advance(maxHold - time.Second)
+	fails(1)
+	clk.advance(time.Second)
+	fails(2) // one try, and then the same wait
+	clk.advance(maxHold - time.Second)
+	hangs, healthy = false, true
 	wantOK(t, c)
-	wantCounts(t, f, 2, 0)
+	wantCounts(t, f, 3, 0)
+
+	// Everything works except for that question.
+	f, c, clk = newFake(t)
+	c.http.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/sys/health" {
+			return nil, errors.New("no answer")
+		}
+		return transport.RoundTrip(r)
+	})
+	fails(0)
+	clk.advance(maxHold)
+	wantOK(t, c)
+	wantCounts(t, f, 1, 0)
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)

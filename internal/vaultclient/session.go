@@ -22,6 +22,8 @@ const (
 	// loginPauseSpare applies while the present token still works. It is longer than the 15 minutes for
 	// which Vault remembers a refusal.
 	loginPauseSpare = 16 * time.Minute
+	// maxHold is how long bad health can keep a login back. Something in between may never let that question through.
+	maxHold = 5 * time.Minute
 )
 
 // session is one token. Sessions are replaced, never changed.
@@ -160,9 +162,8 @@ func (c *Client) login(ctx context.Context) (*session, error) {
 	if c.loginErr != nil && c.now().Before(c.loginAfter) {
 		return nil, c.loginErr
 	}
-	// Vault may count a login without an answer as refused, so do not waste another on a server that is down.
-	if c.loginErr != nil && !errors.Is(c.loginErr, ErrLogin) && !Unprocessed(c.loginErr) && c.Down(ctx) {
-		return nil, c.loginErr
+	if err := c.hold(ctx); err != nil {
+		return nil, err
 	}
 	done := func(error) {}
 	if c.gate != nil {
@@ -172,6 +173,7 @@ func (c *Client) login(ctx context.Context) (*session, error) {
 		}
 	}
 	s, err := c.tryLogin(ctx)
+	c.heldSince = time.Time{}
 	pause := loginPauseOther
 	if errors.Is(err, port.ErrRejected) {
 		telemetry.LoginRefused(ctx, "vault")
@@ -184,6 +186,27 @@ func (c *Client) login(ctx context.Context) (*session, error) {
 	done(err)
 	c.loginErr, c.loginAfter = err, c.now().Add(pause)
 	return s, err
+}
+
+// hold returns an error if the server is down. Vault may count a login without an answer as refused, so none is
+// wasted on such a server: not the first, and not another after one that had no answer.
+func (c *Client) hold(ctx context.Context) error {
+	first := c.loginAfter.IsZero()
+	unanswered := c.loginErr != nil && !errors.Is(c.loginErr, ErrLogin) && !Unprocessed(c.loginErr)
+	if !first && !unanswered {
+		return nil
+	}
+	err := c.health(ctx)
+	if err == nil {
+		return nil
+	}
+	if c.heldSince.IsZero() {
+		c.heldSince = c.now()
+	}
+	if c.now().Sub(c.heldSince) >= maxHold {
+		return nil
+	}
+	return err
 }
 
 func (c *Client) tryLogin(ctx context.Context) (*session, error) {

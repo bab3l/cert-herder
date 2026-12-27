@@ -87,6 +87,8 @@ type Client struct {
 	// logins never overlap.
 	loginErr   error
 	loginAfter time.Time
+	// heldSince is when the server's health first kept a login back; zero after a login.
+	heldSince time.Time
 }
 
 // New checks cfg without contacting Vault.
