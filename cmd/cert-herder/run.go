@@ -174,6 +174,7 @@ func defaultRunHTTPServer(cfg config.Config, h http.Handler, drain func()) error
 		Addr:              cfg.ListenAddr,
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute, // longer than proxies usually keep a connection
 	}
 
 	errCh := make(chan error, 1)
