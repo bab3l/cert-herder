@@ -1443,7 +1443,8 @@ paths:
       description: |
         `type` cannot change, nor can `path_template` while certificates use the destination. Changing the address or
         login method discards the stored secrets, so send them again. Every certificate at the destination is delivered
-        again, which writes only what differs. An empty object `{}` does just that, and retries a refused login.
+        again, which writes only what differs. An empty object `{}` does just that, and retries a refused login
+        unless there were four refusals in a row.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2143,7 +2144,7 @@ components:
         destination_id: {type: string, format: uuid}
         path: {type: string}
         current: {type: boolean, description: False for older versions and former destinations}
-        state: {type: string, enum: [pending, delivered, failed, drifted, superseded], description: "pending is tried again by itself, also after an error; failed is not, until something changes; drifted means the destination no longer holds what was delivered; superseded means a newer version took its place"}
+        state: {type: string, enum: [pending, delivered, failed, drifted, superseded], description: "pending is tried again by itself, also after an error; failed is not, until something changes, except that a version that was there before is looked at every 6 hours; drifted means the destination no longer holds what was delivered; superseded means a newer version took its place"}
         version_id: {type: string, format: uuid, description: Absent if there is no version yet}
         sequence: {type: integer}
         has_private_key: {type: boolean, description: "False if the version is delivered without its key, because cert-herder does not have it"}
@@ -2296,6 +2297,7 @@ components:
         type: {type: string, enum: [vault_kv]}
         config: {$ref: "#/components/schemas/VaultKVConfig"}
         secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
+        login_error: {type: string, description: "Why the server last refused these credentials. Deliveries can still work for a while, with a token from an earlier login"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
