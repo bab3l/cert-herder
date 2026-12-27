@@ -31,6 +31,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/pfxproc"
 	"github.com/cert-herder/cert-herder/internal/port"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 // Both the client and the server in these tests start this program again to open PFX files.
@@ -91,9 +92,7 @@ func newService(t *testing.T) *service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	s.system = sqlstore.New(db, "sqlite")
 	secret, err := keystore.GenerateMasterKey()
 	if err != nil {

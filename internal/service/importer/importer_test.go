@@ -23,6 +23,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 type fixture struct {
@@ -41,9 +42,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	st := sqlstore.New(db, "sqlite")
 	f := &fixture{T: t, st: st, caller: Caller{domain.Principal{TenantID: domain.DefaultTenant, Actor: "alice"}, st.Tenant(domain.DefaultTenant)}}
 	f.s = &Service{Audit: &audit.Logger{Repo: st}, Stored: func(_ context.Context, tenant domain.TenantID, id uuid.UUID) error {

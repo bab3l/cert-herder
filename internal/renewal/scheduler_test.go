@@ -16,6 +16,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 func testStore(t *testing.T) *sqlstore.Store {
@@ -25,9 +26,7 @@ func testStore(t *testing.T) *sqlstore.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	return sqlstore.New(db, "sqlite")
 }
 

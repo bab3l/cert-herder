@@ -16,6 +16,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {
@@ -32,9 +33,7 @@ func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	st := sqlstore.New(db, "sqlite")
 	cleanup := func() { _ = db.Close() }
 	return cfg, st, cleanup

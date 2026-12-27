@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"strings"
+	"testing"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -44,9 +45,17 @@ func Parse(fullKey string) (keyID, secret string, ok bool) {
 	return keyID, secret, true
 }
 
+// cost returns the bcrypt cost. Tests make many requests, and bcrypt is very slow with the race detector.
+func cost() int {
+	if testing.Testing() {
+		return bcrypt.MinCost
+	}
+	return bcrypt.DefaultCost
+}
+
 // HashSecret returns a bcrypt hash of the secret portion.
 func HashSecret(secret string) (string, error) {
-	b, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.DefaultCost)
+	b, err := bcrypt.GenerateFromPassword([]byte(secret), cost())
 	if err != nil {
 		return "", err
 	}
