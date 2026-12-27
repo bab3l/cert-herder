@@ -18,6 +18,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 // storeAndTenant is a store together with the data of its default tenant.
@@ -33,9 +34,7 @@ func testStore(t *testing.T) storeAndTenant {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	st := sqlstore.New(db, "sqlite")
 	return storeAndTenant{st, st.Tenant(domain.DefaultTenant)}
 }
@@ -173,7 +172,7 @@ func TestWorker_Run_wakesAndFinishesBeforeStopping(t *testing.T) {
 		finished.Store(true)
 		return nil
 	}})
-	w.poll = time.Hour
+	w.Poll = time.Hour
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); w.Run(ctx) }()
@@ -231,7 +230,8 @@ func (s *slowJobs) count(t domain.TenantID) int {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+	// Long, because the race detector makes SQLite very slow, and more so on a busy machine.
+	for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("never happened: " + what)
 		}
@@ -275,7 +275,7 @@ func TestWorker_slowJobsDoNotBlockOthers(t *testing.T) {
 	var replicas sync.WaitGroup
 	for range 2 {
 		w := NewWorker(st, map[domain.JobKind]Handler{"slow": issuing.run, "quick": quick, domain.JobDeliver: quick})
-		w.poll = 20 * time.Millisecond
+		w.Poll = 20 * time.Millisecond
 		replicas.Go(func() { w.Run(ctx) })
 	}
 	defer func() { cancel(); replicas.Wait() }()
@@ -303,7 +303,7 @@ func TestWorker_slowJobsDoNotBlockOthers(t *testing.T) {
 func TestWorker_finishedJobMakesRoom(t *testing.T) {
 	st, slow := testStore(t), newSlowJobs()
 	w := NewWorker(st, map[domain.JobKind]Handler{"slow": slow.run})
-	w.poll = time.Hour
+	w.Poll = time.Hour
 	const total = slots + 1
 	for range total {
 		if err := st.EnqueueJob(t.Context(), &domain.Job{Kind: "slow", SubjectID: uuid.New(), MaxAttempts: 1, RunAt: time.Now()}); err != nil {

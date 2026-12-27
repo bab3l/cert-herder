@@ -20,6 +20,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/keystore"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/cert-herder/cert-herder/internal/version"
 )
 
 // RunDeps are injectable boundaries for [run]. Nil function fields use production defaults.
@@ -35,13 +36,20 @@ type RunDeps struct {
 	NewHandler    func(cfg config.Config, db *sqlx.DB) http.Handler
 }
 
-func run(deps RunDeps) error {
+func run(deps RunDeps) (err error) {
+	shutdownOTel := func(context.Context) error { return nil }
+	defer func() {
+		if err != nil {
+			slog.Error("fatal", "err", err) // while logs can still be exported
+		}
+		_ = shutdownOTel(context.Background())
+	}()
 	if deps.LoadConfig == nil {
 		deps.LoadConfig = config.Load
 	}
 	if deps.SetupTelemetry == nil {
-		deps.SetupTelemetry = func(ctx context.Context, cfg config.Config) (func(context.Context) error, error) {
-			return telemetry.Setup(ctx, cfg.ServiceName, cfg.OTLPEndpoint, nil)
+		deps.SetupTelemetry = func(ctx context.Context, _ config.Config) (func(context.Context) error, error) {
+			return telemetry.Setup(ctx)
 		}
 	}
 	if deps.OpenDatabase == nil {
@@ -68,11 +76,11 @@ func run(deps RunDeps) error {
 		}
 	}
 	ctx := context.Background()
-	shutdownOTel, err := deps.SetupTelemetry(ctx, cfg)
+	stopTelemetry, err := deps.SetupTelemetry(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
-	defer func() { _ = shutdownOTel(context.Background()) }()
+	shutdownOTel = stopTelemetry
 
 	db, err := deps.OpenDatabase(cfg.DBDriver, cfg.DatabaseURL)
 	if err != nil {
@@ -89,6 +97,14 @@ func run(deps RunDeps) error {
 	}
 	if err := sqlstore.BootstrapAPIKeys(ctx, st, cfg.APIBootstrapJSON); err != nil {
 		return fmt.Errorf("api key bootstrap: %w", err)
+	}
+
+	if cfg.MetricsListenAddr != "" {
+		stop, _, err := serveMetrics(cfg.MetricsListenAddr)
+		if err != nil {
+			return fmt.Errorf("metrics: %w", err)
+		}
+		defer stop()
 	}
 
 	var h http.Handler
@@ -135,7 +151,15 @@ func enableEncryption(ctx context.Context, st *sqlstore.Store, cfg config.Config
 	if err != nil {
 		return err
 	}
-	n, err := st.EnableEncryption(ctx, master)
+	var others []*keystore.MasterKey
+	for i, k := range cfg.OtherMasterKeys {
+		other, err := keystore.ParseMasterKey(k)
+		if err != nil {
+			return fmt.Errorf("CERT_HERDER_OTHER_MASTER_KEYS, key %d: %w", i+1, err)
+		}
+		others = append(others, other)
+	}
+	n, err := st.EnableEncryption(ctx, master, others...)
 	if err != nil {
 		return err
 	}
@@ -150,11 +174,12 @@ func defaultRunHTTPServer(cfg config.Config, h http.Handler, drain func()) error
 		Addr:              cfg.ListenAddr,
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute, // longer than proxies usually keep a connection
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", cfg.ListenAddr)
+		slog.Info("listening", "addr", cfg.ListenAddr, "version", version.Version)
 		errCh <- srv.ListenAndServe()
 	}()
 

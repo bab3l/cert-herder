@@ -105,6 +105,24 @@ func Down(err error) bool {
 	return errors.As(err, &u) && !errors.As(err, &cert) && !errors.As(err, &alert) && !errors.As(err, &record)
 }
 
+// notSentError means that there was no connection to send the request on.
+type notSentError struct{ error }
+
+func (e notSentError) Unwrap() error { return e.error }
+
+// Unprocessed reports whether err shows that Vault did not carry out the request. After a timeout, for example, or an
+// error from a proxy, it may have.
+func Unprocessed(err error) bool {
+	var e *Error
+	if errors.As(err, &e) {
+		// The last is what a standby server says while there is no active one.
+		return e.Status < 400 || e.Has("is sealed") || e.Has("local node not active") ||
+			e.Status == http.StatusTooManyRequests && e.Has("quota exceeded")
+	}
+	var n notSentError
+	return errors.As(err, &n)
+}
+
 // briefError shortens the text of an error that quotes the server, such as the names in its certificate.
 type briefError struct{ error }
 

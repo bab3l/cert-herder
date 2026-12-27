@@ -9,6 +9,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 // testStore is a store together with the data of its default tenant.
@@ -20,16 +21,13 @@ func newTestStore(db *sqlx.DB, dialect string) testStore {
 
 func openTestDB(t *testing.T) testStore {
 	t.Helper()
-	ctx := t.Context()
 	name := strings.ReplaceAll(t.Name(), "/", "_")
 	db, err := Open(dialectSQLite, "file:"+name+"?mode=memory&cache=shared")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := Migrate(ctx, db, dialectSQLite); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, Migrate)
 	return newTestStore(db, dialectSQLite)
 }
 

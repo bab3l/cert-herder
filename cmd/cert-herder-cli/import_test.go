@@ -31,6 +31,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/pfxproc"
 	"github.com/cert-herder/cert-herder/internal/port"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 // Both the client and the server in these tests start this program again to open PFX files.
@@ -91,9 +92,7 @@ func newService(t *testing.T) *service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	s.system = sqlstore.New(db, "sqlite")
 	secret, err := keystore.GenerateMasterKey()
 	if err != nil {
@@ -310,7 +309,7 @@ func TestImport_wholePath(t *testing.T) {
 	// Later the repository gets a new certificate, and one whose name is taken.
 	next := certtest.Server(t, r.ca, "shop.test", certtest.Names("www.shop.test"), certtest.Valid(0, 90))
 	r.write(t, "shop/2027/shop.pem", next.PEM(), next.KeyPEM(t))
-	other := certtest.Server(t, r.ca, "win.test", certtest.Names("other.test"))
+	other := certtest.Server(t, r.ca, "win.test", certtest.Names("other.test"), certtest.Valid(0, 200)) // gets the name, being valid longest
 	r.write(t, "win/other.pem", other.PEM(), other.KeyPEM(t))
 	code, out, _ = cli(t, s.env(), "", append(args, "--yes", "--key-exposed=false")...)
 	contains(t, out, "1 added as a new version", "name taken")
@@ -564,8 +563,8 @@ func TestServer_slowUploads(t *testing.T) {
 		w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 		start := time.Now()
 		s.handler.ServeHTTP(w, req)
-		// The deadline must pass through everything that wraps the connection, and must not affect the next request.
-		if len(w.deadlines) != 2 || w.deadlines[0].Before(start) || w.deadlines[0].After(start.Add(time.Minute)) || !w.deadlines[1].IsZero() {
+		// The deadline must pass through everything that wraps the connection, and must stay after the failure.
+		if n := len(w.deadlines); n == 0 || w.deadlines[n-1].Before(start) || w.deadlines[n-1].After(start.Add(time.Minute)) {
 			t.Errorf("%s: deadlines %v", path, w.deadlines)
 		}
 		if w.Code != http.StatusRequestTimeout {

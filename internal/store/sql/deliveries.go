@@ -186,16 +186,22 @@ func (t *tenantStore) LoginEnded(ctx context.Context, a *domain.LoginAttempt, ac
 		if err != nil {
 			return err
 		}
-		uses := strings.Split(a.Credential, ",")
+		uses, unanswered := strings.Split(a.Credential, ","), a.At.Add(-domain.LoginTimeLimit).UnixMilli()
+		for _, u := range uses { // all of them have the login that works
+			id, revision, _ := strings.Cut(u, ":")
+			if err := q.WakeLoginJob(ctx, sqlcgen.WakeLoginJobParams{RunAt: a.At.UnixMilli(), TenantID: t.tenant, DestinationID: id, Revision: revision}); err != nil {
+				return err
+			}
+		}
 		for _, r := range rows {
 			same := slices.ContainsFunc(strings.Split(r.Baseline, ","), func(u string) bool { return slices.Contains(uses, u) })
-			if r.SubjectID != role || r.LastError == "" || !same {
+			if r.SubjectID != role || (r.LastError == "" && r.FinishedAt > unanswered) || !same {
 				continue
 			}
 			if err := q.DeleteLoginAttempt(ctx, sqlcgen.DeleteLoginAttemptParams{TenantID: t.tenant, ID: r.ID}); err != nil {
 				return err
 			}
 		}
-		return q.ForgiveLogins(ctx, sqlcgen.ForgiveLoginsParams{TenantID: t.tenant, RoleID: role})
+		return q.ForgiveLogins(ctx, sqlcgen.ForgiveLoginsParams{TenantID: t.tenant, RoleID: role, UnansweredBefore: unanswered})
 	})
 }

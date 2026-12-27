@@ -46,11 +46,15 @@ var orphanedColumns = []secretColumn{
 
 // EnableEncryption makes the store encrypt private keys, with one data key per tenant that is
 // created on first use. It also encrypts keys stored before encryption was enabled and returns how
-// many there were. Call it before the store is shared between goroutines.
-func (s *Store) EnableEncryption(ctx context.Context, master *keystore.MasterKey) (int, error) {
-	s.master = master
+// many there were. Data keys that one of the other master keys has wrapped are wrapped with master instead.
+// Call it before the store is shared between goroutines.
+func (s *Store) EnableEncryption(ctx context.Context, master *keystore.MasterKey, others ...*keystore.MasterKey) (int, error) {
+	s.master, s.others = master, others
 	n := 0
 	err := s.exclusive(ctx, func() (err error) {
+		if err := s.rotateMasterKey(ctx); err != nil {
+			return err
+		}
 		n, err = s.encryptExisting(ctx)
 		return err
 	})
@@ -84,9 +88,13 @@ func (s *Store) sealer(ctx context.Context, tenant domain.TenantID) (*keystore.S
 	if err != nil {
 		return nil, fmt.Errorf("load data key: %w", err)
 	}
-	sealer, err := s.master.NewSealer(id, wrapped)
+	master, err := s.masterKey(masterID)
 	if err != nil {
-		return nil, fmt.Errorf("%w (expected key ID %s, got %s)", err, masterID, s.master.ID())
+		return nil, err
+	}
+	sealer, err := master.NewSealer(id, wrapped)
+	if err != nil {
+		return nil, damagedDataKey(id, masterID)
 	}
 	s.sealers[tenant] = sealer
 	return sealer, nil
@@ -119,7 +127,9 @@ func (s *Store) encryptExisting(ctx context.Context) (int, error) {
 	if s.dialect == dialectSQLite {
 		// Without this the old plaintext stays in free pages of the database file.
 		if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
-			return total, fmt.Errorf("vacuum: %w", err)
+			slog.Warn("cannot clear former values of keys from the database file; is there enough free disk space? "+
+				"The next start tries again", "error", err)
+			return total, nil
 		}
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE data_keys SET plaintext_removed = 1`)

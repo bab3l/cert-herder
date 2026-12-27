@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/cert-herder/cert-herder/internal/version"
 )
 
 // EABCredentials holds External Account Binding material for a specific ACME directory URL.
@@ -40,7 +42,7 @@ func loadACMEConfig() (ACMEConfig, error) {
 	}
 	ua := strings.TrimSpace(os.Getenv("CERT_HERDER_ACME_USER_AGENT"))
 	if ua == "" {
-		ua = "cert-herder/1.0"
+		ua = "cert-herder/" + version.Version
 	}
 	return ACMEConfig{
 		ContactEmail:        strings.TrimSpace(os.Getenv("CERT_HERDER_ACME_CONTACT_EMAIL")),

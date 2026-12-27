@@ -1,14 +1,18 @@
 package acme
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	legoacme "github.com/go-acme/lego/v4/acme"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/httpchallenge"
@@ -117,6 +121,28 @@ func TestIssuer_validationFails(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	r.check(t, 2)
+}
+
+// A CA can quote the answer it expected, which must not get into logs and job errors.
+func TestIssuer_validationFails_hidesKeyAuthorization(t *testing.T) {
+	ca := acmetest.New(t)
+	ca.Kind, ca.AuthzStatus, ca.AuthzError = "http-01", "invalid", `got "x", want "token0.{account key}"`
+	var logged bytes.Buffer
+	before := slog.Default()
+	defer slog.SetDefault(before)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	store := &tokenLog{MemoryStore: httpchallenge.NewMemoryStore()}
+	req := ca.Request("example.com")
+	req.ChallengeType = domain.ChallengeHTTP01
+	_, err := (&Issuer{HTTPStore: store, Accounts: &memAccounts{}}).Issue(t.Context(), req)
+	var problem *legoacme.ProblemDetails
+	if err == nil || !strings.Contains(err.Error(), `want \"token0.[redacted]\"`) && !strings.Contains(err.Error(), `want "token0.[redacted]"`) || !errors.As(err, &problem) {
+		t.Fatalf("got %v", err)
+	}
+	_, thumbprint, _ := strings.Cut(store.put[0], "token0.")
+	if len(thumbprint) != 43 || strings.Contains(err.Error()+logged.String(), thumbprint) {
+		t.Errorf("%q is in %v or %s", thumbprint, err, &logged)
+	}
 }
 
 func TestIssuer_presentFails_nothingSubmitted(t *testing.T) {

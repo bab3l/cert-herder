@@ -36,13 +36,19 @@ SELECT * FROM jobs WHERE id = sqlc.arg(id) AND locked_by = sqlc.arg(locked_by);
 
 -- name: NextRunnableJobs :many
 -- The next job of each tenant that has one, those with the fewest running jobs first. sort is
--- 'delivery' or 'other'.
+-- 'delivery' or 'other'. held has "id:revision," for each destination that must wait.
 SELECT q.id, q.tenant_id FROM (
     SELECT j.id, j.tenant_id, j.run_at,
            ROW_NUMBER() OVER (PARTITION BY j.tenant_id ORDER BY j.run_at, j.id) AS place
     FROM jobs j
     WHERE ((j.state = 'queued' AND j.run_at <= sqlc.arg(now)) OR (j.state = 'running' AND j.locked_until <= sqlc.arg(now)))
       AND CASE WHEN j.kind LIKE 'delivery.%' THEN 'delivery' ELSE 'other' END = sqlc.arg(sort)
+      AND CASE WHEN j.target_id = '' THEN j.subject_id ELSE j.target_id END NOT IN (
+        SELECT d.id FROM destinations d WHERE CAST(sqlc.arg(held) AS TEXT) LIKE '%' || d.id || ':' || CAST(d.revision AS TEXT) || ',%')
+      AND j.target_id NOT IN (
+        SELECT l.subject_id FROM jobs l
+        INNER JOIN destinations ld ON ld.tenant_id = l.tenant_id AND ld.id = l.subject_id AND l.baseline = CAST(ld.revision AS TEXT)
+        WHERE l.kind = 'delivery.login' AND l.state IN ('queued', 'running'))
 ) q
 LEFT JOIN (
     SELECT r.tenant_id, COUNT(*) AS total FROM jobs r

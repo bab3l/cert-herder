@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexedwards/scs/redisstore"
 	"github.com/alexedwards/scs/v2"
 	"github.com/alexedwards/scs/v2/memstore"
 	"github.com/gomodule/redigo/redis"
@@ -18,6 +17,11 @@ import (
 
 // SessionUserKey is the [scs.SessionManager] string key for the signed-in principal name.
 const SessionUserKey = "user"
+
+const (
+	sessionLifetime = 12 * time.Hour
+	sessionIdle     = time.Hour
+)
 
 // NewSessionManager returns an HTTP session manager for web login when auth is enabled, or nil when disabled.
 func NewSessionManager(cfg config.Config) *scs.SessionManager {
@@ -40,11 +44,12 @@ func NewSessionManager(cfg config.Config) *scs.SessionManager {
 				return err
 			},
 		}
-		sm.Store = redisstore.New(pool)
+		sm.Store = newRedisStore(pool)
 	} else {
-		sm.Store = memstore.New()
+		sm.Store = newMemoryStore(memstore.New())
 	}
-	sm.Lifetime = 24 * time.Hour
+	sm.Lifetime = sessionLifetime // see idleStore for sessionIdle
+	sm.HashTokenInStore = true
 	sm.Cookie.Name = "cert_herder_session"
 	sm.Cookie.HttpOnly = true
 	sm.Cookie.SameSite = http.SameSiteLaxMode
@@ -67,7 +72,16 @@ func WebSessionMiddleware(cfg config.AuthConfig, sessionManager *scs.SessionMana
 				next.ServeHTTP(w, r.WithContext(withWebUser(r.Context(), user)))
 				return
 			}
-			nextURL := "/web/login?next=" + url.QueryEscape(r.URL.RequestURI())
+			if r.Header.Get("HX-Request") != "" {
+				// Otherwise htmx would put the login form in the middle of the page.
+				w.Header().Set("HX-Refresh", "true")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			nextURL := "/web/login"
+			if r.Method == http.MethodGet {
+				nextURL += "?next=" + url.QueryEscape(r.URL.RequestURI())
+			}
 			http.Redirect(w, r, nextURL, http.StatusSeeOther)
 		})
 	}

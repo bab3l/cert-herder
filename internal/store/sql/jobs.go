@@ -3,7 +3,9 @@ package sqlstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +91,11 @@ func (s *Store) ClaimJob(ctx context.Context, c port.JobClaim) (*domain.Job, err
 	if c.Delivery {
 		next.Sort = "delivery"
 	}
+	var held strings.Builder
+	for _, d := range c.Held {
+		fmt.Fprintf(&held, "%s:%d,", d.ID, d.Revision)
+	}
+	next.Held = held.String()
 	// Other workers may take the jobs between the statements; then look again.
 	for range 5 {
 		rows, err := s.q.NextRunnableJobs(ctx, next)

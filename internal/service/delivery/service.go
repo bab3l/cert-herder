@@ -26,6 +26,8 @@ const (
 	// DefaultInterval is the value of [Service.Interval] unless it is changed.
 	DefaultInterval = 30 * time.Second
 	reconcileLimit  = 1000
+	// reconcileTimeout ends a search that hangs, as when the network to the database fails silently.
+	reconcileTimeout = 5 * time.Minute
 	// checkInterval is how often a destination is asked whether it still holds what was delivered.
 	checkInterval = 6 * time.Hour
 	// repairInterval is the least time between two repairs of an entry that someone keeps changing.
@@ -71,6 +73,10 @@ func New(store Store, alog *audit.Logger, clk clock.Clock, allowHTTP bool) *Serv
 	}}
 	return s
 }
+
+// Held returns the destinations whose jobs must wait, because their server is down or has enough to do. Give
+// it to the worker that runs the service's jobs: they do not wait by themselves.
+func (s *Service) Held() []port.HeldDestination { return s.clients.held() }
 
 func (s *Service) now() time.Time { return s.clock.Now().UTC() }
 
@@ -177,12 +183,14 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-func (s *Service) reconcile(ctx context.Context) {
+func (s *Service) reconcile(stop context.Context) {
+	ctx, cancel := context.WithTimeout(stop, reconcileTimeout)
+	defer cancel()
 	now := s.now()
 	for ctx.Err() == nil {
 		due, err := s.store.ListDueDeliveries(ctx, now.Add(-checkInterval), now.Add(-failedPause), now.Add(-repairInterval), reconcileLimit)
 		if err != nil {
-			if ctx.Err() == nil {
+			if stop.Err() == nil {
 				slog.Error("look for due deliveries", "error", err)
 			}
 			break

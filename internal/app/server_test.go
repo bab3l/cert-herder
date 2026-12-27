@@ -16,12 +16,14 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {
 	t.Helper()
 	t.Setenv("CERT_HERDER_DEV_MODE", "true")
 	t.Setenv("CERT_HERDER_AUTH_MODE", "disabled")
+	t.Setenv("CERT_HERDER_PUBLIC_URL", "http://example.com") // as in the requests of httptest
 	t.Cleanup(func() { t.Setenv("CERT_HERDER_AUTH_MODE", "") })
 	cfg, err := config.Load()
 	if err != nil {
@@ -32,9 +34,7 @@ func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	st := sqlstore.New(db, "sqlite")
 	cleanup := func() { _ = db.Close() }
 	return cfg, st, cleanup
@@ -126,42 +126,6 @@ func TestNewHandler_apiWithValidKey(t *testing.T) {
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", res.StatusCode)
-	}
-}
-
-func TestNewHandler_metrics(t *testing.T) {
-	cfg, st, cleanup := testAppDeps(t)
-	defer cleanup()
-	req := &domain.Certificate{
-		Name:         "m",
-		ProviderKind: domain.ProviderKindManual,
-		Domains:      []string{"metrics.test"},
-		Status:       domain.StatusDraft,
-	}
-	if err := st.Tenant(domain.DefaultTenant).CreateCertificate(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil, renewal.NewPolicy(cfg.ACME))
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	res, err := http.Get(srv.URL + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("status %d", res.StatusCode)
-	}
-	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(b)
-	if !strings.Contains(body, "cert_herder_certificates") {
-		t.Fatalf("metrics body missing gauge name: %s", body)
-	}
-	if !strings.Contains(body, "cert_herder_acme_in_renewal_window") {
-		t.Fatalf("metrics body missing renewal window gauge: %s", body)
 	}
 }
 

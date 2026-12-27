@@ -3,7 +3,7 @@
 #   docker compose up -d --build
 #   http://127.0.0.1:8080
 #
-# Host ports: app 8080, Postgres 15432, Redis 16379 (avoids clashing with
+# Only this machine can reach it, because it has no login. Host ports: app 8080, Postgres 15432, Redis 16379 (avoids clashing with
 # docker-compose.integration.yml, which uses 5433 and 6379 on the host).
 #
 # Override settings: export vars before `docker compose up`, or add a `.env` file
@@ -24,7 +24,7 @@ services:
       timeout: 5s
       retries: 15
     ports:
-      - "15432:5432"
+      - "127.0.0.1:15432:5432"
 
   redis:
     image: redis:7-alpine
@@ -34,14 +34,14 @@ services:
       timeout: 3s
       retries: 15
     ports:
-      - "16379:6379"
+      - "127.0.0.1:16379:6379"
 
   cert-herder:
     build: .
     image: cert-herder:local
     stop_grace_period: 1m
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       CERT_HERDER_LISTEN: ":8080"
       CERT_HERDER_PUBLIC_URL: http://127.0.0.1:8080

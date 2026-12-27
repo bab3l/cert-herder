@@ -17,10 +17,15 @@ func (h *Handlers) LoginGET(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	next := safeNext(r.URL.Query().Get("next"))
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := LoginPage(next, "").Render(r.Context(), w); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	h.loginForm(w, r, http.StatusOK, loginView{next: safeNext(r.URL.Query().Get("next"))})
+}
+
+type loginView struct{ next, user, err string }
+
+func (h *Handlers) loginForm(w http.ResponseWriter, r *http.Request, status int, v loginView) {
+	if err := render(w, r, status, loginPage(v)); err != nil {
+		slog.ErrorContext(r.Context(), "render login page", "error", err)
+		http.Error(w, "Internal error", http.StatusInternalServerError)
 	}
 }
 
@@ -37,15 +42,11 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	user := strings.TrimSpace(r.FormValue("username"))
-	pass := r.FormValue("password")
-	next := safeNext(r.FormValue("next"))
+	user := strings.TrimSpace(r.PostForm.Get("username"))
+	pass := r.PostForm.Get("password")
+	next := safeNext(r.PostForm.Get("next"))
 	if h.Limiter != nil && !h.Limiter.Attempt(r, user) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusTooManyRequests)
-		if err := LoginPage(next, "Too many failed attempts. Try again in 15 minutes.").Render(r.Context(), w); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
+		h.loginForm(w, r, http.StatusTooManyRequests, loginView{next, user, "Too many failed attempts. Try again in 15 minutes."})
 		return
 	}
 	auditRepo := port.AuditRepository(nil)
@@ -59,22 +60,19 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 				h.Limiter.Cancel(r, user)
 			}
 			// The detail may name internal hosts, so it goes to the log only.
-			slog.Error("login backend", "error", err)
-			http.Error(w, "Sign-in is temporarily unavailable", http.StatusServiceUnavailable)
+			slog.ErrorContext(r.Context(), "login backend", "error", err)
+			h.loginForm(w, r, http.StatusServiceUnavailable, loginView{next, user, "Signing in does not work at the moment. The reason is in the service's log. Try again later."})
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusUnauthorized)
-		if err := LoginPage(next, "Invalid username or password.").Render(r.Context(), w); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
+		h.loginForm(w, r, http.StatusUnauthorized, loginView{next, user, "Invalid username or password."})
 		return
 	}
 	if h.Limiter != nil {
 		h.Limiter.Succeeded(r, user)
 	}
 	if err := h.Session.RenewToken(r.Context()); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.ErrorContext(r.Context(), "web session", "error", err)
+		http.Error(w, "Internal error", http.StatusInternalServerError)
 		return
 	}
 	h.Session.Put(r.Context(), auth.SessionUserKey, user)
@@ -94,7 +92,8 @@ func (h *Handlers) LogoutPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Session.Destroy(r.Context()); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.ErrorContext(r.Context(), "web session", "error", err)
+		http.Error(w, "Internal error", http.StatusInternalServerError)
 		return
 	}
 	http.Redirect(w, r, "/web/login", http.StatusSeeOther)

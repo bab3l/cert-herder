@@ -7,7 +7,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/cert-herder/cert-herder/internal/api"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
@@ -16,12 +15,12 @@ import (
 	"github.com/cert-herder/cert-herder/internal/certimport"
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/metrics"
 	"github.com/cert-herder/cert-herder/internal/pfxproc"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	"github.com/cert-herder/cert-herder/internal/service/importer"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 	"github.com/cert-herder/cert-herder/internal/web"
 )
 
@@ -35,11 +34,13 @@ const (
 // NewHandler builds the HTTP mux: public health + ACME http-01, API key–protected JSON API, then HTMX UI (templ) with scs sessions when auth is enabled.
 // Optional authOpts (e.g. [auth.WithLDAPDialer]) apply to the web login form and credential checks.
 func NewHandler(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, deliveries *delivery.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) http.Handler {
-	return otelhttp.NewHandler(newRouter(cfg, data, alog, acme, deliveries, policy, authOpts...), "cert-herder")
+	return newRouter(cfg, data, alog, acme, deliveries, policy, authOpts...)
 }
 
 func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, deliveries *delivery.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) chi.Router {
 	r := chi.NewRouter()
+	r.Use(limitBodyTime)
+	r.Use(record)
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(60 * time.Second))
@@ -47,9 +48,12 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	r.Handle("/metrics", metrics.Handler(data, data, policy))
+	if cfg.MetricsListenAddr == "" {
+		r.Handle("/metrics", telemetry.MetricsHandler())
+	}
 	r.Get("/.well-known/acme-challenge/{token}", acmeChallenge(data.HTTP01Answer))
 
+	var apiRoutes http.Handler
 	r.Route("/api/v1", func(ar chi.Router) {
 		ar.Use(apiauth.Middleware(data, alog))
 		apiH := &api.Handlers{Stores: data, Tenants: data, Audit: alog, ACME: acme, Delivery: deliveries, DevMode: cfg.DevMode}
@@ -58,38 +62,15 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 			PFX:    func(t domain.TenantID) certimport.PFXProcess { return pfx.For(string(t)) },
 			Stored: deliveries.VersionStored, Audit: alog,
 		}
-		ar.Mount("/", apiH.Routes())
+		apiRoutes = apiH.Routes()
+		ar.Mount("/", apiRoutes)
 	})
 
-	sessionManager := auth.NewSessionManager(cfg)
-	authOptSlice := append([]auth.MiddlewareOption(nil), authOpts...)
-	r.Group(func(pr chi.Router) {
-		if sessionManager != nil {
-			pr.Use(sessionManager.LoadAndSave)
-		}
-		webH := &web.Handlers{
-			Stores:   data,
-			DevMode:  cfg.DevMode,
-			Audit:    alog,
-			Session:  sessionManager,
-			AuthCfg:  cfg.Auth,
-			AuthOpts: authOptSlice,
-			Limiter:  auth.NewLoginLimiter(),
-		}
-		pr.Get("/web/login", webH.LoginGET)
-		pr.Post("/web/login", webH.LoginPOST)
-		if sessionManager != nil {
-			pr.Post("/web/logout", webH.LogoutPOST)
-		}
-		pr.Group(func(sr chi.Router) {
-			sr.Use(auth.WebSessionMiddleware(cfg.Auth, sessionManager))
-			sr.Get("/", webH.Index)
-			sr.Post("/web/certificates", webH.CreateCertificate)
-			sr.Get("/web/api-keys", webH.ListAPIKeys)
-			sr.Post("/web/api-keys", webH.CreateAPIKey)
-			sr.Post("/web/api-keys/{id}/revoke", webH.RevokeAPIKey)
-		})
-	})
+	webH := &web.Handlers{
+		API: apiRoutes, Stores: data, Audit: alog, Session: auth.NewSessionManager(cfg), AuthCfg: cfg.Auth, AuthOpts: authOpts,
+		Limiter: auth.NewLoginLimiter(cfg.TrustedProxies...), PublicURL: cfg.PublicURL, RenewalLead: policy.DefaultLead,
+	}
+	webH.Mount(r)
 
 	return r
 }

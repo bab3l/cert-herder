@@ -136,16 +136,19 @@ func (q *Queries) DeliverySummaries(ctx context.Context, arg DeliverySummariesPa
 
 const forgiveLogins = `-- name: ForgiveLogins :exec
 UPDATE jobs SET state = 'succeeded'
-WHERE tenant_id = ?1 AND subject_id = ?2 AND kind = 'delivery.login_attempt' AND last_error <> ''
+WHERE tenant_id = ?1 AND subject_id = ?2 AND kind = 'delivery.login_attempt'
+  AND (last_error <> '' OR finished_at <= ?3)
 `
 
 type ForgiveLoginsParams struct {
-	TenantID string
-	RoleID   string
+	TenantID         string
+	RoleID           string
+	UnansweredBefore int64
 }
 
+// An attempt without a refusal may still be in progress, unless it is old.
 func (q *Queries) ForgiveLogins(ctx context.Context, arg ForgiveLoginsParams) error {
-	_, err := q.db.ExecContext(ctx, forgiveLogins, arg.TenantID, arg.RoleID)
+	_, err := q.db.ExecContext(ctx, forgiveLogins, arg.TenantID, arg.RoleID, arg.UnansweredBefore)
 	return err
 }
 
@@ -636,5 +639,29 @@ type WakeDestinationJobsParams struct {
 // Runs what waits to try the destination again, now that its settings have changed.
 func (q *Queries) WakeDestinationJobs(ctx context.Context, arg WakeDestinationJobsParams) error {
 	_, err := q.db.ExecContext(ctx, wakeDestinationJobs, arg.RunAt, arg.TenantID, arg.DestinationID)
+	return err
+}
+
+const wakeLoginJob = `-- name: WakeLoginJob :exec
+UPDATE jobs SET run_at = ?1
+WHERE tenant_id = ?2 AND subject_id = ?3 AND kind = 'delivery.login' AND baseline = ?4
+  AND state = 'queued' AND run_at > ?1
+`
+
+type WakeLoginJobParams struct {
+	RunAt         int64
+	TenantID      string
+	DestinationID string
+	Revision      string
+}
+
+// Runs the job that waits to try a destination's login again, unless the destination has changed since.
+func (q *Queries) WakeLoginJob(ctx context.Context, arg WakeLoginJobParams) error {
+	_, err := q.db.ExecContext(ctx, wakeLoginJob,
+		arg.RunAt,
+		arg.TenantID,
+		arg.DestinationID,
+		arg.Revision,
+	)
 	return err
 }

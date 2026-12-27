@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -63,24 +61,32 @@ func withSlot(slots *fairslots.Slots, handle func(*call) error) func(*call) erro
 	}
 }
 
-// decodeUpload is decode for clients that hold one of the few places while they send.
+// decodeUpload is decode for clients that hold one of the few places while they send, so they have less time.
+// The server lifts the deadline once the body has arrived.
 func (c *call) decodeUpload(v any) error {
-	control := http.NewResponseController(c.w)
 	// Not every ResponseWriter has deadlines; those of the server do.
-	_ = control.SetReadDeadline(time.Now().Add(uploadTime))
-	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
-	err := c.decode(v)
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return apierr.New(http.StatusRequestTimeout, "timeout", "the request body took too long to arrive")
+	_ = http.NewResponseController(c.w).SetReadDeadline(time.Now().Add(uploadTime))
+	return c.decode(v)
+}
+
+type fileInput struct {
+	Name    string `json:"name"`
+	Content []byte `json:"content"` // base64 in JSON
+}
+
+func toInputs(files []fileInput) ([]certimport.Input, error) {
+	var out []certimport.Input
+	for i, f := range files {
+		if f.Name == "" || len(f.Name) > 1024 {
+			return nil, domain.InvalidError("files[" + strconv.Itoa(i) + "].name must have 1 to 1024 characters")
+		}
+		out = append(out, certimport.NewInput(f.Name, f.Content))
 	}
-	return err
+	return out, nil
 }
 
 type importInput struct {
-	Files []struct {
-		Name    string `json:"name"`
-		Content []byte `json:"content"` // base64 in JSON
-	} `json:"files"`
+	Files          []fileInput `json:"files"`
 	Passwords      []string    `json:"passwords"`
 	DryRun         bool        `json:"dry_run"`
 	WithKey        []string    `json:"with_key"`
@@ -99,16 +105,15 @@ func (h *Handlers) importCertificates(c *call) error {
 	if len(in.Files) == 0 {
 		return domain.InvalidError("files must have at least one entry")
 	}
+	files, err := toInputs(in.Files)
+	if err != nil {
+		return err
+	}
 	req := importer.Request{
+		Files:     files,
 		Passwords: certimport.NewPasswords(in.Passwords...), DryRun: in.DryRun, Name: in.Name,
 		ConsumerID: in.ConsumerID, ProfileID: in.ProfileID, KeyExposed: in.KeyExposed, WithKey: in.WithKey,
 		SetDestinations: func(cert *domain.Certificate) error { return h.setDestinations(c, cert, uniqueIDs(in.DestinationIDs)) },
-	}
-	for i, f := range in.Files {
-		if f.Name == "" || len(f.Name) > 1024 {
-			return domain.InvalidError("files[" + strconv.Itoa(i) + "].name must have 1 to 1024 characters")
-		}
-		req.Files = append(req.Files, certimport.NewInput(f.Name, f.Content))
 	}
 	result, err := h.Import.Import(c.Context(), importer.Caller{Principal: c.caller, Store: c.store}, req)
 	if err != nil {
@@ -118,11 +123,13 @@ func (h *Handlers) importCertificates(c *call) error {
 }
 
 type versionInput struct {
-	CertificatePEM string `json:"certificate_pem"`
-	ChainPEM       string `json:"chain_pem"`
-	PrivateKeyPEM  string `json:"private_key_pem"`
-	KeyExposed     *bool  `json:"key_exposed"`
-	Force          bool   `json:"force"`
+	Files          []fileInput `json:"files"`
+	Passwords      []string    `json:"passwords"`
+	CertificatePEM string      `json:"certificate_pem"`
+	ChainPEM       string      `json:"chain_pem"`
+	PrivateKeyPEM  string      `json:"private_key_pem"`
+	KeyExposed     *bool       `json:"key_exposed"`
+	Force          bool        `json:"force"`
 }
 
 type uploadedDTO struct {
@@ -139,7 +146,12 @@ func (h *Handlers) uploadVersion(c *call) error {
 	if err := c.decodeUpload(&in); err != nil {
 		return err
 	}
+	files, err := toInputs(in.Files)
+	if err != nil {
+		return err
+	}
 	up, err := h.Import.Upload(c.Context(), importer.Caller{Principal: c.caller, Store: c.store}, cert, importer.Upload{
+		Files: files, Passwords: certimport.NewPasswords(in.Passwords...),
 		Certificate: []byte(in.CertificatePEM), Chain: []byte(in.ChainPEM), PrivateKey: []byte(in.PrivateKeyPEM),
 		KeyExposed: in.KeyExposed, Force: in.Force,
 	})

@@ -21,6 +21,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 type fixedClock struct{ t time.Time }
@@ -88,9 +89,7 @@ func testSQLiteStore(t *testing.T) (testStore, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	st := sqlstore.New(db, "sqlite")
 	return testStore{st, st.Tenant(domain.DefaultTenant)}, func() { _ = db.Close() }
 }

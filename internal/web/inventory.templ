@@ -1,0 +1,158 @@
+package web
+
+templ inventoryListView(v inventoryList) {
+	@layout(v.page) {
+		<div class="title">
+			<h1>{ v.title }</h1>
+			if v.mayWrite {
+				<div class="actions"><a class="button primary" href={ templ.SafeURL(v.base() + "/new") }>New { v.one }</a></div>
+			}
+		</div>
+		<p>{ v.intro }</p>
+		if len(v.items) == 0 {
+			<p class="empty">There are none yet.</p>
+		} else {
+			<table role="table" class="cards">
+				<thead role="rowgroup">
+					<tr role="row">
+						<th role="columnheader" scope="col">
+							if v.name == "domain" {
+								Domain
+							} else {
+								Name
+							}
+						</th>
+						if v.path == "destinations" {
+							<th role="columnheader" scope="col">State</th>
+						}
+						for _, c := range v.columns {
+							<th role="columnheader" scope="col">{ c.heading }</th>
+						}
+					</tr>
+				</thead>
+				<tbody role="rowgroup">
+					for _, o := range v.items {
+						<tr role="row">
+							<td role="cell" class="first"><a href={ templ.SafeURL(v.of(o)) }>{ o.text(v.name) }</a></td>
+							if v.path == "destinations" {
+								<td role="cell">
+									if e := o.text("login_error"); e != "" {
+										@badge(bad, "Login refused")
+										<p class="error">{ sentence(e) }</p>
+									} else {
+										@badge(good, "No login problem")
+									}
+								</td>
+							}
+							for _, c := range v.columns {
+								<td role="cell" data-label={ c.heading }>
+									if c.code {
+										<code>{ c.value(o) }</code>
+									} else {
+										{ c.value(o) }
+									}
+								</td>
+							}
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	}
+}
+
+templ inventoryFormView(v inventoryForm) {
+	@layout(v.page) {
+		<p class="crumb"><a href={ templ.SafeURL(v.base()) }>{ v.kind.title }</a></p>
+		<div class="title">
+			<h1>{ v.Title }</h1>
+			if v.item != nil && v.mayWrite {
+				<div class="actions">
+					if v.path == "destinations" {
+						<form method="post" action={ templ.SafeURL(v.of(v.item) + "/retry") }><button type="submit">Log in again now</button></form>
+					}
+					<a class="button" href={ templ.SafeURL(v.of(v.item) + "/delete") }>Delete</a>
+				</div>
+			}
+		</div>
+		if v.loginError != "" {
+			<div class="notice bad">
+				<p><strong>The login was refused.</strong> { v.loginError }</p>
+				<p>Nothing new is delivered here until this is solved. Correct the login below, or repair it on the server and choose “Log in again now”. That also delivers every certificate here again.</p>
+			</div>
+		}
+		@problem(v.Error)
+		@changesTable(v.changes)
+		<form class="edit" method="post" action={ v.action() }>
+			if v.item != nil {
+				<input type="hidden" name="revision" value={ v.get("revision") }/>
+			}
+			<fieldset class="bare" disabled?={ !v.mayWrite }>
+				for _, f := range v.fields {
+					if f.group != "" {
+						<h2>{ f.group }</h2>
+					}
+					@inventoryField(v, f)
+				}
+			</fieldset>
+			if v.mayWrite {
+				<div class="actions">
+					<button class="primary" type="submit">
+						if v.item == nil {
+							Create
+						} else {
+							Save
+						}
+					</button>
+					<a class="button" href={ templ.SafeURL(v.base()) }>Cancel</a>
+				</div>
+			}
+		</form>
+	}
+}
+
+func (v inventoryForm) action() templ.SafeURL {
+	if v.item == nil {
+		return templ.SafeURL(v.base())
+	}
+	return templ.SafeURL(v.of(v.item))
+}
+
+// stored reports whether there is a secret, whose value the API never sends.
+func (v inventoryForm) stored() bool {
+	set, _ := v.item.at("secrets_set").(map[string]any)
+	return len(set) > 0
+}
+
+templ inventoryField(v inventoryForm, f field) {
+	if f.kind == boxField {
+		<label class="box"><input type="checkbox" name={ f.name } checked?={ v.get(f.name) != "" } aria-describedby={ f.name + "-h" }/> { f.label }</label>
+		<p class="hint" id={ f.name + "-h" }>{ f.hint }</p>
+	} else {
+		<div class="field">
+			<label for={ f.name }>{ f.label }</label>
+			switch f.kind {
+				case selectField:
+					<select id={ f.name } name={ f.name } aria-describedby={ f.name + "-h" }>
+						for _, o := range f.options {
+							<option value={ o.Path } selected?={ v.has(f.name, o.Path) }>{ o.Text }</option>
+						}
+					</select>
+				case linesField, areaField:
+					<textarea id={ f.name } class="mono" name={ f.name } rows="4" spellcheck="false" autocapitalize="none" required?={ f.required } aria-describedby={ f.name + "-h" }>{ v.get(f.name) }</textarea>
+				case secretField:
+					<input id={ f.name } type="password" name={ f.name } autocomplete="new-password" aria-describedby={ f.name + "-h" }/>
+				case daysField:
+					<input id={ f.name } class="short" name={ f.name } inputmode="decimal" value={ v.get(f.name) } aria-describedby={ f.name + "-h" }/>
+				default:
+					<input id={ f.name } name={ f.name } value={ v.get(f.name) } required?={ f.required } autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby={ f.name + "-h" }/>
+			}
+			<p class="hint" id={ f.name + "-h" }>
+				if f.kind == secretField && v.stored() {
+					<strong>One is stored and is never shown.</strong> Leave the field empty to keep it.
+				}
+				{ f.hint }
+			</p>
+		</div>
+	}
+}

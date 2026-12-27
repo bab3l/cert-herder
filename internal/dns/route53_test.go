@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -308,75 +309,85 @@ func TestRoute53Solver_oneBadNameInCleanup(t *testing.T) {
 
 // Uses the real pace and backoff, a rate below what AWS grants, and a zone full of other records.
 func TestRoute53Solver_manyNames(t *testing.T) {
+	defer func(p *pacer) { apiPace = p }(apiPace)
+	real := apiPace.interval
 	for _, tc := range []struct{ orders, names int }{{1, 25}, {1, 50}, {1, 100}, {6, 50}} {
 		t.Run(fmt.Sprintf("%d orders of %d", tc.orders, tc.names), func(t *testing.T) {
-			t.Parallel()
-			id := fmt.Sprintf("MANY%dX%d", tc.orders, tc.names)
-			fake := route53test.New(t, map[string]string{id + "A": "example.com", id + "B": "example.org"})
-			fake.Rate, fake.Burst, fake.Work, fake.Delay = 5, 5, 50*time.Millisecond, time.Second
-			for i := range 700 {
-				fake.Set(id+"A", route53test.RecordSet{Name: fmt.Sprintf("n%d.example.com.", i), Type: "A", TTL: 60, Values: []string{"192.0.2.1"}})
-			}
-			var wg sync.WaitGroup
-			for o := range tc.orders {
-				wg.Go(func() {
-					var records []port.DNS01Record
-					for i := range tc.names {
-						// Some names are shared between the orders.
-						name := fmt.Sprintf("_acme-challenge.n%d.example.%s.", i*7, []string{"com", "org"}[i%2])
-						records = append(records, port.DNS01Record{FQDN: name, Value: fmt.Sprintf("%043d", o*1000+i)})
-					}
-					s, err := NewRoute53Solver(fake.Config(), []Route53Zone{
-						{Domain: "example.com", HostedZoneID: id + "A"}, {Domain: "example.org", HostedZoneID: id + "B"},
-					})
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					cleanUp, err := s.Present(t.Context(), records)
-					if err != nil {
-						t.Error(err)
-					}
-					all := fake.All()
-					for _, r := range records {
-						if !slices.Contains(all, r.FQDN+" "+quote(r.Value)) {
-							t.Errorf("%s missing", r.FQDN)
+			synctest.Test(t, func(t *testing.T) {
+				apiPace = newPacer(real)
+				id := fmt.Sprintf("MANY%dX%d", tc.orders, tc.names)
+				fake := route53test.New(t, map[string]string{id + "A": "example.com", id + "B": "example.org"})
+				fake.Rate, fake.Burst, fake.Work, fake.Delay = 5, 5, 50*time.Millisecond, time.Second
+				for i := range 700 {
+					fake.Set(id+"A", route53test.RecordSet{Name: fmt.Sprintf("n%d.example.com.", i), Type: "A", TTL: 60, Values: []string{"192.0.2.1"}})
+				}
+				var wg sync.WaitGroup
+				for o := range tc.orders {
+					wg.Go(func() {
+						var records []port.DNS01Record
+						for i := range tc.names {
+							// Some names are shared between the orders.
+							name := fmt.Sprintf("_acme-challenge.n%d.example.%s.", i*7, []string{"com", "org"}[i%2])
+							records = append(records, port.DNS01Record{FQDN: name, Value: fmt.Sprintf("%043d", o*1000+i)})
 						}
-					}
-					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-					defer cancel()
-					if err := cleanUp(ctx); err != nil {
-						t.Error(err)
-					}
-				})
-			}
-			wg.Wait()
-			if left := fake.All(); left != nil {
-				t.Errorf("%d values left behind", len(left))
-			}
-			if n := fake.Refused(); n != 0 {
-				t.Errorf("%d requests throttled", n)
-			}
-			if n := len(fake.Calls()); n > 40*tc.orders {
-				t.Errorf("%d calls", n)
-			}
+						s, err := NewRoute53Solver(fake.Config(), []Route53Zone{
+							{Domain: "example.com", HostedZoneID: id + "A"}, {Domain: "example.org", HostedZoneID: id + "B"},
+						})
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						cleanUp, err := s.Present(t.Context(), records)
+						if err != nil {
+							t.Error(err)
+						}
+						all := fake.All()
+						for _, r := range records {
+							if !slices.Contains(all, r.FQDN+" "+quote(r.Value)) {
+								t.Errorf("%s missing", r.FQDN)
+							}
+						}
+						ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+						defer cancel()
+						if err := cleanUp(ctx); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				wg.Wait()
+				if left := fake.All(); left != nil {
+					t.Errorf("%d values left behind", len(left))
+				}
+				if n := fake.Refused(); n != 0 {
+					t.Errorf("%d requests throttled", n)
+				}
+				if n := len(fake.Calls()); n > 40*tc.orders {
+					t.Errorf("%d calls", n)
+				}
+			})
 		})
 	}
 }
 
 // Another program uses up most of the account's quota.
 func TestRoute53Solver_throttledByOthers(t *testing.T) {
-	fake, _, zone := oneZone(t)
-	s, err := NewRoute53Solver(fake.Config(), []Route53Zone{{Domain: "example.com", HostedZoneID: zone}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fake.Rate, fake.Burst = 1.5, 1
-	mustPresent(t, s, apexTXT, "v")()
-	wantTXT(t, fake, zone, apexTXT)
-	if fake.Refused() == 0 {
-		t.Error("nothing was throttled")
-	}
+	defer func(p *pacer) { apiPace = p }(apiPace)
+	real := apiPace.interval
+	synctest.Test(t, func(t *testing.T) {
+		apiPace = newPacer(real)
+		const zone = "Z1"
+		fake := route53test.New(t, map[string]string{zone: "example.com"})
+		s, err := NewRoute53Solver(fake.Config(), []Route53Zone{{Domain: "example.com", HostedZoneID: zone}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake.Rate, fake.Burst = 1.5, 1
+		mustPresent(t, s, apexTXT, "v")()
+		wantTXT(t, fake, zone, apexTXT)
+		if fake.Refused() == 0 {
+			t.Error("nothing was throttled")
+		}
+	})
 }
 
 func TestRoute53Solver_requestLimits(t *testing.T) {

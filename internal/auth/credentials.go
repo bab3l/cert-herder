@@ -75,6 +75,7 @@ func validateLDAPCredentials(ctx context.Context, cfg config.AuthConfig, usernam
 			return fmt.Errorf("%w: %w", ErrLDAPMisconfigured, err)
 		}
 	}
+	dialer = tracedLDAP{ctx, dialer}
 	conn, err := dialer.DialURL(ldapURL(cfg))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrLDAPDown, err)
@@ -99,9 +100,14 @@ func validateLDAPCredentials(ctx context.Context, cfg config.AuthConfig, usernam
 	return nil
 }
 
+const maxAuditedName = 200 // bytes
+
 func auditAppendLogin(ctx context.Context, repo port.AuditRepository, actor string, action domain.AuditAction) error {
 	if repo == nil {
 		return nil
+	}
+	if len(actor) > maxAuditedName { // anyone can send one
+		actor = strings.ToValidUTF8(actor[:maxAuditedName], "") + "..."
 	}
 	return repo.Append(ctx, domain.DefaultTenant, &domain.AuditEvent{
 		Actor:        actor,

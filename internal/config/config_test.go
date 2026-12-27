@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -96,6 +97,23 @@ func TestLoad_MasterKey(t *testing.T) {
 	}
 }
 
+func TestLoad_OtherMasterKeys(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
+	t.Setenv("CERT_HERDER_MASTER_KEY", "a")
+	path := filepath.Join(t.TempDir(), "keys")
+	if err := os.WriteFile(path, []byte("b\nc, d\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CERT_HERDER_OTHER_MASTER_KEYS_FILE", path)
+	if c, err := Load(); err != nil || !slices.Equal(c.OtherMasterKeys, []string{"b", "c", "d"}) {
+		t.Errorf("got %q %v", c.OtherMasterKeys, err)
+	}
+	t.Setenv("CERT_HERDER_MASTER_KEY", "")
+	if _, err := Load(); err == nil {
+		t.Error("accepted without a master key")
+	}
+}
+
 func TestLoad_AuthRules(t *testing.T) {
 	const mode, users, host, tls, dev = "CERT_HERDER_AUTH_MODE", "CERT_HERDER_BASIC_USERS_FILE",
 		"CERT_HERDER_LDAP_HOST", "CERT_HERDER_LDAP_TLS", "CERT_HERDER_DEV_MODE"
@@ -138,5 +156,25 @@ func TestLoad_StaleAfterTooShort(t *testing.T) {
 	t.Setenv("CERT_HERDER_RENEWAL_STALE_AFTER", "0s")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "STALE_AFTER") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestLoad_TrustedProxies(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
+	t.Setenv("CERT_HERDER_AUTH_MODE", "disabled")
+	const spaced = " 10.1.2.3/8 , fd00::1/64,"
+	for value, want := range map[string]string{
+		"": "", "10.0.0.7": "10.0.0.7/32", spaced: "10.1.2.3/8 fd00::1/64",
+		"0.0.0.0/0": "error", "::/0": "error", "proxy.test": "error", "10.0.0.0/33": "error", "::ffff:10.0.0.1": "error",
+	} {
+		t.Setenv("CERT_HERDER_TRUSTED_PROXIES", value)
+		cfg, err := Load()
+		var got []string
+		for _, p := range cfg.TrustedProxies {
+			got = append(got, p.String())
+		}
+		if s := strings.Join(got, " "); (err != nil) != (want == "error") || err == nil && s != want {
+			t.Errorf("%q: %q, %v", value, s, err)
+		}
 	}
 }

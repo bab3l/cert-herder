@@ -10,7 +10,9 @@ import (
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/instrument"
 	"github.com/cert-herder/cert-herder/internal/jobs"
+	"github.com/cert-herder/cert-herder/internal/metrics"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
 	"github.com/cert-herder/cert-herder/internal/renewal"
@@ -45,12 +47,13 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 	deliveries := delivery.New(st, alog, clk, cfg.DevMode)
 	deliveries.Interval = deliveryInterval
 	acmeSvc := &acmesvc.Service{
-		Store: st, Issuer: newIssuers(cfg.ACME, st).build, Stored: deliveries.VersionStored, Audit: alog, Clock: clk,
+		Store: st, Issuer: instrument.Issuers(newIssuers(cfg.ACME, st).build), Stored: deliveries.VersionStored, Audit: alog, Clock: clk,
 		StaleAfter: policy.StaleAfter,
 	}
 	handlers := acmeSvc.JobHandlers(policy.DefaultLead)
 	maps.Copy(handlers, deliveries.JobHandlers())
 	worker := jobs.NewWorker(st, handlers)
+	worker.Held = deliveries.Held
 	acmeSvc.Wake, deliveries.Wake = worker.Wake, worker.Wake
 	advisor := &renewal.Advisor{Repo: st, Store: st, CA: &acme.Issuer{UserAgent: cfg.ACME.UserAgent}, Interval: cfg.ACME.RenewalPollInterval, Clock: clk}
 	acmeSvc.Advise = advisor.Wake
@@ -71,7 +74,8 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 			}).Run(ctx)
 		})
 		wg.Go(func() { advisor.Run(ctx) })
-		return wg.Wait
+		stopMetrics := metrics.Observe(st, policy)
+		return func() { wg.Wait(); stopMetrics() }
 	}
 	return h, start
 }

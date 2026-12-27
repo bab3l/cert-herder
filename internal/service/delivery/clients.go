@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/instrument"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/storage"
 	"github.com/cert-herder/cert-herder/internal/vaultclient"
@@ -28,10 +29,6 @@ const (
 	// serverSlots is how many of a tenant's certificates use one server at a time. It is half of what a
 	// tenant can have, so that a slow server leaves room for the others.
 	serverSlots = 2
-	// serverPatience is how long the work in progress at a server may take before nothing waits for it.
-	serverPatience = 3 * time.Second
-	// maxTurn limits how long a job is put off because of others, in case the server recovers.
-	maxTurn = time.Minute
 )
 
 type clientKey struct {
@@ -44,23 +41,57 @@ type serverKey struct {
 	host   string
 }
 
-// connection is a login to a server. It returns the destination for one of its mounts.
-type connection func(mount string) (port.Destination, error)
+// connection is a login to a server.
+type connection interface {
+	// Destination returns the destination for one of the server's mounts.
+	Destination(mount string) (port.Destination, error)
+	// Down asks whether the server as a whole does not work.
+	Down(ctx context.Context) bool
+}
 
-// clients holds one connection for each login, shared by all of a tenant's destinations that use it.
+// clients holds one connection for each login, shared by all of a tenant's destinations that use it, and
+// knows which destinations have to wait.
 type clients struct {
 	open func(domain.TenantID, login) (connection, error)
 	now  func() time.Time
 
-	mu      sync.Mutex
+	mu      sync.Mutex // guards everything below, and what it refers to
 	list    map[clientKey]*shared
 	servers map[serverKey]*server
+	// seen has the latest client of each destination.
+	seen map[uuid.UUID]*client
 }
 
 type shared struct {
-	connect connection
-	mounts  map[string]port.Destination
-	used    time.Time
+	connection
+	mounts map[string]port.Destination
+	used   time.Time
+}
+
+// server is what a tenant's destinations at one host have in common. The keys are destinations, or
+// [wholeHost] for all of them together.
+type server struct {
+	running map[uuid.UUID]int
+	pauses  map[uuid.UUID]*pause
+}
+
+var wholeHost = uuid.Nil
+
+// pause keeps deliveries away. When it is over, one of them may try, and it ends if that works.
+type pause struct {
+	since  time.Time // when the request that failed last began
+	until  time.Time
+	length time.Duration
+}
+
+// client is one destination. Use it only between enter and leave.
+type client struct {
+	*clients
+	destination *domain.Destination
+	dest        port.Destination
+	connection  connection
+	server      *server
+	used        time.Time
 }
 
 // get returns the client for the destination as it is configured in d.
@@ -72,22 +103,22 @@ func (c *clients) get(tenant domain.TenantID, d *domain.Destination) (*client, e
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.list == nil {
-		c.list, c.servers = map[clientKey]*shared{}, map[serverKey]*server{}
+		c.list, c.servers, c.seen = map[clientKey]*shared{}, map[serverKey]*server{}, map[uuid.UUID]*client{}
 	}
 	key := clientKey{tenant, l}
 	s := c.list[key]
 	if s == nil {
-		connect, err := c.open(tenant, l)
+		conn, err := c.open(tenant, l)
 		if err != nil {
 			return nil, err
 		}
-		s = &shared{connect: connect, mounts: map[string]port.Destination{}}
+		s = &shared{connection: conn, mounts: map[string]port.Destination{}}
 		c.list[key] = s
 	}
 	s.used = c.now()
 	dest := s.mounts[mount]
 	if dest == nil {
-		if dest, err = s.connect(mount); err != nil {
+		if dest, err = s.Destination(mount); err != nil {
 			return nil, err
 		}
 		s.mounts[mount] = dest
@@ -98,11 +129,12 @@ func (c *clients) get(tenant domain.TenantID, d *domain.Destination) (*client, e
 	}
 	srv := c.servers[serverKey{tenant, host}]
 	if srv == nil {
-		srv = &server{now: c.now, slots: make(chan struct{}, serverSlots), running: map[int]time.Time{}, pauses: map[uuid.UUID]*pause{}}
+		srv = &server{running: map[uuid.UUID]int{}, pauses: map[uuid.UUID]*pause{}}
 		c.servers[serverKey{tenant, host}] = srv
 	}
-	srv.used = s.used
-	return &client{destination: d, dest: dest, server: srv}, nil
+	cl := &client{clients: c, destination: d, dest: dest, connection: s, server: srv, used: s.used}
+	c.seen[d.ID] = cl
+	return cl, nil
 }
 
 // prune drops what nobody has used for a while, such as the clients of deleted destinations.
@@ -115,150 +147,103 @@ func (c *clients) prune() {
 			delete(c.list, key)
 		}
 	}
+	inUse := map[*server]bool{}
+	for id, cl := range c.seen {
+		if now.Sub(cl.used) > clientIdle {
+			delete(c.seen, id)
+		} else {
+			inUse[cl.server] = true
+		}
+	}
 	for key, s := range c.servers {
-		if now.Sub(s.used) > clientIdle {
+		if !inUse[s] {
 			delete(c.servers, key)
 		}
 	}
 }
 
-// server is what a tenant's destinations at one host have in common.
-type server struct {
-	now   func() time.Time
-	used  time.Time     // guarded by clients.mu
-	slots chan struct{} // holds one item for each slot in use
-
-	mu      sync.Mutex
-	next    int
-	running map[int]time.Time // when the work in each slot began
-	took    time.Duration     // the last work that ended
-	turn    time.Time         // of the job that was put off last
-	pauses  map[uuid.UUID]*pause
-}
-
-// pause keeps deliveries away from a destination, or with the ID [wholeHost] from all at the host.
-type pause struct {
-	since  time.Time // when the request that failed last began
-	until  time.Time
-	length time.Duration
-}
-
-var wholeHost = uuid.Nil
-
-// notNow says when a job should come back. It says nothing about the job's own delivery.
-type notNow struct {
-	reason string
-	at     time.Time
-}
-
-func (e *notNow) Error() string { return e.reason }
-
-// enter waits for a slot, unless there is a pause or the server is slow. The caller must call leave, or put
-// the job off.
-func (s *server) enter(ctx context.Context, d *domain.Destination) (leave func(), wait *notNow) {
-	if wait := s.paused(d); wait != nil {
-		return nil, wait
-	}
-	select {
-	case s.slots <- struct{}{}:
-	default:
-		timer := time.NewTimer(s.patience())
-		defer timer.Stop()
-		select {
-		case s.slots <- struct{}{}:
-		case <-timer.C:
-			return nil, s.nextTurn()
-		case <-ctx.Done():
-			return nil, s.nextTurn()
+// held returns the destinations that have to wait, as they were configured when they were last used.
+func (c *clients) held() []port.HeldDestination {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var list []port.HeldDestination
+	for id, cl := range c.seen {
+		if cl.wait() != nil {
+			list = append(list, port.HeldDestination{ID: id, Revision: cl.destination.Revision})
 		}
 	}
-	if wait := s.paused(d); wait != nil { // found out while we waited
-		<-s.slots
-		return nil, wait
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := s.next
-	s.next++
-	s.running[id] = s.now()
-	return func() {
-		s.mu.Lock()
-		s.took = s.now().Sub(s.running[id])
-		delete(s.running, id)
-		s.mu.Unlock()
-		<-s.slots
-	}, nil
+	return list
 }
 
-// patience is how much longer to wait for the work in progress.
-func (s *server) patience() time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return max(serverPatience-s.longest(), 0)
-}
+var (
+	errPaused = errors.New("waiting because other deliveries to the same server failed a moment ago")
+	errBusy   = errors.New("waiting for other deliveries to the same server")
+)
 
-// longest returns the age of the oldest work in progress.
-func (s *server) longest() time.Duration {
-	var d time.Duration
-	for _, start := range s.running {
-		d = max(d, s.now().Sub(start))
-	}
-	return d
-}
-
-// nextTurn spreads the jobs that are put off, so that one comes back about when a slot is free. It is a
-// little early, because an idle slot costs more than a job that has to wait again.
-func (s *server) nextTurn() *notNow {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	if s.turn.Before(now) {
-		s.turn = now
-	}
-	s.turn = s.turn.Add(max(s.took, s.longest()) / (serverSlots + 1))
-	if last := now.Add(maxTurn); s.turn.After(last) {
-		s.turn = last
-	}
-	return &notNow{"waiting for earlier deliveries to the same server, which is slow", s.turn}
-}
-
-// paused tells d to wait if there is a pause. A failure says nothing about settings that were changed after
-// the request began, even if they look the same: whoever changed them may have repaired the server.
-func (s *server) paused(d *domain.Destination) *notNow {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, id := range []uuid.UUID{wholeHost, d.ID} {
-		if p := s.pauses[id]; p != nil && s.now().Before(p.until) && !d.UpdatedAt.After(p.since) {
-			return &notNow{"waiting because other deliveries to the same server failed a moment ago", p.until}
+// wait says why the destination has to wait, if it does. The caller holds the lock.
+func (c *client) wait() error {
+	for _, id := range []uuid.UUID{wholeHost, c.destination.ID} {
+		limit := serverSlots
+		// A failure says nothing about settings that were changed after the request began, even if they look
+		// the same: whoever changed them may have repaired the server.
+		if p := c.server.pauses[id]; p != nil && !c.destination.UpdatedAt.After(p.since) {
+			if c.now().Before(p.until) {
+				return errPaused
+			}
+			limit = 1
+		}
+		if c.server.running[id] >= limit {
+			return errBusy
 		}
 	}
 	return nil
 }
 
-// note learns from the result of a request to d that began at start.
-func (s *server) note(d *domain.Destination, start time.Time, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	down := vaultclient.Down(err)
-	if !down {
-		s.end(wholeHost, start)
+// enter takes a slot at the server, or says why there is none now. The caller must call leave.
+func (c *client) enter() (leave func(), err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.wait(); err != nil {
+		return nil, err
 	}
+	count := func(n int) {
+		c.server.running[wholeHost] += n
+		c.server.running[c.destination.ID] += n
+	}
+	count(1)
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		count(-1)
+	}, nil
+}
+
+// note learns from the result of a request that began at start.
+func (c *client) note(ctx context.Context, start time.Time, err error) {
+	// One mount can fail in the same way as the whole server. An error that came as an answer costs little time, so
+	// it need not keep others away, even if the server is sealed.
+	var answer *vaultclient.Error
+	down := vaultclient.Down(err) && !errors.As(err, &answer) && c.connection.Down(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	switch {
 	case down:
-		s.pause(wholeHost, start)
+		c.pause(wholeHost, start)
+		return
 	case vaultclient.Unavailable(err):
-		s.pause(d.ID, start)
+		c.pause(c.destination.ID, start)
 	default:
-		s.end(d.ID, start)
+		c.end(c.destination.ID, start)
 	}
+	c.end(wholeHost, start)
 }
 
 // pause starts one, or makes it longer if an attempt after the last one failed again.
-func (s *server) pause(id uuid.UUID, start time.Time) {
-	p := s.pauses[id]
+func (c *client) pause(id uuid.UUID, start time.Time) {
+	p := c.server.pauses[id]
 	if p == nil {
 		p = &pause{length: minPause / 2}
-		s.pauses[id] = p
+		c.server.pauses[id] = p
 	}
 	if !start.Before(p.until) {
 		p.length = min(2*p.length, maxPause)
@@ -266,34 +251,27 @@ func (s *server) pause(id uuid.UUID, start time.Time) {
 	if start.After(p.since) {
 		p.since = start
 	}
-	p.until = s.now().Add(p.length)
+	p.until = c.now().Add(p.length)
 }
 
 // end removes a pause unless it is due to a later request.
-func (s *server) end(id uuid.UUID, start time.Time) {
-	if p := s.pauses[id]; p != nil && !start.Before(p.since) {
-		delete(s.pauses, id)
+func (c *client) end(id uuid.UUID, start time.Time) {
+	if p := c.server.pauses[id]; p != nil && !start.Before(p.since) {
+		delete(c.server.pauses, id)
 	}
 }
 
-// client is one destination. Use it only between server.enter and leave.
-type client struct {
-	destination *domain.Destination
-	dest        port.Destination
-	server      *server
-}
-
 func (c *client) Deliver(ctx context.Context, req port.DeliveryRequest) (port.DeliveryState, error) {
-	start := c.server.now()
+	start := c.now()
 	st, err := c.dest.Deliver(ctx, req)
-	c.server.note(c.destination, start, err)
+	c.note(ctx, start, err)
 	return st, err
 }
 
 func (c *client) Inspect(ctx context.Context, path string) (port.DeliveryState, error) {
-	start := c.server.now()
+	start := c.now()
 	st, err := c.dest.Inspect(ctx, path)
-	c.server.note(c.destination, start, err)
+	c.note(ctx, start, err)
 	return st, err
 }
 
@@ -350,5 +328,15 @@ func openVault(l login, allowHTTP bool, gate loginGate) (connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	return func(mount string) (port.Destination, error) { return storage.NewVaultKV(vc, mount) }, nil
+	return vault{vc}, nil
+}
+
+type vault struct{ *vaultclient.Client }
+
+func (v vault) Destination(mount string) (port.Destination, error) {
+	kv, err := storage.NewVaultKV(v.Client, mount)
+	if err != nil {
+		return nil, err
+	}
+	return instrument.Destination(domain.DestinationVaultKV, kv), nil
 }

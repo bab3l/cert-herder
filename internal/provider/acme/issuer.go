@@ -23,6 +23,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 const (
@@ -74,7 +75,7 @@ func (i *Issuer) Issue(ctx context.Context, req *domain.Certificate) (*port.Issu
 func (i *Issuer) RenewReplacing(ctx context.Context, req *domain.Certificate, leafPEM []byte) (*port.IssuedCertificate, error) {
 	id, err := certID(leafPEM)
 	if err != nil {
-		slog.Warn("renewing without naming the certificate being replaced", "error", err)
+		slog.WarnContext(ctx, "renewing without naming the certificate being replaced", "error", err)
 	}
 	return i.obtain(ctx, req, id)
 }
@@ -172,6 +173,13 @@ func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType
 	detach := context.AfterFunc(ctx, func() { stopHTTP(context.Cause(ctx)) })
 	defer detach()
 
+	client := newHTTPClient(httpCtx)
+	connect := func(unknown string) (*api.Core, string, error) {
+		cctx, end := telemetry.Start(ctx, "acme.account")
+		core, uri, err := i.connect(cctx, client, account, unknown)
+		end(err)
+		return core, uri, err
+	}
 	// obtain reports whether it got as far as answering challenges.
 	obtain := func(core *api.Core) (*certificate.Resource, bool, error) {
 		s := &solver{ctx: ctx, core: core, kind: kind, responder: answer, validated: func() error {
@@ -186,22 +194,28 @@ func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType
 			KeyType: keyType,
 			Timeout: finishTimeout * 3 / 4,
 		})
-		res, err := certifier.Obtain(r)
+		order := func() (*certificate.Resource, error) {
+			// The solver ends this span, and starts one for what comes after it.
+			_, s.end = telemetry.Start(ctx, "acme.order")
+			res, err := certifier.Obtain(r)
+			s.end(err)
+			return res, s.redact(err)
+		}
+		res, err := order()
 		// The CA can refuse to link the certificates, for example if another account ordered the old
 		// one. That must not prevent renewal. lego handles only "already replaced".
 		var problem *legoacme.ProblemDetails
 		var limited *legoacme.RateLimitedError
 		if err != nil && r.ReplacesCertID != "" && !s.started && errors.As(err, &problem) && !errors.As(err, &limited) &&
 			problem.Type != accountDoesNotExist {
-			slog.Warn("the CA refused an order naming the certificate it replaces; ordering without", "error", err)
+			slog.WarnContext(ctx, "the CA refused an order naming the certificate it replaces; ordering without", "error", err)
 			r.ReplacesCertID = ""
-			res, err = certifier.Obtain(r)
+			res, err = order()
 		}
 		return res, s.started, err
 	}
 
-	client := newHTTPClient(httpCtx)
-	core, uri, err := i.connect(ctx, client, account, "")
+	core, uri, err := connect("")
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +223,7 @@ func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType
 	var problem *legoacme.ProblemDetails
 	if !started && errors.As(err, &problem) && problem.Type == accountDoesNotExist {
 		slog.WarnContext(ctx, "the CA no longer knows the account; registering again", "tenant_id", account.tenant, "directory", account.directory)
-		if core, _, err = i.connect(ctx, client, account, uri); err != nil {
+		if core, _, err = connect(uri); err != nil {
 			return nil, err
 		}
 		res, _, err = obtain(core)

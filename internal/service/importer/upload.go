@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/pem"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,10 +13,13 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
-// Upload is a new version of a certificate, in PEM.
+// Upload is a new version of a certificate, in PEM or as files of any kind that [certimport] reads.
 type Upload struct {
+	Files       []certimport.Input
+	Passwords   certimport.Passwords
 	Certificate []byte // may include the chain and the key
 	Chain       []byte
 	PrivateKey  []byte // may be empty; see [Service.Upload]
@@ -90,6 +94,7 @@ func (s *Service) Upload(ctx context.Context, caller Caller, cert *domain.Certif
 	if up.Force {
 		details["forced"] = "true"
 	}
+	telemetry.Imported(ctx, "uploaded")
 	s.stored(ctx, caller, domain.AuditManualUpload, &changed, v, details)
 	return &Uploaded{Version: *v, Findings: c.Findings}, nil
 }
@@ -99,13 +104,18 @@ func (s *Service) parseUpload(ctx context.Context, caller Caller, up Upload, key
 	if key == nil {
 		key = up.PrivateKey
 	}
-	inputs := []certimport.Input{certimport.NewInput("certificate_pem", up.Certificate)}
+	inputs := slices.Clone(up.Files)
+	if len(up.Files) == 0 {
+		inputs = append(inputs, certimport.NewInput("certificate_pem", up.Certificate))
+	} else if len(up.Certificate) > 0 {
+		return nil, domain.InvalidError("send either certificate_pem or files")
+	}
 	for name, data := range map[string][]byte{"chain_pem": up.Chain, "private_key_pem": key} {
 		if len(data) > 0 {
 			inputs = append(inputs, certimport.NewInput(name, data))
 		}
 	}
-	report, err := s.parse(ctx, caller, certimport.Passwords{}, inputs...)
+	report, err := s.parse(ctx, caller, up.Passwords, inputs...)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +135,8 @@ func (s *Service) parseUpload(ctx context.Context, caller Caller, up Upload, key
 	switch {
 	case report.Truncated:
 		return nil, domain.InvalidError("the upload contains too much")
+	case report.IgnoredFiles > 0 && len(up.Files) > 0:
+		return nil, domain.InvalidError("one of the files contains neither a certificate nor a private key")
 	case report.IgnoredFiles > 0:
 		return nil, domain.InvalidError("certificate_pem, chain_pem and private_key_pem must contain PEM text")
 	case len(report.Certificates) != 1:

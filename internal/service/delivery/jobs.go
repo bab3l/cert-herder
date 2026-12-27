@@ -154,9 +154,10 @@ func (a *attempt) run(ctx context.Context) error {
 	if a.client, err = a.clients.get(a.job.TenantID, a.destination); err != nil {
 		return a.failed(ctx, fmt.Errorf("%w: %w", err, port.ErrRejected))
 	}
-	leave, wait := a.client.server.enter(ctx, a.destination)
+	leave, wait := a.client.enter()
 	if wait != nil {
-		return jobs.Postpone(wait, wait.at)
+		// It keeps its place in the queue. [Service.Held] prevents that it is claimed again too early.
+		return jobs.Postpone(wait, a.job.RunAt)
 	}
 	defer leave()
 	if check && (failed || a.next.State == domain.DeliveryDelivered) {
@@ -196,7 +197,7 @@ func (a *attempt) pending(ctx context.Context, text string, result error) error 
 		if result == nil {
 			return err
 		}
-		slog.Error("record delivery", "certificate_id", a.version.CertificateID, "destination_id", a.destination.ID, "error", err)
+		slog.ErrorContext(ctx, "record delivery", "certificate_id", a.version.CertificateID, "destination_id", a.destination.ID, "error", err)
 	}
 	return result
 }
@@ -371,9 +372,9 @@ func (s *Service) loginJob(ctx context.Context, j *domain.Job) error {
 	if err != nil {
 		return nil //nolint:nilerr // every delivery reports this itself
 	}
-	leave, wait := c.server.enter(ctx, d)
+	leave, wait := c.enter()
 	if wait != nil {
-		return jobs.Postpone(wait, wait.at)
+		return jobs.Postpone(wait, j.RunAt)
 	}
 	defer leave()
 	_, err = c.Inspect(ctx, path)

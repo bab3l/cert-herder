@@ -120,6 +120,7 @@ func newDeliveryFixture(t *testing.T, admin *vaultclient.Client, address, mount 
 	}
 	f.svc = delivery.New(st, &audit.Logger{Repo: st}, clk, true)
 	w := jobs.NewWorker(laterJobs{st, clk}, f.svc.JobHandlers())
+	w.Held = f.svc.Held
 	f.svc.Wake, f.wake = w.Wake, w.Wake
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup

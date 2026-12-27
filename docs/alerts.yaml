@@ -1,0 +1,25 @@
+# Prometheus rules for cert-herder. docs/telemetry.md describes the metrics.
+groups:
+  - name: cert-herder
+    rules:
+      - alert: CertificateNotRenewed # automatic renewal should have replaced it long ago
+        expr: max by (expires_in) (cert_herder_certificates_by_expiry{renewal="automatic", expires_in=~"expired|0-1d|1-7d"}) > 0
+        for: 1h
+      - alert: CertificateNeedsAttention # nobody else will renew it
+        expr: max by (expires_in) (cert_herder_certificates_by_expiry{renewal="manual", expires_in=~"expired|0-1d|1-7d|7-14d"}) > 0
+      - alert: OrdersFail # several within 6 hours
+        expr: sum by (kind) (increase(cert_herder_issuance_duration_seconds_count{result="failed"}[6h])) > 2
+      - alert: JobFailedForGood # within the last hour
+        expr: >
+          max by (kind) (cert_herder_jobs{state="failed"} - min_over_time(cert_herder_jobs{state="failed"}[1h])) > 0
+      - alert: QueueStuck # or the server of a destination is down
+        expr: max by (kind) (cert_herder_jobs_oldest_due_age_seconds) > 900
+        for: 5m
+      - alert: DestinationRefusesLogin # within the last hour
+        expr: sum by (target) (increase(cert_herder_destination_login_refusals_total[1h])) > 0
+      - alert: DeliveriesNotDone
+        expr: max by (state) (cert_herder_deliveries{state=~"failed|retrying|drifted"}) > 0
+        for: 1h
+      - alert: NoNumbers # the service is down, or cannot read its database
+        expr: absent(cert_herder_acme_in_renewal_window)
+        for: 10m

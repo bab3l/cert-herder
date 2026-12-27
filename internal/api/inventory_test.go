@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,6 +217,35 @@ func TestAPI_updateOfChangedObject(t *testing.T) {
 	cert, err := st.Tenant(domain.DefaultTenant).GetCertificate(t.Context(), uuid.MustParse(id))
 	if err != nil || cert.ConsumerID != nil || cert.Name != "a" {
 		t.Errorf("got %+v %v", cert, err)
+	}
+}
+
+func TestAPI_updateFromAnOldRead(t *testing.T) {
+	c, _ := newClient(t)
+	paths := []string{
+		"/certificates/" + c.create("/certificates", manualCert("a", "")),
+		"/consumers/" + c.create("/consumers", `{"name":"a","name_patterns":["**"]}`),
+		"/profiles/" + c.create("/profiles", `{"name":"a","usage":"server","key_type":"ec256","name_patterns":["**"]}`),
+		"/issuers/" + c.create("/issuers", testIssuer),
+		"/destinations/" + c.create("/destinations", testVault),
+	}
+	zone := c.create("/dns-zones", `{"provider":"route53","domain":"a.test","hosted_zone_id":"Z1"}`)
+	for _, path := range append(paths, "/dns-zones/"+zone, "/tenants/default/dns-zones/"+zone) {
+		field := "name"
+		if strings.Contains(path, "zones") {
+			field = "domain"
+		}
+		read, _ := c.do("GET", path, "", 200)
+		body := func(name string) string { return fmt.Sprintf(`{%q:%q,"revision":%v}`, field, name, read["revision"]) }
+		written, _ := c.do("PATCH", path, body("first.test"), 200)
+		if written["revision"] != read["revision"].(float64)+1 {
+			t.Errorf("%s: revision %v after %v", path, written["revision"], read["revision"])
+		}
+		refused, _ := c.do("PATCH", path, body("second.test"), http.StatusConflict)
+		if now, _ := c.do("GET", path, "", 200); now[field] != "first.test" || refused["error"].(object)["code"] != "changed" {
+			t.Errorf("%s: %v, then %v", path, refused, now)
+		}
+		c.do("PATCH", path, fmt.Sprintf(`{%q:"third.test"}`, field), 200) // without a revision, the last one wins
 	}
 }
 

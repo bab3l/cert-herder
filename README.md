@@ -14,7 +14,7 @@ Then open <http://127.0.0.1:8080>. This demo has no login and stores keys unencr
 
 The service refuses to start without a master key and a login method.
 
-    docker build -t cert-herder .
+    docker build -t cert-herder .    # or use the image of a release: ghcr.io/bab3l/cert-herder:0.1.0
     docker run --rm cert-herder generate-master-key > master.key
     printf 'admin:' > users.txt
     docker run --rm -i cert-herder hash-password >> users.txt   # type a password, then Enter
@@ -33,7 +33,8 @@ The service refuses to start without a master key and a login method.
 recovered. With both, anyone can read them all.
 
 Put a TLS reverse proxy in front and set `CERT_HERDER_PUBLIC_URL` to the `https://` address, so
-that session cookies are sent only over TLS.
+that session cookies are sent only over TLS. Name the proxy in `CERT_HERDER_TRUSTED_PROXIES`, so that the
+limit on failed logins counts for each client. See [docs/web.md](docs/web.md) for this and for the web interface.
 
 **Back up the database and stop every replica before upgrading.** Older versions cannot use the new
 tables, and the upgrade cannot be undone. Keys and issued certificates left behind by a deleted request are kept in tables
@@ -106,6 +107,7 @@ Consumers restrict who gets which names.
 | Variable | Default | Purpose |
 |---|---|---|
 | `CERT_HERDER_MASTER_KEY` or `_FILE` | required | Encrypts private keys in the database |
+| `CERT_HERDER_OTHER_MASTER_KEYS` or `_FILE` | | Master keys that are accepted too, only while [replacing the key](docs/operations.md#replace-the-master-key) |
 | `CERT_HERDER_AUTH_MODE` | required | `basic` or `ldap` |
 | `CERT_HERDER_BASIC_USERS_FILE` | | Lines of `username:hash`, for `basic` |
 | `CERT_HERDER_LDAP_HOST`, `_PORT` | port 389 or 636 | LDAP server |
@@ -116,17 +118,18 @@ Consumers restrict who gets which names.
 | `CERT_HERDER_DEV_MODE` | `false` | Permits no master key, no login and unencrypted LDAP |
 | `CERT_HERDER_LISTEN` | `:8080` | Listen address |
 | `CERT_HERDER_PUBLIC_URL` | `http://127.0.0.1:8080` | External address |
+| `CERT_HERDER_TRUSTED_PROXIES` | none | Reverse proxies that name the client in `X-Forwarded-For`: addresses or networks, separated by commas |
 | `CERT_HERDER_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
 | `CERT_HERDER_DATABASE_URL` | local SQLite file | Database connection |
 | `CERT_HERDER_SESSION_REDIS_ADDR` | in memory | Redis `host:port` for web sessions |
 | `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create once; see `.env.example` |
 | `CERT_HERDER_ACME_CONTACT_EMAIL` | | Contact given to the CA |
 | `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA, for the default tenant only; see `.env.example` |
-| `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/1.0` | Sent to the CA |
+| `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/` and the version | Sent to the CA |
 | `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
 | `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried; at least `10m` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | off | OTLP gRPC `host:port` (unencrypted) |
-| `OTEL_SERVICE_NAME` | `cert-herder` | Service name in telemetry |
+| `CERT_HERDER_METRICS_LISTEN` | with the rest | Separate address for `/metrics`, which needs no login |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` and others | off | Export of traces, metrics and logs; see [docs/telemetry.md](docs/telemetry.md) |
 
 The HTTP API is described in [api/openapi.yaml](api/openapi.yaml).
 

@@ -23,6 +23,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 type fixture struct {
@@ -41,9 +42,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	st := sqlstore.New(db, "sqlite")
 	f := &fixture{T: t, st: st, caller: Caller{domain.Principal{TenantID: domain.DefaultTenant, Actor: "alice"}, st.Tenant(domain.DefaultTenant)}}
 	f.s = &Service{Audit: &audit.Logger{Repo: st}, Stored: func(_ context.Context, tenant domain.TenantID, id uuid.UUID) error {
@@ -680,5 +679,25 @@ func TestExposed_oldKeyComesBack(t *testing.T) {
 	f.want(f.only(f.run(Request{Files: files(back.PEM(), back.KeyPEM(t))})), NewVersion, "")
 	if !f.certs()[0].KeyExposed {
 		t.Error("the import lost the mark")
+	}
+}
+
+func TestUpload_files(t *testing.T) {
+	f := newFixture(t)
+	c := f.manualCert("files", "files.test")
+	ca := certtest.CA(t, certtest.CA(t, nil, "Root"), "CA")
+	leaf := certtest.Server(t, ca, "files.test")
+	parts := Upload{Files: []certimport.Input{
+		certimport.NewInput("cert.der", leaf.Raw), certimport.NewInput("ca.pem", ca.PEM()), certimport.NewInput("key.pem", leaf.KeyPEM(t)),
+	}}
+	got, err := f.upload(c, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Version.LeafPEM, leaf.PEM()) || !bytes.Equal(got.Version.ChainPEM, ca.PEM()) || !strings.Contains(f.key(got.Version), "PRIVATE KEY") {
+		t.Errorf("%+v", got.Version)
+	}
+	if _, err := f.upload(c, Upload{Files: files([]byte("nothing"))}); invalid(err) == "" {
+		t.Errorf("a file without a certificate: %v", err)
 	}
 }

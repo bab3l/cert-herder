@@ -63,6 +63,8 @@ type CertificateRepository interface {
 	DeleteCertificate(ctx context.Context, id uuid.UUID) error
 	SetStatus(ctx context.Context, id uuid.UUID, status domain.CertificateStatus) error
 	CertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
+	// CertificateOverviews returns all certificates by name, or only the one with the given ID.
+	CertificateOverviews(ctx context.Context, id *uuid.UUID) ([]domain.CertificateOverview, error)
 
 	InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error
 	// ListVersions returns the newest first.
@@ -139,8 +141,9 @@ type DeliveryRepository interface {
 	ListLoginJobs(ctx context.Context) ([]domain.Job, error)
 	// LoginRefused completes a reserved attempt.
 	LoginRefused(ctx context.Context, id uuid.UUID, reason string) error
-	// LoginEnded removes an attempt that was not refused. If it was accepted, refusals of
-	// credentials that share a part with it go too, and others at the role are forgiven.
+	// LoginEnded removes an attempt that was not refused. If it was accepted, refused and unanswered attempts with
+	// credentials that share a part with it go too, others at the role are forgiven, and
+	// its destinations' jobs that wait to log in run at once.
 	LoginEnded(ctx context.Context, a *domain.LoginAttempt, accepted bool) error
 }
 

@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/go-acme/lego/v4/lego"
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 // boundTransport ends requests when ctx does, as lego gives requests no context of their own. It
@@ -22,7 +25,14 @@ func (t *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("HTTPS is required: %s", req.URL.Redacted())
 	}
 	ctx, cancel := context.WithTimeout(t.ctx, t.timeout)
+	ctx, end := telemetry.Request(ctx, "acme", req.Method, attribute.String("server.address", req.URL.Hostname()))
 	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	switch {
+	case err == nil && resp.StatusCode >= 400:
+		end(telemetry.StatusError(resp.StatusCode))
+	default:
+		end(err)
+	}
 	if err != nil {
 		cancel()
 		return nil, err

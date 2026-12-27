@@ -26,6 +26,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/provider/acme/acmetest"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 // lockedBuffer collects log output from several goroutines.
@@ -61,7 +62,7 @@ func newComposed(t *testing.T, zones map[string]string, env map[string]string) *
 	f := &composed{T: t, ca: acmetest.New(t), r53: route53test.New(t, zones), logs: &lockedBuffer{}}
 	none := filepath.Join(t.TempDir(), "none")
 	for k, v := range map[string]string{
-		"AWS_ENDPOINT_URL": f.r53.URL, "AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "BASE", "AWS_SECRET_ACCESS_KEY": "aws-secret",
+		"AWS_ENDPOINT_URL": f.r53.Listen(t), "AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "BASE", "AWS_SECRET_ACCESS_KEY": "aws-secret",
 		"AWS_CONFIG_FILE": none, "AWS_SHARED_CREDENTIALS_FILE": none, "AWS_PROFILE": "", "AWS_SESSION_TOKEN": "",
 		"CERT_HERDER_DEV_MODE": "true", "CERT_HERDER_AUTH_MODE": "disabled",
 	} {
@@ -83,9 +84,7 @@ func newComposed(t *testing.T, zones map[string]string, env map[string]string) *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	f.st = sqlstore.New(db, "sqlite")
 	var start func(context.Context) func()
 	f.h, start = Compose(cfg, f.st)
@@ -286,6 +285,7 @@ func TestCompose_renewsImported(t *testing.T) {
 			t.Fatalf("not renewed\n%s", f.logs)
 		}
 	}
+	c = f.do(admin, "GET", path, "", http.StatusOK) // the first answer can have the new version with the certificate from before it
 	if c["key_exposed"] != false || c["status"] != "issued" || c["source"] != "imported" {
 		t.Errorf("after renewal: %v", c)
 	}

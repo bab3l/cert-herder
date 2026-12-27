@@ -1,0 +1,522 @@
+package web
+
+import (
+	"strconv"
+	"strings"
+)
+
+func jobText(j job) (string, level) {
+	switch j.State {
+	case "succeeded":
+		return "Done", good
+	case "failed":
+		return "Failed", bad
+	case "running":
+		return "Running", neutral
+	}
+	if j.LastError != "" {
+		return "Failed, will retry", warning
+	}
+	return "Waiting", neutral
+}
+
+func jobKind(kind string) string {
+	if kind == "cert.issue" {
+		return "Issue"
+	}
+	return "Renew"
+}
+
+func deliveryText(d delivery) (string, level) {
+	switch d.State {
+	case "delivered":
+		return "Delivered", good
+	case "failed":
+		return "Refused", bad
+	case "drifted":
+		return "Changed by someone", warning
+	case "superseded":
+		return "Replaced by a newer version", neutral
+	}
+	if d.LastError != "" {
+		return "Failed, will retry", warning
+	}
+	return "Waiting", neutral
+}
+
+func (v *certificateView) destination(id string) string {
+	if n := nameOf(v.destinations, id); n != "" {
+		return n
+	}
+	return "a deleted destination"
+}
+
+// issueText names the button that gets a new version.
+func (v *certificateView) issueText() string {
+	if v.current == nil {
+		return "Issue now"
+	}
+	return "Renew now"
+}
+
+templ certificateDetails(v certificateView) {
+	@layout(v.page) {
+		<p class="crumb"><a href="/">Certificates</a></p>
+		<div class="title">
+			<h1>{ v.Name }</h1>
+			if v.mayWrite {
+				<div class="actions">
+					if v.manual() {
+						<a class="button primary" href={ templ.SafeURL(v.certificate.path() + "/upload") }>Upload new version</a>
+					} else {
+						<form method="post" action={ templ.SafeURL(v.certificate.path() + "/issue") }>
+							<button class="primary" type="submit">{ v.issueText() }</button>
+						</form>
+					}
+					<a class="button" href={ templ.SafeURL(v.certificate.path() + "/edit") }>Edit</a>
+					<a class="button" href={ templ.SafeURL(v.certificate.path() + "/delete") }>Delete</a>
+				</div>
+			}
+		</div>
+		<section id="state" aria-label="State">
+			<p>
+				@badge(v.health.level(), v.health.label())
+			</p>
+			if len(v.health.issues) > 0 {
+				<ul class="issues">
+					for _, i := range v.health.issues {
+						<li class={ i.level.class() }>
+							<span aria-hidden="true">{ i.level.symbol() }</span> { i.text }
+							if i.detail != "" {
+								<p class="error">{ i.detail }</p>
+							}
+						</li>
+					}
+				</ul>
+			}
+		</section>
+		<div class="columns">
+			<div>
+				<section id="current" aria-labelledby="current-h">
+					<h2 id="current-h">Current version</h2>
+					@currentVersion(v)
+				</section>
+				@signingRequest(v)
+			</div>
+			<section aria-labelledby="settings-h">
+				<h2 id="settings-h">Settings</h2>
+				<dl>
+					<dt>Domains</dt>
+					<dd>
+						<ul class="plain">
+							for _, d := range v.Domains {
+								<li><code>{ d }</code></li>
+							}
+						</ul>
+					</dd>
+					<dt>Issuer</dt>
+					<dd>
+						if v.IssuerID != "" && !v.manual() {
+							<a href={ templ.SafeURL("/web/issuers/" + v.IssuerID) }>{ v.issuerName() }</a>
+						} else {
+							{ v.issuerName() }
+						}
+					</dd>
+					if !v.manual() {
+						<dt>Proof of ownership</dt>
+						<dd>{ showProof([]string{v.ChallengeType}) }</dd>
+					}
+					<dt>Profile</dt>
+					<dd>
+						if v.ProfileID != "" {
+							<a href={ templ.SafeURL("/web/profiles/" + v.ProfileID) }>{ nameOf(v.profiles, v.ProfileID) }</a>
+						} else {
+							None
+						}
+					</dd>
+					if v.ConsumerID != "" {
+						<dt>Consumer</dt>
+						<dd>{ nameOf(v.consumers, v.ConsumerID) }</dd>
+					}
+					<dt>Renewal</dt>
+					<dd>{ v.health.renewal }</dd>
+				</dl>
+			</section>
+		</div>
+		@activity(v)
+		if len(v.versions) > 0 {
+			@history(v)
+		}
+	}
+}
+
+templ currentVersion(v certificateView) {
+	if v.current == nil {
+		if v.manual() {
+			<p>Nothing was uploaded yet. Request the certificate from your CA and upload it here.</p>
+		} else {
+			<p>Nothing was issued yet.</p>
+		}
+	} else {
+		<dl>
+			<dt>Issued by</dt>
+			<dd>{ v.current.Issuer }</dd>
+			<dt>Valid from</dt>
+			<dd>
+				@moment(v.current.NotBefore)
+			</dd>
+			<dt>Expires</dt>
+			<dd>
+				@momentAnd(v.current.NotAfter, v.now)
+			</dd>
+			if strings.Join(v.current.Names, " ") != strings.Join(v.Domains, " ") {
+				<dt>Names in it</dt>
+				<dd><code>{ strings.Join(v.current.Names, ", ") }</code></dd>
+			}
+			<dt>Key</dt>
+			<dd>
+				{ v.current.Key }
+				if !v.current.HasPrivateKey {
+					<span class="hint">cert-herder does not have the private key</span>
+				}
+			</dd>
+			<dt>Serial number</dt>
+			<dd><code>{ v.current.Serial }</code></dd>
+			<dt>SHA-256 fingerprint</dt>
+			<dd><code>{ v.current.Fingerprint }</code></dd>
+		</dl>
+		<h3>Download</h3>
+		@downloads(v, v.current.version)
+	}
+}
+
+// signingRequest is not part of the current version, because that is replaced while someone fills this in.
+templ signingRequest(v certificateView) {
+	if v.manual() && v.mayWrite {
+		<details>
+			<summary>Create a signing request (CSR) for the CA</summary>
+			<form method="post" action={ templ.SafeURL(v.certificate.path() + "/csr") }>
+				<p>cert-herder makes a new private key, keeps it, and gives you the request to send to the CA. Upload the CA's answer here; the key is added to it. An earlier request then no longer works.</p>
+				<div class="field">
+					<label for="key_type">Type of key</label>
+					<select id="key_type" name="key_type">
+						for _, o := range keyType.options {
+							<option value={ o.Path }>{ o.Text }</option>
+						}
+					</select>
+				</div>
+				<div class="actions"><button type="submit">Create and download</button></div>
+			</form>
+		</details>
+	}
+}
+
+templ downloads(v certificateView, of version) {
+	<ul class="links">
+		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=full") } download>Certificate with chain</a></li>
+		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=certificate") } download>Certificate only</a></li>
+		if of.HasChain {
+			<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=chain") } download>Chain only</a></li>
+		}
+		if of.HasPrivateKey && v.mayReadK {
+			<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/private-key") }>Private key</a></li>
+		}
+	</ul>
+}
+
+templ activity(v certificateView) {
+	<div
+		id="activity"
+		if v.active {
+			hx-get={ v.certificate.path() }
+			hx-trigger="load delay:3s"
+			hx-select="#activity"
+			hx-select-oob="#state,#current"
+			hx-swap="outerHTML"
+		}
+	>
+		if len(v.DestinationIDs) > 0 {
+			<section aria-labelledby="deliveries-h">
+				<div class="title">
+					<h2 id="deliveries-h">Deliveries</h2>
+					if v.mayWrite && v.current != nil {
+						<form method="post" action={ templ.SafeURL(v.certificate.path() + "/deliver") }>
+							<button id="deliver" type="submit">Deliver again</button>
+						</form>
+					}
+				</div>
+				@deliveryTable(v, v.deliveries)
+			</section>
+		}
+		if !v.manual() || len(v.issuing) > 0 {
+			<section aria-labelledby="jobs-h">
+				<h2 id="jobs-h">Issuing</h2>
+				if len(v.issuing) == 0 {
+					<p class="empty">Nothing was requested in the last 30 days.</p>
+				} else {
+					<table role="table" class="cards">
+						<thead role="rowgroup">
+							<tr role="row">
+								<th role="columnheader" scope="col">Requested</th>
+								<th role="columnheader" scope="col">State</th>
+								<th role="columnheader" scope="col">By</th>
+								<th role="columnheader" scope="col">Result</th>
+							</tr>
+						</thead>
+						<tbody role="rowgroup">
+							for _, j := range v.issuing {
+								@jobRow(v, j)
+							}
+						</tbody>
+					</table>
+				}
+			</section>
+		}
+	</div>
+}
+
+templ jobRow(v certificateView, j job) {
+	{{ text, l := jobText(j) }}
+	<tr role="row">
+		<td role="cell" class="first">
+			{ jobKind(j.Kind) },{ " " }
+			@moment(j.CreatedAt)
+		</td>
+		<td role="cell">
+			@badge(l, text)
+		</td>
+		<td role="cell" class="who" data-label="By">{ j.RequestedBy }</td>
+		<td role="cell" data-label="Result">
+			if j.LastError != "" {
+				<span class="error">{ sentence(j.LastError) }</span>
+			}
+			if j.State == "queued" && j.NextAttemptAt != nil && j.NextAttemptAt.After(v.now) {
+				Next attempt { distance(*j.NextAttemptAt, v.now) }, after { count(j.Attempts, "attempt", "attempts") }.
+			}
+			if j.FinishedAt != nil {
+				Ended{ " " }
+				@moment(*j.FinishedAt)
+			}
+		</td>
+	</tr>
+}
+
+templ deliveryTable(v certificateView, list []delivery) {
+	<table role="table" class="cards">
+		<thead role="rowgroup">
+			<tr role="row">
+				<th role="columnheader" scope="col">Destination</th>
+				<th role="columnheader" scope="col">State</th>
+				<th role="columnheader" scope="col">Path</th>
+				<th role="columnheader" scope="col">Details</th>
+			</tr>
+		</thead>
+		<tbody role="rowgroup">
+			for _, d := range list {
+				{{ text, l := deliveryText(d) }}
+				<tr role="row">
+					<td role="cell" class="first">
+						if n := nameOf(v.destinations, d.DestinationID); n != "" {
+							<a href={ templ.SafeURL("/web/destinations/" + d.DestinationID) }>{ n }</a>
+						} else {
+							{ v.destination(d.DestinationID) }
+						}
+					</td>
+					<td role="cell">
+						@badge(l, text)
+					</td>
+					<td role="cell" class="wide" data-label="Path"><code>{ d.Path }</code></td>
+					<td role="cell" data-label="Details">
+						if d.Sequence > 0 {
+							Version { strconv.FormatInt(d.Sequence, 10) }.
+						}
+						if d.LastError != "" {
+							<span class="error">{ sentence(d.LastError) }</span>
+						}
+						if d.NextAttemptAt != nil {
+							Next attempt { distance(*d.NextAttemptAt, v.now) }.
+						}
+						if d.DeliveredAt != nil {
+							Delivered{ " " }
+							@moment(*d.DeliveredAt)
+							{ " " }
+						}
+						if d.CheckedAt != nil {
+							<span class="hint">Last checked { distance(*d.CheckedAt, v.now) }</span>
+						}
+					</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+templ history(v certificateView) {
+	<section aria-labelledby="history-h">
+		<h2 id="history-h">History</h2>
+		<table role="table" class="cards">
+			<thead role="rowgroup">
+				<tr role="row">
+					<th role="columnheader" scope="col">Version</th>
+					<th role="columnheader" scope="col">Valid from</th>
+					<th role="columnheader" scope="col">Expires</th>
+					<th role="columnheader" scope="col">Download</th>
+				</tr>
+			</thead>
+			<tbody role="rowgroup">
+				for i, n := range v.versions {
+					<tr role="row">
+						<td role="cell" class="first">
+							{ strconv.FormatInt(n.Sequence, 10) }
+							if i == 0 {
+								<span class="hint">current</span>
+							}
+						</td>
+						<td role="cell" data-label="Valid from">
+							@moment(n.NotBefore)
+						</td>
+						<td role="cell" data-label="Expires">
+							@moment(n.NotAfter)
+						</td>
+						<td role="cell" data-label="Download">
+							@downloads(v, n)
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+		if len(v.older) > 0 {
+			<details>
+				<summary>Deliveries of earlier versions, and to former destinations</summary>
+				@deliveryTable(v, v.older)
+			</details>
+		}
+	</section>
+}
+
+templ certificateEditor(v certificateForm) {
+	@layout(v.page) {
+		<h1>{ v.Title }</h1>
+		@problem(v.Error)
+		@changesTable(v.changes)
+		<form class="edit" method="post" action={ v.action() }>
+			if v.cert != nil {
+				<input type="hidden" name="revision" value={ v.get("revision") }/>
+			}
+			<div class="field">
+				<label for="name">Name</label>
+				<input id="name" name="name" value={ v.get("name") } required maxlength="253" aria-describedby="name-h" autocomplete="off"/>
+				<p class="hint" id="name-h">For you and for delivery paths: letters, digits, dots, dashes and underscores, such as www.example.com.</p>
+			</div>
+			<div class="field">
+				<label for="domains">Domains</label>
+				<textarea id="domains" name="domains" rows="3" required spellcheck="false" autocapitalize="none" aria-describedby="domains-h">{ v.get("domains") }</textarea>
+				<p class="hint" id="domains-h">One in each line. *.example.com covers all names directly below example.com, but not example.com itself.</p>
+			</div>
+			<div class="field">
+				<label for="source">Issuer</label>
+				<select id="source" name="source" required aria-describedby="source-h">
+					<option value="">Choose one</option>
+					if len(v.issuers) > 0 {
+						<optgroup label="Your issuers">
+							for _, i := range v.issuers {
+								<option value={ sourceIssuer + i.text("id") } selected?={ v.has("source", sourceIssuer+i.text("id")) }>{ i.text("name") }</option>
+							}
+						</optgroup>
+					}
+					<optgroup label="Built in, with the account in the service's settings">
+						if v.extra != nil {
+							<option value={ v.extra.Path } selected?={ v.has("source", v.extra.Path) }>{ v.extra.Text }</option>
+						}
+						for _, p := range providers {
+							<option value={ sourceACME + p.Path } selected?={ v.has("source", sourceACME+p.Path) }>{ p.Text }</option>
+						}
+					</optgroup>
+					<optgroup label="By hand">
+						<option value={ sourceManual } selected?={ v.has("source", sourceManual) }>I request it from a CA myself</option>
+					</optgroup>
+				</select>
+				<p class="hint" id="source-h">The first two groups issue and renew by themselves. By hand, you upload each new version.</p>
+			</div>
+			<fieldset>
+				<legend>Proof that you own the domains</legend>
+				<label class="box"><input type="radio" name="challenge_type" value="dns-01" checked?={ !v.has("challenge_type", "http-01") }/> DNS record (dns-01)</label>
+				<p class="hint">Needs a <a href="/web/dns-zones">DNS zone</a> that contains the names. The only way for names with *.</p>
+				<label class="box"><input type="radio" name="challenge_type" value="http-01" checked?={ v.has("challenge_type", "http-01") }/> File on the web server (http-01)</label>
+				<p class="hint">The domains must lead to cert-herder on port 80.</p>
+			</fieldset>
+			@reference("profile_id", "Profile", "Optional. Sets the type of key, the permitted names and when to renew.", v.profiles, v.form)
+			if len(v.consumers) > 0 {
+				@reference("consumer_id", "Consumer", "Optional. The application or team that may download the certificate and its private key with its own API key.", v.consumers, v.form)
+			}
+			@destinationBoxes(v.choices, v.form)
+			<fieldset>
+				<legend>Renewal</legend>
+				<label class="box"><input type="checkbox" name="renewal_enabled" checked?={ v.has("renewal_enabled", "on") }/> Renew automatically</label>
+				<div class="field">
+					<label for="lead_days">Days before expiry</label>
+					<input id="lead_days" class="short" name="lead_days" inputmode="decimal" value={ v.get("lead_days") } aria-describedby="lead-h"/>
+					<p class="hint" id="lead-h">Leave it empty for the best time, which the profile or the CA decides.</p>
+				</div>
+				<div class="field">
+					<label for="sunset_at">Stop renewing after (UTC)</label>
+					<input id="sunset_at" class="medium" type="datetime-local" name="sunset_at" value={ v.get("sunset_at") } aria-describedby="sunset-h"/>
+					<p class="hint" id="sunset-h">Optional, for a service that will be shut down.</p>
+				</div>
+			</fieldset>
+			if v.cert == nil {
+				<label class="box"><input type="checkbox" name="issue" checked?={ v.has("issue", "on") }/> Request the certificate at once</label>
+				<p class="hint">Has no effect if you request it yourself.</p>
+			}
+			<div class="actions">
+				<button class="primary" type="submit">
+					if v.cert == nil {
+						Create
+					} else {
+						Save
+					}
+				</button>
+				<a class="button" href={ v.back() }>Cancel</a>
+			</div>
+		</form>
+	}
+}
+
+func (v certificateForm) action() templ.SafeURL {
+	if v.cert == nil {
+		return "/web/certificates"
+	}
+	return templ.SafeURL(v.cert.path())
+}
+
+func (v certificateForm) back() templ.SafeURL {
+	if v.cert == nil {
+		return "/"
+	}
+	return templ.SafeURL(v.cert.path())
+}
+
+templ reference(name, label, hint string, list []object, f form) {
+	<div class="field">
+		<label for={ name }>{ label }</label>
+		<select id={ name } name={ name } aria-describedby={ name + "-h" }>
+			<option value="">None</option>
+			for _, o := range list {
+				<option value={ o.text("id") } selected?={ f.has(name, o.text("id")) }>{ o.text("name") }</option>
+			}
+		</select>
+		<p class="hint" id={ name + "-h" }>{ hint }</p>
+	</div>
+}
+
+templ destinationBoxes(ch choices, f form) {
+	<fieldset>
+		<legend>Deliver to</legend>
+		if len(ch.destinations) == 0 {
+			<p class="hint">There are no <a href="/web/destinations">destinations</a> yet. You can add them later.</p>
+		}
+		for _, d := range ch.destinations {
+			<label class="box"><input type="checkbox" name="destination_ids" value={ d.text("id") } checked?={ f.has("destination_ids", d.text("id")) }/> { d.text("name") }</label>
+		}
+	</fieldset>
+}

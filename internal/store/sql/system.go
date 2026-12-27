@@ -108,7 +108,7 @@ func (s *Store) HTTP01Answer(ctx context.Context, token string) (string, bool) {
 	v, err := s.q.GetHTTP01Token(ctx, token)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
-			slog.Error("read HTTP-01 token", "error", err)
+			slog.ErrorContext(ctx, "read HTTP-01 token", "error", err)
 		}
 		return "", false
 	}

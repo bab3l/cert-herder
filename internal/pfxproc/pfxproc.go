@@ -22,6 +22,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/certimport"
 	"github.com/cert-herder/cert-herder/internal/fairslots"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 // Command is the argument that makes a program call [Main]. People have no use for it.
@@ -76,7 +77,9 @@ func (r *Runner) For(owner string) certimport.PFXProcess {
 	}
 }
 
-func (r *Runner) run(ctx context.Context, request []byte) ([]byte, error) {
+func (r *Runner) run(ctx context.Context, request []byte) (_ []byte, err error) {
+	ctx, end := telemetry.Start(ctx, "pfx.decode")
+	defer func() { end(err) }()
 	path, err := program()
 	if err != nil {
 		return nil, err

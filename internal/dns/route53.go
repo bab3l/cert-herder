@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 const (
@@ -151,16 +152,22 @@ func (s *Route53Solver) present(ctx context.Context, p *presented, records []por
 	}
 	deadline, cancel := context.WithTimeout(ctx, inSyncTimeout)
 	defer cancel()
+	deadline, end := telemetry.Start(deadline, "dns.wait_in_sync")
 	for _, c := range changes {
 		if err := c.zone.waitInSync(deadline, c.id, s.pollMin, s.pollMax); err != nil {
+			end(err)
 			return err
 		}
 	}
+	end(nil)
 	if !s.checkDNS {
 		return nil
 	}
+	ctx, end = telemetry.Start(ctx, "dns.wait_public")
+	defer func() { end(nil) }() // unless it ended with an error
 	for _, r := range records {
 		if err := s.resolver.waitTXT(ctx, canonical(r.FQDN), r.Value, s.pollMin); err != nil {
+			end(err)
 			return fmt.Errorf("the record is in Route 53 but not in public DNS; check that the domain is delegated to the configured hosted zone's name servers: %w", err)
 		}
 	}

@@ -15,10 +15,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 const (
@@ -46,7 +52,8 @@ type Config struct {
 
 	// LoginGate, if set, decides about every AppRole login, in place of the pause after one that failed. If it
 	// returns an error, there is no login and callers get that error. Otherwise done is called with the
-	// result; a refusal wraps [ErrLogin].
+	// result; a refusal wraps [ErrLogin]. Vault may have refused the login after any other error too, unless
+	// [Unprocessed] says that it did not.
 	LoginGate func(ctx context.Context) (done func(error), err error)
 }
 
@@ -80,6 +87,8 @@ type Client struct {
 	// logins never overlap.
 	loginErr   error
 	loginAfter time.Time
+	// heldSince is when the server's health first kept a login back; zero after a login.
+	heldSince time.Time
 }
 
 // New checks cfg without contacting Vault.
@@ -184,6 +193,38 @@ type authInfo struct {
 }
 
 func (c *Client) send(ctx context.Context, token, method, path string, body, out any) (*authInfo, error) {
+	ctx, end := telemetry.Request(ctx, "vault", operation(method, path), attribute.String("server.address", c.base.Hostname()))
+	auth, err := c.request(ctx, token, method, path, body, out)
+	var e *Error
+	switch {
+	case errors.As(err, &e) && e.Status == http.StatusNotFound: // an answer like any other
+		end(nil)
+	case errors.As(err, &e):
+		end(telemetry.StatusError(e.Status))
+	default:
+		end(err)
+	}
+	return auth, err
+}
+
+// operation says what a request is for without its path, which names certificates.
+func operation(method, path string) string {
+	switch {
+	case strings.HasPrefix(path, "auth/token/renew"):
+		return "renew token"
+	case strings.HasPrefix(path, "auth/token/"):
+		return "look up token"
+	case strings.HasPrefix(path, "auth/"):
+		return "login"
+	case strings.HasPrefix(path, "sys/"):
+		return "look up mount"
+	case method == http.MethodGet:
+		return "read"
+	}
+	return "write"
+}
+
+func (c *Client) request(ctx context.Context, token, method, path string, body, out any) (*authInfo, error) {
 	if err := checkPath(path); err != nil {
 		return nil, fmt.Errorf("vault path: %w", err)
 	}
@@ -212,9 +253,18 @@ func (c *Client) send(ctx context.Context, token, method, path string, body, out
 	if c.namespace != "" {
 		req.Header.Set("X-Vault-Namespace", c.namespace)
 	}
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { connected.Store(false) }, // again if the request is repeated on another connection
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, brief(fmt.Errorf("vault request: %w", err))
+		err = brief(fmt.Errorf("vault request: %w", err))
+		if !connected.Load() {
+			err = notSentError{err}
+		}
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
