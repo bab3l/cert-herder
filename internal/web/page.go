@@ -33,7 +33,7 @@ var notices = map[string]string{
 }
 
 func (c *call) page(title, section string) page {
-	p := page{Title: title, Section: section, Notice: notices[c.FormValue("done")]}
+	p := page{Title: title, Section: section, Notice: notices[c.URL.Query().Get("done")]}
 	if c.h.Session != nil {
 		p.Actor = c.who.Actor
 	}
@@ -82,8 +82,9 @@ type confirmation struct {
 
 // form is what a form shows: what is stored, or what someone just sent and must correct.
 type form struct {
-	v     map[string][]string
-	Error string
+	v       map[string][]string
+	Error   string
+	changes []difference // from what is stored, if someone else changed it
 }
 
 func (f form) get(name string) string {

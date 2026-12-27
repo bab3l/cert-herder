@@ -66,10 +66,11 @@ func overviewPage(c *call) error {
 	if err != nil {
 		return err
 	}
+	q := c.URL.Query()
 	o := overview{
 		page: c.page("Certificates", "/"), mayWrite: c.mayWrite(), total: len(all), now: c.now,
-		query: strings.TrimSpace(c.FormValue("q")), state: c.FormValue("state"), expires: c.FormValue("expires"),
-		pageParam: c.FormValue("page"),
+		query: strings.TrimSpace(q.Get("q")), state: q.Get("state"), expires: q.Get("expires"),
+		pageParam: q.Get("page"),
 	}
 	names := map[uuid.UUID]string{}
 	for _, d := range destinations {
@@ -112,17 +113,6 @@ func attention(all []health) []group {
 		}
 	}
 	return out
-}
-
-// textOf returns what a certificate's issues of one kind say.
-func (h health) textOf(kind string) string {
-	var out []string
-	for _, i := range h.issues {
-		if i.kind == kind {
-			out = append(out, i.text)
-		}
-	}
-	return strings.Join(out, " ")
 }
 
 // filter picks the certificates to list.

@@ -42,9 +42,9 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	user := strings.TrimSpace(r.FormValue("username"))
-	pass := r.FormValue("password")
-	next := safeNext(r.FormValue("next"))
+	user := strings.TrimSpace(r.PostForm.Get("username"))
+	pass := r.PostForm.Get("password")
+	next := safeNext(r.PostForm.Get("next"))
 	if h.Limiter != nil && !h.Limiter.Attempt(r, user) {
 		h.loginForm(w, r, http.StatusTooManyRequests, loginView{next, user, "Too many failed attempts. Try again in 15 minutes."})
 		return

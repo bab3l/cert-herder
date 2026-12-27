@@ -38,10 +38,10 @@ func TestCertificate_createAndEdit(t *testing.T) {
 
 	path := "/web/certificates/" + f.cert
 	same := []string{"name", "site", "domains", "a.test", "source", "acme:letsencrypt", "challenge_type", "http-01"}
-	s.contains(s.post(400, path, append(same, "lead_days", "soon", "sunset_at", "2099-02-02T10:00")...).Body.String(),
+	s.contains(s.save(400, path, append(same, "lead_days", "soon", "sunset_at", "2099-02-02T10:00")...).Body.String(),
 		"Enter a number of days", `value="soon"`, `value="2099-02-02T10:00"`, `value="acme:letsencrypt" selected`)
-	s.contains(s.post(400, path, "name", "site", "domains", "a.test bad..name", "source", "manual").Body.String(), "Domain 2", "bad..name")
-	s.post(http.StatusSeeOther, path, same...)
+	s.contains(s.save(400, path, "name", "site", "domains", "a.test bad..name", "source", "manual").Body.String(), "Domain 2", "bad..name")
+	s.save(http.StatusSeeOther, path, same...)
 	c = s.cert(f.cert)
 	if len(c.Domains) != 1 || c.IssuerID != nil || c.ProfileID != nil || c.RenewalEnabled || c.RenewalLeadSeconds != nil ||
 		c.SunsetAt != nil || c.ACMEProvider != domain.ACMELetsEncrypt || c.ChallengeType != "http-01" {
@@ -70,7 +70,7 @@ func TestCertificate_keepsWhatTheFormCannotShow(t *testing.T) {
 	path := "/web/certificates/" + c.ID.String()
 	s.contains(s.get(path), "https://own.test/dir")
 	s.contains(s.get(path+"/edit"), `value="acme:custom" selected`)
-	s.post(http.StatusSeeOther, path, "name", "odd2", "domains", "a.test", "source", "acme:custom", "sunset_at", "2099-01-01T00:00")
+	s.save(http.StatusSeeOther, path, "name", "odd2", "domains", "a.test", "source", "acme:custom", "sunset_at", "2099-01-01T00:00")
 	if got := s.cert(c.ID.String()); got.CustomACMEURL != c.CustomACMEURL || !got.SunsetAt.Equal(sunset) || got.Name != "odd2" {
 		t.Errorf("%+v", got)
 	}
@@ -119,6 +119,45 @@ func (s *site) api(path string) string {
 	var b []byte
 	s.must(c.api(http.MethodGet, path, nil, &b))
 	return string(b)
+}
+
+func TestCertificate_whatCanChangeWhilePolling(t *testing.T) {
+	s := newSite(t)
+	f := s.fill()
+	path := "/web/certificates/" + f.cert
+	s.save(http.StatusSeeOther, path, "name", "site", "domains", "a.test", "source", "manual", "destination_ids", f.destination)
+	s.post(http.StatusSeeOther, path+"/deliver")
+	page := s.get(path)
+	s.contains(page, `hx-select-oob="#state,#current"`, `name="key_type"`)
+	_, current, _ := strings.Cut(page, `id="current"`)
+	current, _, _ = strings.Cut(current, "</section>")
+	s.contains(current, "SHA-256")
+	s.lacks(current, "<form", "<details")
+}
+
+func TestCertificate_withoutChain(t *testing.T) {
+	s := newSite(t)
+	f := s.fill()
+	path := "/web/certificates/" + f.cert
+	if n := strings.Count(s.get(path), "Chain only"); n != 2 { // current version and history
+		t.Errorf("%d links to the chain", n)
+	}
+	leaf := certtest.Server(t, certtest.CA(t, nil, "Test CA"), "a.test")
+	s.must(s.data.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{
+		CertificateID: uuid.MustParse(f.cert), NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, LeafPEM: leaf.PEM(),
+	}))
+	if n := strings.Count(s.get(path), "Chain only"); n != 1 {
+		t.Errorf("%d links to the chain, want that of the older version", n)
+	}
+}
+
+func TestDays(t *testing.T) {
+	for in, want := range map[string]int{"30": 30 * daySeconds, "0.5": daySeconds / 2, "3650": 3650 * daySeconds, "0": 0, "-1": 0, "3651": 0, "x": 0, "NaN": 0} {
+		got, err := fromDays(in)
+		if want == 0 && err == nil || want != 0 && (err != nil || *got != want) {
+			t.Errorf("%s: %v %v", in, got, err)
+		}
+	}
 }
 
 func TestUpload(t *testing.T) {
@@ -170,11 +209,11 @@ func TestInventory(t *testing.T) {
 	s.contains(s.get(path), "https://ca.test/dir", `value="kid"`, "never shown")
 	s.contains(s.post(409, path+"/delete").Body.String(), "still in use")
 	// An empty secret keeps the stored one, and no key ID removes it.
-	s.post(http.StatusSeeOther, path, "name", "ca2", "config.directory_url", "https://ca.test/dir", "config.eab_key_id", "kid")
+	s.save(http.StatusSeeOther, path, "name", "ca2", "config.directory_url", "https://ca.test/dir", "config.eab_key_id", "kid")
 	if i := issuer(); i.Name != "ca2" || len(i.Secrets) == 0 {
 		t.Errorf("%+v", i)
 	}
-	s.post(http.StatusSeeOther, path, "name", "ca2", "config.directory_url", "https://ca.test/dir")
+	s.save(http.StatusSeeOther, path, "name", "ca2", "config.directory_url", "https://ca.test/dir")
 	if i := issuer(); strings.Contains(s.get(path), "never shown") || strings.Contains(string(i.Config), "kid") {
 		t.Errorf("%+v", i)
 	}
@@ -190,24 +229,85 @@ func TestInventory(t *testing.T) {
 	if d := get(); d.Revision == revision || len(d.Secrets) == 0 {
 		t.Errorf("retry: %+v", d)
 	}
-	s.contains(s.post(400, path, "name", "vault", "config.address", "https://other.test", "config.mount", "kv", "config.path_template", "{name}",
+	s.contains(s.save(400, path, "name", "vault", "config.address", "https://other.test", "config.mount", "kv", "config.path_template", "{name}",
 		"config.auth.method", "token").Body.String(), "https://other.test", `role="alert"`)
 	// The other method has its own secret.
-	s.post(http.StatusSeeOther, path, "name", "vault", "config.address", "https://vault.test", "config.mount", "kv", "config.path_template", "{name}",
+	s.save(http.StatusSeeOther, path, "name", "vault", "config.address", "https://vault.test", "config.mount", "kv", "config.path_template", "{name}",
 		"config.auth.method", "approle", "config.auth.role_id", "role", "secret", "new")
 
 	path = "/web/profiles/" + f.profile
 	s.contains(s.get(path), `value="20"`)
-	s.post(http.StatusSeeOther, path, "name", "web", "usage", "both", "key_type", "ec384", "name_patterns", "*.a.test\na.test", "lifetime_seconds", "0.5", "reuse_key", "on")
+	s.save(http.StatusSeeOther, path, "name", "web", "usage", "both", "key_type", "ec384", "name_patterns", "*.a.test\na.test", "lifetime_seconds", "0.5", "reuse_key", "on")
 	p, err := s.data.GetProfile(t.Context(), uuid.MustParse(f.profile))
 	s.must(err)
 	if len(p.NamePatterns) != 2 || p.RenewalLeadSeconds != nil || *p.LifetimeSeconds != daySeconds/2 || !p.ReuseKey {
 		t.Errorf("%+v", p)
 	}
 	s.contains(s.get(path), "checked", `value="0.5"`)
-	s.post(http.StatusSeeOther, "/web/dns-zones/"+f.zone, "domain", "a.test", "hosted_zone_id", "Z2")
+	s.save(http.StatusSeeOther, "/web/dns-zones/"+f.zone, "domain", "a.test", "hosted_zone_id", "Z2")
 	s.post(http.StatusSeeOther, "/web/dns-zones/"+f.zone+"/delete")
 	s.lacks(s.get("/web/dns-zones"), f.zone)
+}
+
+// Two people open the same form, and the second one to save must not undo what the first one did.
+func TestEdit_fromAnOldPage(t *testing.T) {
+	s := newSite(t)
+	f := s.fill()
+	type edit struct {
+		path          string
+		first, second []string
+		want          []string
+	}
+	vault := []string{"config.address", "https://vault.test", "config.mount", "kv", "config.path_template", "{name}", "config.auth.method", "token"}
+	for _, e := range []edit{
+		{
+			"/web/certificates/" + f.cert,
+			[]string{"name", "site", "domains", "a.test", "source", "issuer:" + f.issuer},
+			[]string{"name", "site", "domains", "a.test", "source", "manual", "destination_ids", f.destination, "renewal_enabled", "on"},
+			[]string{"Destinations", `data-label="Stored now">Nothing`, `data-label="In your form">vault`, "I request it from a CA myself", `value="manual" selected`},
+		},
+		{
+			"/web/issuers/" + f.issuer,
+			[]string{"name", "first", "config.directory_url", "https://ca.test/dir", "config.eab_key_id", "kid"},
+			[]string{"name", "second", "config.directory_url", "https://ca.test/dir", "config.eab_key_id", "kid", "secrets.eab_hmac", accountKey},
+			[]string{`data-label="Stored now">first`, `data-label="In your form">second`, `value="second"`, "Enter the secret again"},
+		},
+		{
+			"/web/profiles/" + f.profile,
+			[]string{"name", "web", "usage", "server", "key_type", "ec384", "name_patterns", "a.test"},
+			[]string{"name", "web", "usage", "server", "key_type", "ec256", "name_patterns", "**\r\nb.test"},
+			[]string{`data-label="Stored now">ECDSA P-384`, `data-label="In your form">**, b.test`},
+		},
+		{
+			"/web/dns-zones/" + f.zone,
+			[]string{"domain", "a.test", "hosted_zone_id", "Z2"},
+			[]string{"domain", "a.test", "hosted_zone_id", "Z3"},
+			[]string{`data-label="Stored now">Z2`, `data-label="In your form">Z3`},
+		},
+		{
+			"/web/destinations/" + f.destination,
+			append(vault, "name", "first"),
+			append(vault, "name", "second"),
+			[]string{`data-label="Stored now">first`, `data-label="In your form">second`},
+		},
+	} {
+		page := e.path
+		if strings.HasPrefix(page, "/web/certificates/") {
+			page += "/edit"
+		}
+		old := revisionField.FindStringSubmatch(s.get(page))[1]
+		s.save(http.StatusSeeOther, e.path, e.first...)
+		stored := s.get(page)
+		answer := s.post(http.StatusConflict, e.path, append(e.second, "revision", old)...).Body.String()
+		s.contains(answer, append(e.want, "Nothing was saved")...)
+		s.lacks(answer, accountKey, vaultToken)
+		if s.get(page) != stored {
+			t.Errorf("%s: the old form was stored", e.path)
+		}
+		s.post(http.StatusConflict, e.path, e.second...) // without a revision
+		// After seeing that, saving again is a decision.
+		s.post(http.StatusSeeOther, e.path, append(e.second, "revision", revisionField.FindStringSubmatch(answer)[1])...)
+	}
 }
 
 func TestAPIKeys(t *testing.T) {

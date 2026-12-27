@@ -1,6 +1,7 @@
 package web
 
 import (
+	"strings"
 	"time"
 
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
@@ -63,6 +64,52 @@ templ errorPage(p page, e *apierr.Error) {
 templ problem(message string) {
 	if message != "" {
 		<p class="notice bad" role="alert"><strong>Not done.</strong> { message }</p>
+	}
+}
+
+templ changesTable(list []difference) {
+	if len(list) > 0 {
+		<table role="table" class="cards changes">
+			<caption>What is stored now, where it differs from your form</caption>
+			<thead role="rowgroup">
+				<tr role="row">
+					<th role="columnheader" scope="col">Setting</th>
+					<th role="columnheader" scope="col">Stored now</th>
+					<th role="columnheader" scope="col">In your form</th>
+				</tr>
+			</thead>
+			<tbody role="rowgroup">
+				for _, d := range list {
+					<tr role="row">
+						<td role="cell" class="first">{ d.Label }</td>
+						<td role="cell" data-label="Stored now">{ orNothing(d.Stored) }</td>
+						<td role="cell" data-label="In your form">{ orNothing(d.Sent) }</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	}
+}
+
+func orNothing(s string) string {
+	if s == "" {
+		return "Nothing"
+	}
+	return s
+}
+
+// dotted lets a long name break after its dots.
+func dotted(name string) templ.Component {
+	return templ.Raw(strings.ReplaceAll(templ.EscapeString(name), ".", ".<wbr>"))
+}
+
+// technical is the text of another system, for those who can use it.
+templ technical(text string) {
+	if text != "" {
+		<details>
+			<summary>Technical details</summary>
+			<p class="error">{ text }</p>
+		</details>
 	}
 }
 

@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -63,17 +61,12 @@ func withSlot(slots *fairslots.Slots, handle func(*call) error) func(*call) erro
 	}
 }
 
-// decodeUpload is decode for clients that hold one of the few places while they send.
+// decodeUpload is decode for clients that hold one of the few places while they send, so they have less time.
+// The server lifts the deadline once the body has arrived.
 func (c *call) decodeUpload(v any) error {
-	control := http.NewResponseController(c.w)
 	// Not every ResponseWriter has deadlines; those of the server do.
-	_ = control.SetReadDeadline(time.Now().Add(uploadTime))
-	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
-	err := c.decode(v)
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return apierr.New(http.StatusRequestTimeout, "timeout", "the request body took too long to arrive")
-	}
-	return err
+	_ = http.NewResponseController(c.w).SetReadDeadline(time.Now().Add(uploadTime))
+	return c.decode(v)
 }
 
 type fileInput struct {

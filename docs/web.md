@@ -14,10 +14,20 @@ default tenant.
   refused login.
 - **Private key** on a certificate's page asks for confirmation and is recorded in the **Audit log**.
 
+If someone else changed what you are editing, nothing is saved: the form shows what is stored now next to what you
+entered, and saving again replaces it.
+
 All times are in UTC. The pages work without JavaScript, which only adds live search and progress.
 
 The web interface uses the HTTP API inside the program, so both have the same rules. What it cannot do, such as
 managing consumers and tenants, the API can: see [api/openapi.yaml](../api/openapi.yaml).
+
+## Without a login
+
+With `CERT_HERDER_AUTH_MODE=disabled`, everyone who reaches the pages is an administrator, so use it only for trying
+things out. The pages then answer only at `localhost`, loopback addresses such as `127.0.0.1`, and the host in
+`CERT_HERDER_PUBLIC_URL`, because another website could otherwise use them through a visitor's browser. The HTTP
+API, which needs a key, and ACME challenges answer at every address.
 
 ## Behind a reverse proxy
 

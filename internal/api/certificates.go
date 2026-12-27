@@ -37,6 +37,7 @@ type certificateInput struct {
 	RenewalEnabled     bool              `json:"renewal_enabled"`
 	SunsetAt           *string           `json:"sunset_at,omitempty"`
 	RenewalLeadSeconds *int              `json:"renewal_lead_seconds,omitempty"`
+	Revision           int64             `json:"revision"` // see checkRevision
 }
 
 type certificateDTO struct {
@@ -63,6 +64,7 @@ type versionDTO struct {
 	Serial         string  `json:"serial,omitempty"`
 	RenewAfter     *string `json:"renew_after,omitempty"`
 	HasPrivateKey  bool    `json:"has_private_key"`
+	HasChain       bool    `json:"has_chain"`
 	CreatedAt      string  `json:"created_at"`
 	CertificatePEM string  `json:"certificate_pem,omitempty"`
 	ChainPEM       string  `json:"chain_pem,omitempty"`
@@ -75,7 +77,17 @@ func toInput(c domain.Certificate) certificateInput {
 		ConsumerID: clonePtr(c.ConsumerID), ProfileID: clonePtr(c.ProfileID), IssuerID: clonePtr(c.IssuerID),
 		DestinationIDs: mapSlice(c.Destinations, func(d domain.CertificateDestination) uuid.UUID { return d.ID }), RenewalEnabled: c.RenewalEnabled,
 		SunsetAt: formatTimePtr(c.SunsetAt), RenewalLeadSeconds: clonePtr(c.RenewalLeadSeconds),
+		Revision: c.Revision,
 	}
+}
+
+// checkRevision refuses an update that is based on an older read of the object than ours. The store in turn
+// refuses to write if the object changed since our read. A client that sends no revision has ours as the default.
+func checkRevision(sent, read int64) error {
+	if sent != read {
+		return port.ErrChanged
+	}
+	return nil
 }
 
 // clonePtr keeps a stored value intact when JSON is decoded over its copy.
@@ -101,7 +113,8 @@ func toDTO(c domain.Certificate) certificateDTO {
 func toVersionDTO(v domain.CertificateVersion) versionDTO {
 	return versionDTO{
 		ID: v.ID.String(), Sequence: v.Sequence, NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter), Fingerprint: v.Fingerprint,
-		Serial: v.Serial, RenewAfter: formatTimePtr(v.RenewAfter), HasPrivateKey: v.HasPrivateKey, CreatedAt: formatTime(v.CreatedAt),
+		Serial: v.Serial, RenewAfter: formatTimePtr(v.RenewAfter), HasPrivateKey: v.HasPrivateKey, HasChain: len(v.ChainPEM) > 0,
+		CreatedAt: formatTime(v.CreatedAt),
 	}
 }
 
@@ -333,6 +346,9 @@ func (h *Handlers) patchCertificate(c *call) error {
 	kept := absent
 	in.ProviderKind, in.IssuerID = "", &kept // to see whether they are given
 	if err := c.decode(&in); err != nil {
+		return err
+	}
+	if err := checkRevision(in.Revision, cert.Revision); err != nil {
 		return err
 	}
 	issuerGiven := in.IssuerID == nil || *in.IssuerID != absent

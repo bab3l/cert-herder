@@ -285,6 +285,7 @@ func TestCompose_renewsImported(t *testing.T) {
 			t.Fatalf("not renewed\n%s", f.logs)
 		}
 	}
+	c = f.do(admin, "GET", path, "", http.StatusOK) // the first answer can have the new version with the certificate from before it
 	if c["key_exposed"] != false || c["status"] != "issued" || c["source"] != "imported" {
 		t.Errorf("after renewal: %v", c)
 	}

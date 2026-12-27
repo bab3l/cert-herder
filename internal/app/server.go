@@ -39,6 +39,7 @@ func NewHandler(cfg config.Config, data AppData, alog *audit.Logger, acme *acmes
 
 func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, deliveries *delivery.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) chi.Router {
 	r := chi.NewRouter()
+	r.Use(limitBodyTime)
 	r.Use(record)
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)

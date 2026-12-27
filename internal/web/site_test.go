@@ -110,7 +110,7 @@ func (s *site) get(path string) string {
 	if w.Code != http.StatusOK {
 		s.Fatalf("GET %s: status %d: %s", path, w.Code, w.Body)
 	}
-	return w.Body.String()
+	return strings.ReplaceAll(w.Body.String(), "<wbr>", "")
 }
 
 // post sends a form given as name, value, name, value and so on.
@@ -125,6 +125,22 @@ func (s *site) post(want int, path string, fields ...string) *httptest.ResponseR
 		s.Fatalf("POST %s: status %d, want %d: %s", path, w.Code, want, w.Body)
 	}
 	return w
+}
+
+var revisionField = regexp.MustCompile(`name="revision" value="(\d+)"`)
+
+// save sends an edit form as a browser does that has just opened it.
+func (s *site) save(want int, path string, fields ...string) *httptest.ResponseRecorder {
+	s.Helper()
+	edit := path
+	if strings.HasPrefix(path, "/web/certificates/") {
+		edit += "/edit"
+	}
+	m := revisionField.FindStringSubmatch(s.get(edit))
+	if m == nil {
+		s.Fatalf("%s has no revision", edit)
+	}
+	return s.post(want, path, append(fields, "revision", m[1])...)
 }
 
 // upload sends a form with files.

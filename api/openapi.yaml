@@ -167,6 +167,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -289,6 +291,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -443,6 +447,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -821,6 +827,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -890,6 +898,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -968,6 +978,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1035,6 +1047,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1113,6 +1127,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1182,6 +1198,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1261,6 +1279,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1329,6 +1349,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1407,6 +1429,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1479,6 +1503,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1555,6 +1581,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1673,6 +1701,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1713,6 +1743,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1779,6 +1811,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1851,6 +1885,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1917,7 +1953,7 @@ components:
     Conflict:
       description: |
         The name or delivery path is taken (`exists`), the object is in use (`in_use`), a job is running (`in_progress`),
-        or someone else changed the object at the same moment (`changed`): read it again and retry
+        or someone else changed the object since the `revision` you sent, or at the same moment (`changed`): read it again and retry
       content:
         application/json:
           schema:
@@ -1960,6 +1996,13 @@ components:
       pattern: '^(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'
       description: A name that can be part of a delivery path. It must not start with `_wildcard.`.
 
+    Revision:
+      type: integer
+      format: int64
+      description: |
+        Counts the changes of the object. Send the one that you read to make an update fail with 409 `changed` if
+        someone else changed the object since. Without it, the update applies to whatever is stored. Ignored when creating.
+
     Job:
       type: object
       required: [id, kind, certificate_id, state, attempts, max_attempts, requested_by, created_at, updated_at]
@@ -1995,6 +2038,7 @@ components:
         renewal_enabled: {type: boolean, description: "Defaults to true. When false, automated renewal is skipped"}
         sunset_at: {type: string, format: date-time, nullable: true, description: "Stop automated renewal from this time. The year must be 1 to 9999 in UTC"}
         renewal_lead_seconds: {type: integer, nullable: true, description: "How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter"}
+        revision: {$ref: "#/components/schemas/Revision"}
 
     CertificateCreate:
       allOf:
@@ -2007,7 +2051,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/CertificatePatch"
         - type: object
-          required: [id, name, provider_kind, domains, status, source, key_exposed, created_at, updated_at]
+          required: [id, name, provider_kind, domains, status, source, key_exposed, revision, created_at, updated_at]
           properties:
             id: {type: string, format: uuid}
             status: {$ref: "#/components/schemas/CertificateStatus"}
@@ -2027,7 +2071,7 @@ components:
 
     CertificateVersion:
       type: object
-      required: [id, sequence, not_before, not_after, has_private_key, created_at]
+      required: [id, sequence, not_before, not_after, has_private_key, has_chain, created_at]
       properties:
         id: {type: string, format: uuid}
         sequence: {type: integer, description: "1 for the first version of the certificate, higher for later ones"}
@@ -2037,6 +2081,7 @@ components:
         serial: {type: string, description: "Lower-case hex"}
         renew_after: {type: string, format: date-time, description: "When to renew, from the period that the CA suggests (ACME Renewal Information). Absent if it suggests none, or has not been asked yet"}
         has_private_key: {type: boolean}
+        has_chain: {type: boolean}
         certificate_pem: {type: string, description: "Only when getting one version"}
         chain_pem: {type: string, description: "Only when getting one version"}
         created_at: {type: string, format: date-time}
@@ -2187,6 +2232,7 @@ components:
         name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
         profile_ids: {type: array, items: {type: string, format: uuid}}
         issuer_ids: {type: array, items: {type: string, format: uuid}}
+        revision: {$ref: "#/components/schemas/Revision"}
 
     ConsumerInput:
       allOf:
@@ -2196,13 +2242,14 @@ components:
 
     Consumer:
       type: object
-      required: [id, name, name_patterns, created_at, updated_at]
+      required: [id, name, name_patterns, revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
         name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
         profile_ids: {type: array, items: {type: string, format: uuid}}
         issuer_ids: {type: array, items: {type: string, format: uuid}}
+        revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
@@ -2216,6 +2263,7 @@ components:
         renewal_lead_seconds: {type: integer, minimum: 1, nullable: true, description: "For certificates that do not set it themselves"}
         reuse_key: {type: boolean, description: "Keep the private key at renewal, whatever its type, unless it is marked as exposed"}
         name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
+        revision: {$ref: "#/components/schemas/Revision"}
 
     ProfileInput:
       allOf:
@@ -2225,7 +2273,7 @@ components:
 
     Profile:
       type: object
-      required: [id, name, usage, key_type, name_patterns, created_at, updated_at]
+      required: [id, name, usage, key_type, name_patterns, revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
@@ -2235,6 +2283,7 @@ components:
         renewal_lead_seconds: {type: integer, minimum: 1, nullable: true, description: "For certificates that do not set it themselves"}
         reuse_key: {type: boolean, description: "Keep the private key at renewal, whatever its type, unless it is marked as exposed"}
         name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
+        revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
@@ -2245,6 +2294,7 @@ components:
         type: {type: string, enum: [acme]}
         config: {$ref: "#/components/schemas/ACMEIssuerConfig"}
         secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {eab_hmac: {type: string, nullable: true}}}
+        revision: {$ref: "#/components/schemas/Revision"}
 
     IssuerInput:
       allOf:
@@ -2254,13 +2304,14 @@ components:
 
     Issuer:
       type: object
-      required: [id, name, type, config, created_at, updated_at]
+      required: [id, name, type, config, revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
         type: {type: string, enum: [acme]}
         config: {$ref: "#/components/schemas/ACMEIssuerConfig"}
         secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
+        revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
@@ -2280,6 +2331,7 @@ components:
         hosted_zone_id: {type: string}
         region: {type: string}
         role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
+        revision: {$ref: "#/components/schemas/Revision"}
 
     DNSZoneInput:
       allOf:
@@ -2289,7 +2341,7 @@ components:
 
     DNSZone:
       type: object
-      required: [id, provider, domain, hosted_zone_id, created_at, updated_at]
+      required: [id, provider, domain, hosted_zone_id, revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         provider: {type: string, enum: [route53]}
@@ -2297,6 +2349,7 @@ components:
         hosted_zone_id: {type: string}
         region: {type: string}
         role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
+        revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
@@ -2307,6 +2360,7 @@ components:
         type: {type: string, enum: [vault_kv]}
         config: {$ref: "#/components/schemas/VaultKVConfig"}
         secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {token: {type: string, nullable: true}, secret_id: {type: string, nullable: true}}}
+        revision: {$ref: "#/components/schemas/Revision"}
 
     DestinationInput:
       allOf:
@@ -2316,7 +2370,7 @@ components:
 
     Destination:
       type: object
-      required: [id, name, type, config, created_at, updated_at]
+      required: [id, name, type, config, revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
@@ -2324,6 +2378,7 @@ components:
         config: {$ref: "#/components/schemas/VaultKVConfig"}
         secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
         login_error: {type: string, description: "Why the server last refused these credentials, or why they cannot be tried yet. Deliveries can still work for a while, with a token from an earlier login"}
+        revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 

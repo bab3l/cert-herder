@@ -179,8 +179,10 @@ func (c *call) decode(v any) error {
 	var wrongType *json.UnmarshalTypeError
 	msg := "invalid JSON"
 	switch {
-	case errors.As(err, &tooLarge), errors.Is(err, os.ErrDeadlineExceeded):
+	case errors.As(err, &tooLarge):
 		return err
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return apierr.New(http.StatusRequestTimeout, "timeout", "the request body took too long to arrive")
 	case errors.As(err, &wrongType) && wrongType.Field != "":
 		msg = wrongType.Field + " has the wrong type"
 	case err != nil && strings.HasPrefix(err.Error(), "json: unknown field "):

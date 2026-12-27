@@ -35,6 +35,7 @@ type certificate struct {
 	KeyExposed         bool              `json:"key_exposed"`
 	DeliveryPaths      map[string]string `json:"delivery_paths"`
 	CreatedAt          time.Time         `json:"created_at"`
+	Revision           int64             `json:"revision"`
 }
 
 func (c *certificate) manual() bool { return c.ProviderKind == "manual" }
@@ -48,6 +49,7 @@ type version struct {
 	Fingerprint    string    `json:"fingerprint"`
 	Serial         string    `json:"serial"`
 	HasPrivateKey  bool      `json:"has_private_key"`
+	HasChain       bool      `json:"has_chain"`
 	CreatedAt      time.Time `json:"created_at"`
 	CertificatePEM string    `json:"certificate_pem"`
 	ChainPEM       string    `json:"chain_pem"`

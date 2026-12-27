@@ -2,7 +2,6 @@ package web
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
 )
@@ -29,7 +28,8 @@ templ overviewView(o overview) {
 								for _, l := range o.logins {
 									<li>
 										<a href={ templ.SafeURL("/web/destinations/" + l.ID) }>{ l.Name }</a>
-										<p>{ l.Error } Nothing new is delivered there until this is solved.</p>
+										<p>Nothing new is delivered there until this is solved.</p>
+										@technical(l.Error)
 									</li>
 								}
 							</ul>
@@ -89,6 +89,13 @@ templ overviewView(o overview) {
 	}
 }
 
+func withComma(s string, more bool) string {
+	if more {
+		return s + ","
+	}
+	return s
+}
+
 templ attentionGroup(g group) {
 	<section class={ "group", g.level.class() }>
 		<h3><span aria-hidden="true">{ g.level.symbol() }</span> { g.heading } <span class="number">{ strconv.Itoa(g.total) }</span></h3>
@@ -96,7 +103,12 @@ templ attentionGroup(g group) {
 			for _, h := range g.items {
 				<li>
 					<a href={ templ.SafeURL("/web/certificates/" + h.CertificateID.String()) }>{ h.Name }</a>
-					<p>{ h.textOf(g.kind) }</p>
+					for _, i := range h.issues {
+						if i.kind == g.kind {
+							<p>{ i.text }</p>
+							@technical(i.detail)
+						}
+					}
 				</li>
 			}
 		</ul>
@@ -130,12 +142,21 @@ templ results(o overview) {
 				<tbody role="rowgroup">
 					for _, h := range o.list {
 						<tr role="row">
-							<td role="cell" class="first name"><a href={ templ.SafeURL("/web/certificates/" + h.CertificateID.String()) }>{ h.Name }</a></td>
+							<td role="cell" class="first name"><a href={ templ.SafeURL("/web/certificates/" + h.CertificateID.String()) }>
+									@dotted(h.Name)
+								</a></td>
 							<td role="cell">
 								@badge(h.level(), h.label())
 							</td>
 							<td role="cell" data-label="Domains">
-								<span class="names">{ strings.Join(h.Domains[:min(3, len(h.Domains))], ", ") }</span>
+								for i, d := range h.Domains[:min(3, len(h.Domains))] {
+									if i > 0 {
+										{ " " }
+									}
+									<span class="domain">
+										@dotted(withComma(d, i < min(3, len(h.Domains))-1))
+									</span>
+								}
 								if len(h.Domains) > 3 {
 									<span class="hint">and { strconv.Itoa(len(h.Domains) - 3) } more</span>
 								}

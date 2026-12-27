@@ -2,8 +2,11 @@ package web
 
 import (
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strings"
 )
 
 const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
@@ -42,4 +45,34 @@ func (h *Handlers) sameOriginOnly() func(http.Handler) http.Handler {
 			"If you sent it from here, CERT_HERDER_PUBLIC_URL does not match the address in your browser.", http.StatusForbidden)
 	}))
 	return p.Handler
+}
+
+// knownHostOnly is for pages without a login. Another website can give its own name the address of this service,
+// and to the browser its pages and ours are then the same site. Only the name shows the difference.
+func (h *Handlers) knownHostOnly() func(http.Handler) http.Handler {
+	public := ""
+	if u, err := url.Parse(h.PublicURL); err == nil {
+		public = strings.ToLower(u.Hostname())
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host := strings.ToLower(hostName(r.Host))
+			ip, err := netip.ParseAddr(host)
+			if host != "localhost" && (err != nil || !ip.Unmap().IsLoopback()) && (public == "" || host != public) {
+				slog.WarnContext(r.Context(), "refused a request for a name that is not the public URL's", "path", r.URL.Path)
+				http.Error(w, "Login is turned off, so these pages answer only on this computer and at the address in CERT_HERDER_PUBLIC_URL.",
+					http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// hostName removes the port, and the brackets of an IPv6 address.
+func hostName(host string) string {
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		return name
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 }

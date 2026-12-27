@@ -3,7 +3,6 @@ package web
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,9 +23,10 @@ const (
 
 // issue is something about a certificate that a person may have to act on.
 type issue struct {
-	kind  string
-	level level
-	text  string
+	kind   string
+	level  level
+	text   string
+	detail string // what the CA or destination said
 }
 
 // health is a certificate with a judgement of its state.
@@ -69,6 +69,9 @@ func (h health) label() string {
 		if h.JobState != "" {
 			return "In progress"
 		}
+		if h.VersionID != uuid.Nil {
+			return "Being delivered"
+		}
 		return "Not issued"
 	}
 }
@@ -80,26 +83,24 @@ const renewalGrace = time.Hour
 func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.Time, lead time.Duration) health {
 	h := health{CertificateOverview: o}
 	add := func(kind string, l level, format string, args ...any) {
-		h.issues = append(h.issues, issue{kind, l, fmt.Sprintf(format, args...)})
+		h.issues = append(h.issues, issue{kind: kind, level: l, text: fmt.Sprintf(format, args...)})
+	}
+	addDetail := func(kind string, l level, text, detail string) {
+		h.issues = append(h.issues, issue{kind, l, text, sentence(detail)})
 	}
 	issued := o.VersionID != uuid.Nil
 	retired := o.SunsetAt != nil && !now.Before(*o.SunsetAt)
 	works := h.planRenewal(now, lead)
 
 	if o.Failing() && !retired {
-		text := "Issuing failed"
-		if o.JobError != "" {
-			text += ": " + strings.TrimSuffix(o.JobError, ".")
-		}
+		text := "The last attempt to issue it failed."
 		switch {
 		case o.JobState == domain.JobRunning:
-			text += ". It is being tried again now."
+			text += " It is being tried again now."
 		case o.NextAttemptAt != nil && o.NextAttemptAt.After(now):
-			text += ". Next attempt " + distance(*o.NextAttemptAt, now) + "."
-		default:
-			text += "."
+			text += " Next attempt " + distance(*o.NextAttemptAt, now) + "."
 		}
-		add(issueFailed, bad, "%s", text)
+		addDetail(issueFailed, bad, text, o.JobError)
 	}
 	if issued && !retired {
 		left := o.NotAfter.Sub(now)
@@ -122,11 +123,11 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 		name := names[d.DestinationID]
 		switch {
 		case d.State == domain.DeliveryFailed:
-			add(issueDelivery, bad, "%s did not accept it: %s", name, sentence(d.LastError))
+			addDetail(issueDelivery, bad, name+" did not accept it.", d.LastError)
 		case d.State == domain.DeliveryDrifted:
-			add(issueDelivery, warning, "%s no longer holds what was delivered. %s", name, sentence(d.LastError))
+			addDetail(issueDelivery, warning, name+" no longer holds what was delivered.", d.LastError)
 		case d.LastError != "":
-			add(issueDelivery, warning, "Not at %s yet: %s It will be tried again.", name, sentence(d.LastError))
+			addDetail(issueDelivery, warning, "Not at "+name+" yet. It will be tried again.", d.LastError)
 		default:
 			add(issueWaiting, neutral, "Waiting to be delivered to %s.", name)
 		}
