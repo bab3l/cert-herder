@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -34,6 +35,10 @@ type resource[T, In any] struct {
 	meta func(*T) (id uuid.UUID, name string, created, updated time.Time)
 	// secrets is nil if the object has none.
 	secrets func(*T) domain.Secrets
+	// mayWrite, if set, can refuse to create or change an object.
+	mayWrite func(*call) error
+	// param is the path parameter with the object's ID, or empty for "id".
+	param string
 }
 
 type inventoryDTO[In any] struct {
@@ -93,7 +98,7 @@ func (rs *resource[T, In]) send(c *call, status int, v *T) error {
 }
 
 func (rs *resource[T, In]) find(c *call) (*T, error) {
-	id, err := c.id("id")
+	id, err := c.id(cmp.Or(rs.param, "id"))
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +111,17 @@ func (rs *resource[T, In]) find(c *call) (*T, error) {
 
 func (rs *resource[T, In]) log(h *Handlers, c *call, action string, v *T) {
 	id, name, _, _ := rs.meta(v)
-	_ = h.audit(c, domain.AuditAction(rs.kind+"."+action), rs.kind, id.String(), map[string]string{"name": name})
+	details := map[string]string{"name": name}
+	if c.onBehalfOf != "" {
+		_ = h.Audit.Log(c.Context(), c.onBehalfOf, domain.AuditEvent{
+			Actor: c.caller.Actor, Action: domain.AuditAction(rs.kind + "." + action), ResourceType: rs.kind, ResourceID: id.String(), Details: details,
+		})
+		if c.onBehalfOf == c.caller.TenantID {
+			return
+		}
+		details = map[string]string{"name": name, "tenant_id": string(c.onBehalfOf)}
+	}
+	_ = h.audit(c, domain.AuditAction(rs.kind+"."+action), rs.kind, id.String(), details)
 }
 
 func (rs *resource[T, In]) handleList(c *call) error {
@@ -134,6 +149,11 @@ func (rs *resource[T, In]) handleGet(c *call) error {
 func (rs *resource[T, In]) handleCreate(h *Handlers, c *call) error {
 	var in In
 	var v T
+	if rs.mayWrite != nil {
+		if err := rs.mayWrite(c); err != nil {
+			return err
+		}
+	}
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -149,6 +169,9 @@ func (rs *resource[T, In]) handleCreate(h *Handlers, c *call) error {
 
 func (rs *resource[T, In]) handleUpdate(h *Handlers, c *call) error {
 	v, err := rs.find(c)
+	if err == nil && rs.mayWrite != nil {
+		err = rs.mayWrite(c)
+	}
 	if err != nil {
 		return err
 	}
@@ -358,7 +381,7 @@ type zoneInput struct {
 }
 
 var zones = &resource[domain.DNSZone, zoneInput]{
-	kind: "dns_zone",
+	kind: "dns_zone", mayWrite: ownZonesOnly,
 	list: port.TenantStore.ListDNSZones, get: port.TenantStore.GetDNSZone,
 	create: port.TenantStore.CreateDNSZone, update: port.TenantStore.UpdateDNSZone, remove: port.TenantStore.DeleteDNSZone,
 	input: func(z *domain.DNSZone) (zoneInput, error) {

@@ -42,6 +42,8 @@ type call struct {
 	w      http.ResponseWriter
 	caller domain.Principal
 	store  port.TenantStore
+	// onBehalfOf is the tenant that store belongs to, if that is not the caller's own. See inTenant.
+	onBehalfOf domain.TenantID
 }
 
 type route struct {
@@ -89,6 +91,7 @@ func (h *Handlers) Routes() chi.Router {
 	routes = append(routes, issuers.routes(h, "/issuers")...)
 	routes = append(routes, zones.routes(h, "/dns-zones")...)
 	routes = append(routes, destinations.routes(h, "/destinations")...)
+	routes = append(routes, h.tenantZoneRoutes()...)
 
 	r := chi.NewRouter()
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { apierr.Write(w, apierr.ErrNotFound) })
