@@ -3,7 +3,6 @@ package certimport
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -198,8 +197,8 @@ func iterations(alg pkix.AlgorithmIdentifier) (int64, error) {
 }
 
 type pfxContent struct {
-	certs []*x509.Certificate
-	key   crypto.PrivateKey // nil in a trust store
+	certs [][]byte // DER
+	key   []byte   // PKCS#8; nil in a trust store
 }
 
 // openPFX tries the passwords in turn, and takes the visible iterations from left.
@@ -253,7 +252,7 @@ func inUCS2(s string) bool {
 	return true
 }
 
-// pfxSlot admits one PKCS#12 decoding at a time in the whole process. See the package
+// pfxSlot admits one PKCS#12 decoding at a time in this process. See the package
 // documentation for the reason.
 var pfxSlot = make(chan struct{}, 1)
 
@@ -304,7 +303,11 @@ func keyAndChain(der []byte, pw string) (*pfxContent, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pfxContent{certs: append([]*x509.Certificate{cert}, chain...), key: key}, nil
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, errKey
+	}
+	return &pfxContent{certs: rawCerts(append([]*x509.Certificate{cert}, chain...)), key: pkcs8}, nil
 }
 
 func trustStore(der []byte, pw string) (*pfxContent, error) {
@@ -315,7 +318,15 @@ func trustStore(der []byte, pw string) (*pfxContent, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pfxContent{certs: certs}, nil
+	return &pfxContent{certs: rawCerts(certs)}, nil
+}
+
+func rawCerts(certs []*x509.Certificate) [][]byte {
+	out := make([][]byte, len(certs))
+	for i, c := range certs {
+		out[i] = c.Raw
+	}
+	return out
 }
 
 // unmarshal parses exactly one DER value.

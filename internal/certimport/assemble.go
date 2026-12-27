@@ -328,6 +328,9 @@ func (f *findings) checkKey(keyType string, bits int) {
 	if (keyType == "RSA" && bits < 2048) || (keyType == "ECDSA" && bits < 256) {
 		f.add(CodeWeakKey, Warning, "%s key with only %d bits", keyType, bits)
 	}
+	if keyType == "Ed25519" {
+		f.add(CodeEd25519, Warning, "Ed25519 key: web browsers do not support it, and it cannot be delivered as a PFX file")
+	}
 }
 
 func weakSignature(alg x509.SignatureAlgorithm) bool {
