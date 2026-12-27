@@ -145,7 +145,8 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
   another works. After four of them, or three with one secret ID, the next waits 16 minutes.
   To avoid that, cert-herder asks `sys/health` before its first login and after one without an answer, and waits
   while the server is down. A proxy that never lets this question through (no answer, or a 5xx one) delays the
-  first login after a start or a change by about 5 minutes, so let it pass.
+  first login after a start or a change by 5 to 10 minutes, and again after a login without an answer, so let it
+  pass.
   Logins that others make with the role are not counted, nor is a server recognised under a second name.
 - **Existing entries are checked** every 6 hours. A changed or deleted entry is written again, but at
   most once in 24 hours: if something else keeps writing there, the state stays `drifted`.
