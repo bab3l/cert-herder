@@ -43,6 +43,7 @@ func TestIntegration_Postgres_MigrateAndCertificate(t *testing.T) {
 		t.Fatalf("get: %v %+v", err, got)
 	}
 	checkRenewalLock(t, s)
+	checkRenewalCandidates(t, s)
 }
 
 // privateSchema returns a connection to an empty schema, separate from other tests' data.

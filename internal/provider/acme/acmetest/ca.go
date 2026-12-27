@@ -1,10 +1,12 @@
-package acme
+// Package acmetest provides a fake ACME server.
+package acmetest
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -22,38 +24,41 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
-// fakeCA is a minimal ACME server. It does not check signatures or challenges.
-type fakeCA struct {
+// CA is a minimal ACME server. It does not check signatures or challenges.
+type CA struct {
 	*httptest.Server
-	key    *ecdsa.PrivateKey
+	Key    *ecdsa.PrivateKey
 	issuer *x509.Certificate
 
-	// Settings, read by the handlers.
-	kind            string // of challenge offered
-	authzStatus     string // after the challenge is submitted; "valid" by default
-	refuseReplaces  bool
-	hang            string // path prefix that never answers
-	beforeFinalize  func()
-	renewalInfo     http.HandlerFunc
-	noRenewalInfo   bool
-	mu              sync.Mutex
-	names           []string
-	submitted       map[string]bool
-	replaces        []string // one per order request
-	cert            []byte
-	finalizeStarted bool
+	// Settings. Change them only while no request is running.
+	Kind           string // of challenge offered
+	AuthzStatus    string // after the challenge is submitted; "valid" by default
+	RefuseReplaces bool
+	Hang           string // path prefix that never answers
+	BeforeFinalize func()
+	RenewalInfo    http.HandlerFunc  // not found if nil
+	NoRenewalInfo  bool              // leaves renewal information out of the directory
+	EAB            map[string][]byte // key ID to HMAC key; if set, accounts need one of them
+
+	mu    sync.Mutex
+	names []string
+
+	// What has happened. Read these only while no request is running.
+	Submitted       map[string]bool
+	Replaces        []string // one per order request
+	Cert            []byte
+	FinalizeStarted bool
 }
 
-func newFakeCA(t *testing.T) *fakeCA {
+// New starts a CA, and makes ACME clients in this process trust its TLS certificate.
+func New(t *testing.T) *CA {
 	t.Helper()
-	ca := &fakeCA{kind: "dns-01", authzStatus: "valid", submitted: map[string]bool{}}
+	ca := &CA{Kind: "dns-01", AuthzStatus: "valid", Submitted: map[string]bool{}}
 	var err error
-	if ca.key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+	if ca.Key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
 		t.Fatal(err)
 	}
 	ca.issuer = &x509.Certificate{
@@ -73,11 +78,11 @@ func newFakeCA(t *testing.T) *fakeCA {
 	return ca
 }
 
-func (ca *fakeCA) serve(w http.ResponseWriter, r *http.Request) {
+func (ca *CA) serve(w http.ResponseWriter, r *http.Request) {
 	var jws struct{ Payload string }
 	body, _ := io.ReadAll(r.Body)
 	_ = json.Unmarshal(body, &jws)
-	if ca.hang != "" && strings.HasPrefix(r.URL.Path, ca.hang) {
+	if ca.Hang != "" && strings.HasPrefix(r.URL.Path, ca.Hang) {
 		// The body has been read, so the server notices when the client goes away.
 		<-r.Context().Done()
 		return
@@ -86,21 +91,29 @@ func (ca *fakeCA) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Replay-Nonce", "nonce")
 	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	base, id, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if base == "finalize" && ca.beforeFinalize != nil {
-		ca.beforeFinalize()
+	if base == "finalize" && ca.BeforeFinalize != nil {
+		ca.BeforeFinalize()
 	}
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
 	order := map[string]any{"status": "ready", "finalize": ca.URL + "/finalize", "certificate": ca.URL + "/cert"}
 	switch base {
 	case "dir":
-		dir := map[string]string{"newNonce": ca.URL + "/nonce", "newAccount": ca.URL + "/account", "newOrder": ca.URL + "/order"}
-		if !ca.noRenewalInfo {
+		dir := map[string]any{
+			"newNonce": ca.URL + "/nonce", "newAccount": ca.URL + "/account", "newOrder": ca.URL + "/order",
+			"meta": map[string]bool{"externalAccountRequired": ca.EAB != nil},
+		}
+		if !ca.NoRenewalInfo {
 			dir["renewalInfo"] = ca.URL + "/renewal-info"
 		}
 		reply(dir)
 	case "nonce":
 	case "account":
+		if ca.EAB != nil && !ca.bound(payload) {
+			w.WriteHeader(http.StatusUnauthorized)
+			reply(map[string]string{"type": "urn:ietf:params:acme:error:unauthorized", "detail": "unknown external account"})
+			return
+		}
 		w.Header().Set("Location", ca.URL+"/account/1")
 		w.WriteHeader(http.StatusCreated)
 		reply(map[string]string{"status": "valid"})
@@ -110,8 +123,8 @@ func (ca *fakeCA) serve(w http.ResponseWriter, r *http.Request) {
 			Replaces    string
 		}
 		_ = json.Unmarshal(payload, &req)
-		ca.replaces = append(ca.replaces, req.Replaces)
-		if ca.refuseReplaces && req.Replaces != "" {
+		ca.Replaces = append(ca.Replaces, req.Replaces)
+		if ca.RefuseReplaces && req.Replaces != "" {
 			w.WriteHeader(http.StatusForbidden)
 			reply(map[string]string{"type": "urn:ietf:params:acme:error:unauthorized", "detail": "not your certificate"})
 			return
@@ -131,14 +144,14 @@ func (ca *fakeCA) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Sscan(id, &i)
 		name, wildcard := strings.CutPrefix(ca.names[i], "*.")
 		if base == "challenge" {
-			ca.submitted[id] = true
+			ca.Submitted[id] = true
 			w.Header().Set("Link", fmt.Sprintf(`<%s/authz/%s>;rel="up"`, ca.URL, id))
 		}
 		status := "pending"
-		if ca.submitted[id] {
-			status = ca.authzStatus
+		if ca.Submitted[id] {
+			status = ca.AuthzStatus
 		}
-		challenge := map[string]any{"type": ca.kind, "status": status, "url": ca.URL + "/challenge/" + id, "token": "token" + id}
+		challenge := map[string]any{"type": ca.Kind, "status": status, "url": ca.URL + "/challenge/" + id, "token": "token" + id}
 		if status == "invalid" {
 			challenge["error"] = map[string]string{"type": "urn:ietf:params:acme:error:dns", "detail": "no TXT record"}
 		}
@@ -151,7 +164,7 @@ func (ca *fakeCA) serve(w http.ResponseWriter, r *http.Request) {
 			"challenges": []any{challenge},
 		})
 	case "finalize":
-		ca.finalizeStarted = true
+		ca.FinalizeStarted = true
 		var req struct{ CSR string }
 		_ = json.Unmarshal(payload, &req)
 		der, _ := base64.RawURLEncoding.DecodeString(req.CSR)
@@ -159,53 +172,55 @@ func (ca *fakeCA) serve(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			panic(err)
 		}
-		ca.cert = ca.sign(csr.DNSNames, csr.PublicKey)
+		ca.Cert = ca.Sign(csr.DNSNames, csr.PublicKey)
 		order["status"] = "valid"
 		reply(order)
 	case "cert":
-		_, _ = w.Write(ca.cert)
+		_, _ = w.Write(ca.Cert)
 	case "renewal-info":
-		ca.renewalInfo(w, r)
+		if ca.RenewalInfo == nil {
+			http.NotFound(w, r)
+			return
+		}
+		ca.RenewalInfo(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
 }
 
-func (ca *fakeCA) sign(names []string, pub any) []byte {
+// bound reports whether an account request proves knowledge of an external account's key.
+func (ca *CA) bound(payload []byte) bool {
+	var req struct {
+		ExternalAccountBinding struct{ Protected, Payload, Signature string }
+	}
+	_ = json.Unmarshal(payload, &req)
+	b := req.ExternalAccountBinding
+	header, _ := base64.RawURLEncoding.DecodeString(b.Protected)
+	var h struct{ Kid string }
+	_ = json.Unmarshal(header, &h)
+	key, known := ca.EAB[h.Kid]
+	mac := hmac.New(sha256.New, key)
+	_, _ = io.WriteString(mac, b.Protected+"."+b.Payload)
+	sum, _ := base64.RawURLEncoding.DecodeString(b.Signature)
+	return known && hmac.Equal(sum, mac.Sum(nil))
+}
+
+// Sign returns a certificate for the names in PEM form.
+func (ca *CA) Sign(names []string, pub any) []byte {
 	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
 		SerialNumber: big.NewInt(0x87654321), DNSNames: names,
 		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
-	}, ca.issuer, pub, ca.key)
+	}, ca.issuer, pub, ca.Key)
 	if err != nil {
 		panic(err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-func (ca *fakeCA) request(names ...string) *domain.Certificate {
+// Request returns a certificate to order from this CA.
+func (ca *CA) Request(names ...string) *domain.Certificate {
 	return &domain.Certificate{
 		ProviderKind: domain.ProviderKindACME, ACMEProvider: domain.ACMECustom, CustomACMEURL: ca.URL + "/dir",
 		ChallengeType: domain.ChallengeDNS01, Domains: names,
 	}
-}
-
-type memAccounts struct {
-	mu   sync.Mutex
-	rows map[string][]byte
-}
-
-func (m *memAccounts) GetACMEAccountKeyEnc(ctx context.Context, dir, kid string) (uuid.UUID, []byte, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return uuid.Nil, m.rows[dir+kid], ctx.Err()
-}
-
-func (m *memAccounts) SaveACMEAccountKeyEnc(ctx context.Context, dir, kid string, enc []byte) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.rows == nil {
-		m.rows = map[string][]byte{}
-	}
-	m.rows[dir+kid] = enc
-	return ctx.Err()
 }

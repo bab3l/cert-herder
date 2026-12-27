@@ -8,7 +8,6 @@ import (
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
@@ -28,19 +27,6 @@ type AppData interface {
 	HTTP01Answer(ctx context.Context, token string) (string, bool)
 }
 
-// issuers returns each tenant's ACME issuer. The credentials in the environment belong to whoever runs
-// this installation, so other tenants do not get to order at that account's expense.
-func issuers(cfg config.ACMEConfig, st port.Stores) func(domain.TenantID) port.Issuer {
-	return func(id domain.TenantID) port.Issuer {
-		own := cfg
-		if id != domain.DefaultTenant {
-			own.EABByDirectory = nil
-		}
-		t := st.Tenant(id)
-		return acme.NewIssuer(nil, t.HTTP01Tokens(), t, own)
-	}
-}
-
 // Compose wires manual + ACME services, HTTP handler, and background work.
 // The returned start function runs that work until its context is cancelled; the function it
 // returns then waits for jobs already started.
@@ -48,9 +34,11 @@ func Compose(cfg config.Config, st *sqlstore.Store) (http.Handler, func(context.
 	alog := &audit.Logger{Repo: st}
 	policy := renewal.NewPolicy(cfg.ACME)
 	clk := clock.Real{}
-	acmeSvc := &acmesvc.Service{Store: st, Issuer: issuers(cfg.ACME, st), Audit: alog, Clock: clk, StaleAfter: policy.StaleAfter}
+	acmeSvc := &acmesvc.Service{Store: st, Issuer: newIssuers(cfg.ACME, st).build, Audit: alog, Clock: clk, StaleAfter: policy.StaleAfter}
 	worker := jobs.NewWorker(st, acmeSvc.JobHandlers(policy.DefaultLead))
 	acmeSvc.Wake = worker.Wake
+	advisor := &renewal.Advisor{Repo: st, Store: st, CA: &acme.Issuer{UserAgent: cfg.ACME.UserAgent}, Interval: cfg.ACME.RenewalPollInterval, Clock: clk}
+	acmeSvc.Advise = advisor.Wake
 	h := NewHandler(cfg, st, alog, acmeSvc, policy)
 	start := func(ctx context.Context) func() {
 		var wg sync.WaitGroup
@@ -66,6 +54,7 @@ func Compose(cfg config.Config, st *sqlstore.Store) (http.Handler, func(context.
 				Clock:  clk,
 			}).Run(ctx)
 		})
+		wg.Go(func() { advisor.Run(ctx) })
 		return wg.Wait
 	}
 	return h, start

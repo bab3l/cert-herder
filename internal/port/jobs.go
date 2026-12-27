@@ -26,11 +26,22 @@ type JobQueue interface {
 	ListJobs(ctx context.Context, subjectID uuid.UUID) ([]domain.Job, error)
 }
 
+// JobClaim says which job a worker wants, and until when it locks it.
+type JobClaim struct {
+	// Delivery asks for a delivery, and otherwise for any other kind. See [domain.JobKind.IsDelivery].
+	Delivery bool
+	// Skip, if set, reports whether to leave out a tenant's jobs.
+	Skip       func(domain.TenantID) bool
+	LockedBy   string
+	Now, Until time.Time
+}
+
 // JobRunner is what the worker needs. It covers all tenants; each job names its own.
 type JobRunner interface {
-	// ClaimJob locks the next runnable job until the given time, or returns nil. A job whose
-	// lock has expired is runnable, because its worker must have died.
-	ClaimJob(ctx context.Context, lockedBy string, now, until time.Time) (*domain.Job, error)
+	// ClaimJob locks the next runnable job, or returns nil. Tenants take turns: the one with the fewest
+	// running jobs of the same sort comes first. A job whose lock has expired is runnable, because its
+	// worker must have died.
+	ClaimJob(ctx context.Context, c JobClaim) (*domain.Job, error)
 	// ExtendJob and ReleaseJob return false if the job is no longer locked by j.LockedBy.
 	ExtendJob(ctx context.Context, j *domain.Job, until time.Time) (bool, error)
 	// ReleaseJob unlocks the job and stores its state, attempts, run time and error.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/provider/acme/acmetest"
 )
 
 func TestIssuer_RenewalWindow(t *testing.T) {
@@ -41,9 +42,9 @@ func TestIssuer_RenewalWindow(t *testing.T) {
 		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ca := newFakeCA(t)
-			ca.renewalInfo = tc.answer
-			leaf := ca.sign([]string{"example.com"}, ca.key.Public())
+			ca := acmetest.New(t)
+			ca.RenewalInfo = tc.answer
+			leaf := ca.Sign([]string{"example.com"}, ca.Key.Public())
 			got, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", leaf, nil)
 			if tc.checkIn == 0 {
 				if err == nil || got != nil {
@@ -73,9 +74,9 @@ func TestIssuer_RenewalWindow(t *testing.T) {
 }
 
 func TestIssuer_RenewalWindow_notOffered(t *testing.T) {
-	ca := newFakeCA(t)
-	ca.noRenewalInfo = true
-	leaf := ca.sign([]string{"example.com"}, ca.key.Public())
+	ca := acmetest.New(t)
+	ca.NoRenewalInfo = true
+	leaf := ca.Sign([]string{"example.com"}, ca.Key.Public())
 	got, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", leaf, nil)
 	if got != nil || err != nil {
 		t.Fatalf("got %+v %v", got, err)
@@ -83,7 +84,7 @@ func TestIssuer_RenewalWindow_notOffered(t *testing.T) {
 	if _, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", []byte("junk"), nil); err == nil {
 		t.Error("junk certificate accepted")
 	}
-	ca.hang = "/dir"
+	ca.Hang = "/dir"
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := (&Issuer{}).RenewalWindow(ctx, ca.URL+"/dir", leaf, nil); !errors.Is(err, context.DeadlineExceeded) {
@@ -98,9 +99,9 @@ func TestIssuer_RenewalWindow_refusesRedirectToHTTP(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"suggestedWindow":{"start":"2027-01-01T00:00:00Z","end":"2027-01-02T00:00:00Z"}}`)
 	}))
 	defer plain.Close()
-	ca := newFakeCA(t)
-	ca.renewalInfo = func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, plain.URL, http.StatusFound) }
-	got, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", ca.sign([]string{"example.com"}, ca.key.Public()), nil)
+	ca := acmetest.New(t)
+	ca.RenewalInfo = func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, plain.URL, http.StatusFound) }
+	got, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", ca.Sign([]string{"example.com"}, ca.Key.Public()), nil)
 	if err == nil || asked || !strings.Contains(err.Error(), "HTTPS is required") {
 		t.Fatalf("got %+v %v, plain server asked: %v", got, err, asked)
 	}

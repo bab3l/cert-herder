@@ -64,8 +64,19 @@ Each API key has a role:
 Create keys in the web interface, or a consumer's key with `POST /api/v1/credentials`. Everyone who
 can log in to the web interface is an administrator. Every private key download is audited.
 
-The API also manages consumers, profiles, issuers, DNS zones and destinations. Issuing does not use
-them yet, apart from the names a consumer or profile permits.
+## Issuers, profiles and DNS zones
+
+A certificate either names an ACME CA itself or has an `issuer_id`. A configured issuer has its own
+directory, contact and external account, and does not use the `CERT_HERDER_ACME_*` settings for them.
+
+A profile sets the type of new private keys, whether a renewal keeps the key, and when to renew. The
+lifetime is up to the CA. Unless a certificate or profile says how long before expiry to renew, the
+CA's suggestion (ACME Renewal Information) decides, or else 30 days or a third of the lifetime,
+whichever is shorter.
+
+The dns-01 challenge needs a DNS zone in Route 53: see [docs/route53.md](docs/route53.md).
+
+Consumers restrict who gets which names. Nothing is delivered to destinations yet.
 
 ## Settings
 

@@ -12,6 +12,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/jobs"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 func TestService_jobs(t *testing.T) {
@@ -108,7 +109,7 @@ func TestService_Enqueue_rejects(t *testing.T) {
 	if _, err := s.Enqueue(t.Context(), domain.DefaultTenant, id, domain.JobCertIssue); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ClaimJob(t.Context(), "w", now.Add(time.Second), now.Add(time.Minute)); err != nil {
+	if _, err := st.ClaimJob(t.Context(), port.JobClaim{LockedBy: "w", Now: now.Add(time.Second), Until: now.Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Enqueue(t.Context(), domain.DefaultTenant, id, domain.JobCertRenew); !errors.Is(err, ErrInProgress) {

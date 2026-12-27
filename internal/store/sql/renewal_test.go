@@ -1,14 +1,92 @@
 package sqlstore
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 func TestStore_renewalLock(t *testing.T) {
 	checkRenewalLock(t, openTestDB(t))
+}
+
+func TestStore_renewalCandidates(t *testing.T) {
+	checkRenewalCandidates(t, openTestDB(t))
+}
+
+// checkRenewalCandidates also covers a certificate that was imported and then given an issuer.
+func checkRenewalCandidates(t *testing.T, s testStore) {
+	t.Helper()
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	lead := 1000
+	profile := &domain.Profile{Name: "renewal", NamePatterns: []string{"**"}, RenewalLeadSeconds: &lead}
+	must(s.CreateProfile(ctx, profile))
+	issuer := &domain.Issuer{Name: "renewal", Type: domain.IssuerACME, Config: []byte(`{}`)}
+	must(s.CreateIssuer(ctx, issuer))
+	cert := &domain.Certificate{
+		Name: "candidate", ProviderKind: domain.ProviderKindManual, Domains: []string{"candidate.test"}, Source: domain.SourceImported,
+		Status: domain.StatusDraft, RenewalEnabled: true, KeyExposed: true,
+	}
+	must(s.CreateCertificate(ctx, cert))
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	version := func(newKey bool) *domain.CertificateVersion {
+		t.Helper()
+		v := &domain.CertificateVersion{CertificateID: cert.ID, NotBefore: now, NotAfter: now.Add(time.Hour), NewKey: newKey}
+		must(s.InsertCertificateVersion(ctx, v))
+		return v
+	}
+	exposed := func() bool {
+		t.Helper()
+		got, err := s.GetCertificate(ctx, cert.ID)
+		must(err)
+		return got.KeyExposed
+	}
+	version(false)
+	latest := version(false)
+	if !exposed() {
+		t.Error("the mark was cleared by a version with the old key")
+	}
+	candidate := func() *domain.RenewalCandidate {
+		t.Helper()
+		rows, err := s.ListRenewalCandidates(ctx)
+		must(err)
+		for _, r := range rows {
+			if r.CertificateID == cert.ID {
+				return &r
+			}
+		}
+		return nil
+	}
+	if candidate() != nil {
+		t.Error("a manual certificate is a candidate")
+	}
+	cert.ProviderKind, cert.ProfileID, cert.IssuerID = domain.ProviderKindACME, &profile.ID, &issuer.ID
+	must(s.UpdateCertificate(ctx, cert))
+	check := now.Add(time.Minute)
+	must(s.SetVersionRenewAfter(ctx, latest.ID, &now, &check))
+	got := candidate()
+	if got == nil || got.VersionID != latest.ID || got.VersionProvider != "" || got.IssuerID == nil || *got.IssuerID != issuer.ID ||
+		got.ProfileLeadSeconds == nil || *got.ProfileLeadSeconds != lead || got.RenewalLeadSeconds != nil ||
+		got.RenewAfter == nil || !got.RenewAfter.Equal(now) || got.RenewCheckAt == nil || !got.RenewCheckAt.Equal(check) {
+		t.Fatalf("got %+v", got)
+	}
+	version(true)
+	if exposed() {
+		t.Error("still marked after a version with a new key")
+	}
+	// This update is based on the time before, when the key was exposed.
+	if err := s.UpdateCertificate(ctx, cert); !errors.Is(err, port.ErrChanged) {
+		t.Errorf("outdated update: %v", err)
+	}
 }
 
 // checkRenewalLock runs against every supported database.

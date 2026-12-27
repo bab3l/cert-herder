@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -57,6 +58,31 @@ func TestSecrets_areNeverPrinted(t *testing.T) {
 	for _, s := range []string{log.String(), string(b), fmt.Sprintf("%v %+v %#v %s", i, i, i, i.Secrets)} {
 		if strings.Contains(s, "hush") {
 			t.Errorf("printed %s", s)
+		}
+	}
+}
+
+func TestCheckIssuer(t *testing.T) {
+	acme, manual := Certificate{ProviderKind: ProviderKindACME}, Certificate{ProviderKind: ProviderKindManual}
+	client, both := &Profile{Name: "mtls", Usage: UsageClient}, &Profile{Usage: UsageBoth}
+	for name, tc := range map[string]struct {
+		cert    Certificate
+		profile *Profile
+		issuer  *Issuer
+		want    string
+	}{
+		"own settings":     {acme, nil, nil, ""},
+		"configured":       {acme, both, &Issuer{Type: IssuerACME}, ""},
+		"client, own":      {acme, client, nil, "client certificates"},
+		"client":           {acme, client, &Issuer{Type: IssuerACME}, "client certificates"},
+		"manual client":    {manual, client, nil, ""},
+		"not built yet":    {acme, nil, &Issuer{Name: "ca", Type: IssuerBuiltin}, "issuer ca has the type builtin"},
+		"unused by manual": {manual, nil, &Issuer{Type: IssuerVaultPKI}, ""},
+	} {
+		err := CheckIssuer(&tc.cert, tc.profile, tc.issuer)
+		var invalid InvalidError
+		if (err == nil) != (tc.want == "") || err != nil && (!errors.As(err, &invalid) || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: got %v", name, err)
 		}
 	}
 }

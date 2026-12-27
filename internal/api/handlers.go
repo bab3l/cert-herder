@@ -42,6 +42,8 @@ type call struct {
 	w      http.ResponseWriter
 	caller domain.Principal
 	store  port.TenantStore
+	// onBehalfOf is the tenant that store belongs to, if that is not the caller's own. See inTenant.
+	onBehalfOf domain.TenantID
 }
 
 type route struct {
@@ -89,6 +91,7 @@ func (h *Handlers) Routes() chi.Router {
 	routes = append(routes, issuers.routes(h, "/issuers")...)
 	routes = append(routes, zones.routes(h, "/dns-zones")...)
 	routes = append(routes, destinations.routes(h, "/destinations")...)
+	routes = append(routes, h.tenantZoneRoutes()...)
 
 	r := chi.NewRouter()
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { apierr.Write(w, apierr.ErrNotFound) })
@@ -139,8 +142,6 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 		return apierr.New(http.StatusConflict, "in_progress", err.Error())
 	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
-	case errors.Is(err, acmesvc.ErrIssuerUnsupported):
-		return apierr.New(http.StatusNotImplemented, "not_implemented", err.Error())
 	}
 	slog.ErrorContext(r.Context(), "API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	return apierr.ErrInternal

@@ -28,7 +28,7 @@ func testSolver(t *testing.T, fake *route53test.Server, zones []Route53Zone, res
 	}
 	s.pollMin, s.pollMax = 5*time.Millisecond, 10*time.Millisecond
 	real := apiPace
-	apiPace = &pacer{interval: time.Millisecond}
+	apiPace = newPacer(time.Millisecond)
 	t.Cleanup(func() { apiPace = real })
 	return s
 }
@@ -587,5 +587,33 @@ func TestWithPort(t *testing.T) {
 	want := []string{"1.1.1.1:53", "9.9.9.9:5353", "[2606:4700::1111]:53", "[2606:4700::1111]:53"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestPacer(t *testing.T) {
+	const interval = 100 * time.Millisecond
+	p := newPacer(interval)
+	start := time.Now()
+	if err := p.wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithTimeout(t.Context(), interval/10)
+	defer cancel()
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			if err := p.wait(cancelled); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("got %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	for range 2 {
+		if err := p.wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Since(start); d < 2*interval || d > 10*interval {
+		t.Errorf("three requests took %s; those that gave up must not count", d)
 	}
 }

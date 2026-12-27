@@ -153,7 +153,8 @@ func (h *Handlers) apply(c *call, in certificateInput, cert *domain.Certificate)
 			return err
 		}
 	}
-	policy := !sameID(in.ConsumerID, cert.ConsumerID) || !sameID(in.ProfileID, cert.ProfileID) || !sameID(in.IssuerID, cert.IssuerID)
+	policy := !sameID(in.ConsumerID, cert.ConsumerID) || !sameID(in.ProfileID, cert.ProfileID) || !sameID(in.IssuerID, cert.IssuerID) ||
+		in.ProviderKind != string(cert.ProviderKind)
 	if cert.ID == uuid.Nil || !slices.Equal(in.Domains, cert.Domains) {
 		var err error
 		if domains, err = domain.NormalizeNames(in.Domains); err != nil {

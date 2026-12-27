@@ -27,7 +27,7 @@ func (h *hookIssuer) Issue(ctx context.Context, req *domain.Certificate) (*port.
 	return h.fakeIssuer.Issue(ctx, req)
 }
 
-func (h *hookIssuer) Renew(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
+func (h *hookIssuer) RenewReplacing(ctx context.Context, req *domain.Certificate, _ []byte) (*port.IssuedCertificate, error) {
 	return h.Issue(ctx, req)
 }
 

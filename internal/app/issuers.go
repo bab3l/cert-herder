@@ -1,0 +1,100 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+
+	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/dns"
+	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/provider/acme"
+	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+)
+
+// issuers makes the issuer for each order.
+type issuers struct {
+	cfg    config.ACMEConfig
+	stores port.Stores
+	aws    func(context.Context) (aws.Config, error)
+}
+
+func newIssuers(cfg config.ACMEConfig, stores port.Stores) *issuers {
+	return &issuers{cfg: cfg, stores: stores, aws: awsOnce()}
+}
+
+// awsOnce loads the AWS configuration when it is first needed, so that the service runs without one.
+func awsOnce() func(context.Context) (aws.Config, error) {
+	var mu sync.Mutex
+	var loaded *aws.Config
+	return func(ctx context.Context) (aws.Config, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if loaded == nil {
+			cfg, err := awsconfig.LoadDefaultConfig(ctx)
+			if err != nil {
+				return aws.Config{}, fmt.Errorf("load the AWS configuration: %w", err)
+			}
+			loaded = &cfg
+		}
+		return *loaded, nil
+	}
+}
+
+func (b *issuers) build(ctx context.Context, o acmesvc.Order) (port.Issuer, error) {
+	cert := o.Certificate
+	store := b.stores.Tenant(cert.TenantID)
+	iss := acme.NewIssuer(nil, store.HTTP01Tokens(), store, b.cfg)
+	iss.KeyType, iss.Key = o.KeyType, o.Key
+	if cert.TenantID != domain.DefaultTenant {
+		// The credentials in the environment belong to whoever runs this installation, so other tenants do
+		// not get to order at that account's expense.
+		iss.EABByDir = nil
+	}
+	if o.Issuer != nil {
+		c, err := o.Issuer.ACMEConfig()
+		if err != nil {
+			return nil, err
+		}
+		iss.Directory, iss.Email, iss.EABByDir = c.DirectoryURL, c.ContactEmail, nil
+		if c.EABKeyID != "" {
+			iss.EABByDir = map[string]config.EABCredentials{
+				c.DirectoryURL: {Kid: c.EABKeyID, HMACKeyBase64: o.Issuer.Secrets[domain.SecretEABHMAC]},
+			}
+		}
+	}
+	if cert.ChallengeType == domain.ChallengeHTTP01 {
+		return iss, nil
+	}
+	solver, err := b.solver(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	iss.DNS = solver
+	return iss, nil
+}
+
+// solver writes dns-01 records in the tenant's zones as they are now.
+func (b *issuers) solver(ctx context.Context, store port.InventoryRepository) (port.DNS01Solver, error) {
+	list, err := store.ListDNSZones(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return nil, errors.New("dns-01 needs a DNS zone that contains the certificate's names, and none is configured")
+	}
+	zones := make([]dns.Route53Zone, len(list))
+	for i, z := range list {
+		zones[i] = dns.Route53Zone{Domain: z.Domain, HostedZoneID: z.HostedZoneID, Region: z.Region, RoleARN: z.RoleARN}
+	}
+	cfg, err := b.aws(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return dns.NewRoute53Solver(cfg, zones)
+}

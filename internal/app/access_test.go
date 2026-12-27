@@ -16,9 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
-	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/provider/acme"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
@@ -57,6 +55,9 @@ var roles = map[string]string{
 	"GET /api/v1/credentials": "a", "POST /api/v1/credentials": "a",
 	"POST /api/v1/credentials/{id}/revoke": "a", "DELETE /api/v1/credentials/{id}": "a",
 	"GET /api/v1/tenants": "a", "POST /api/v1/tenants": "a", "POST /api/v1/tenants/{id}/credentials": "a",
+	"GET /api/v1/tenants/{id}/dns-zones": "a", "POST /api/v1/tenants/{id}/dns-zones": "a",
+	"GET /api/v1/tenants/{id}/dns-zones/{zone_id}": "a", "PATCH /api/v1/tenants/{id}/dns-zones/{zone_id}": "a",
+	"DELETE /api/v1/tenants/{id}/dns-zones/{zone_id}": "a",
 }
 
 // checkOnce remembers valid keys, because checking one is slow on purpose.
@@ -180,7 +181,7 @@ func (o objects) fill(route string) string {
 			path = strings.Replace(path, "{id}", id, 1)
 		}
 	}
-	return method + " " + strings.Replace(path, "{version_id}", o.ids["version"], 1)
+	return method + " " + strings.NewReplacer("{version_id}", o.ids["version"], "{zone_id}", o.ids["/api/v1/dns-zones"]).Replace(path)
 }
 
 // populate creates one of everything in a tenant, the certificate belonging to the consumer.
@@ -195,7 +196,9 @@ func (f *accessFixture) populate(tenant domain.TenantID, name string) objects {
 	}
 	profile := add("/profiles", `{"name":"`+name+`","usage":"server","key_type":"ec256","name_patterns":["**"]}`)
 	issuer := add("/issuers", `{"name":"`+name+`","type":"acme","config":{"directory_url":"https://ca.test/dir"}}`)
-	add("/dns-zones", `{"provider":"route53","domain":"`+name+`.test","hosted_zone_id":"Z1"}`)
+	zone := `{"provider":"route53","domain":"` + name + `.test","hosted_zone_id":"Z1"}`
+	o.bodies["/api/v1/dns-zones"] = zone
+	o.ids["/api/v1/dns-zones"] = f.create(f.key(domain.DefaultTenant, domain.RoleAdmin, nil), "/tenants/"+string(tenant)+"/dns-zones", zone)
 	dest := add("/destinations", `{"name":"`+name+`","type":"vault_kv","config":{"address":"https://vault.test","mount":"kv",`+
 		`"path_template":"{name}","auth":{"method":"token"}},"secrets":{"token":"t"}}`)
 	consumer := add("/consumers", `{"name":"`+name+`","name_patterns":["**"],"profile_ids":["`+profile+`"],"issuer_ids":["`+issuer+`"]}`)
@@ -279,6 +282,9 @@ func TestAccess_tenantsAreIsolated(t *testing.T) {
 			if route == "POST /api/v1/tenants" {
 				body, want = `{"name":"c"}`, http.StatusNotFound
 			}
+			if route == "POST /api/v1/dns-zones" {
+				want = http.StatusForbidden
+			}
 			if body == "" {
 				t.Errorf("%s: the test has no body for this route", route)
 				continue
@@ -359,7 +365,7 @@ func TestAccess_roles(t *testing.T) {
 		if !strings.Contains(route, "/api/") {
 			continue
 		}
-		filled := strings.NewReplacer("{id}", uuid.NewString(), "{version_id}", uuid.NewString()).Replace(route)
+		filled := strings.NewReplacer("{id}", uuid.NewString(), "{version_id}", uuid.NewString(), "{zone_id}", uuid.NewString()).Replace(route)
 		if w := f.do("", filled, ""); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s without a key: %d", route, w.Code)
 		}
@@ -405,21 +411,6 @@ func TestAccess_consumerSeesOnlyItsCertificates(t *testing.T) {
 	}
 }
 
-// The CA account in the environment is paid for by whoever runs this installation.
-func TestIssuers_environmentAccountIsForTheDefaultTenant(t *testing.T) {
-	_, st, cleanup := testAppDeps(t)
-	defer cleanup()
-	get := issuers(config.ACMEConfig{EABByDirectory: map[string]config.EABCredentials{"https://ca.test": {Kid: "k"}}}, st)
-	for _, tc := range []struct {
-		tenant domain.TenantID
-		want   int
-	}{{domain.DefaultTenant, 1}, {"other", 0}, {domain.DefaultTenant, 1}} {
-		if got := get(tc.tenant).(*acme.Issuer).EABByDir; len(got) != tc.want {
-			t.Errorf("%s: %v", tc.tenant, got)
-		}
-	}
-}
-
 func TestAccess_newTenantAdministrator(t *testing.T) {
 	f := newAccessFixture(t)
 	admin := f.key(domain.DefaultTenant, domain.RoleAdmin, nil)
@@ -436,5 +427,54 @@ func TestAccess_newTenantAdministrator(t *testing.T) {
 	f.create(out.Key, "/certificates", `{"name":"x","provider_kind":"manual","domains":["x.test"]}`)
 	if list := f.do(admin, "GET /api/v1/certificates", "").Body.String(); strings.TrimSpace(list) != "[]" {
 		t.Fatalf("default tenant sees %s", list)
+	}
+}
+
+func TestAccess_zonesAreChosenByTheDefaultTenant(t *testing.T) {
+	f := newAccessFixture(t)
+	admin := f.key(domain.DefaultTenant, domain.RoleAdmin, nil)
+	team, other := f.tenant("team"), f.tenant("other")
+	own := f.key(team, domain.RoleAdmin, nil)
+	const zone = `{"provider":"route53","domain":"team.test","hosted_zone_id":"Z1","role_arn":"arn:aws:iam::123456789012:role/dns"}`
+	expect := func(key, route, body string, status int, text string) string {
+		t.Helper()
+		w := f.do(key, route, body)
+		if w.Code != status || !strings.Contains(w.Body.String(), text) {
+			t.Fatalf("%s: status %d, want %d with %q: %s", route, w.Code, status, text, w.Body)
+		}
+		return w.Body.String()
+	}
+	base := "/api/v1/tenants/" + string(team) + "/dns-zones"
+	expect(own, "POST /api/v1/dns-zones", zone, http.StatusForbidden, "administrator of the default tenant")
+	id := f.create(admin, "/tenants/"+string(team)+"/dns-zones", zone)
+	expect(own, "PATCH /api/v1/dns-zones/"+id, `{"hosted_zone_id":"Z2"}`, http.StatusForbidden, "administrator of the default tenant")
+	expect(own, "GET /api/v1/dns-zones/"+id, "", http.StatusOK, `"hosted_zone_id":"Z1"`)
+	expect(own, "GET "+base, "", http.StatusNotFound, "not_found")
+	expect(admin, "GET "+base, "", http.StatusOK, id)
+	expect(admin, "PATCH "+base+"/"+id, `{"hosted_zone_id":"Z3"}`, http.StatusOK, `"hosted_zone_id":"Z3"`)
+	expect(admin, "GET "+base+"/"+id, "", http.StatusOK, `"hosted_zone_id":"Z3"`)
+	// The zone is in no other tenant, not even the administrator's own.
+	expect(admin, "GET /api/v1/dns-zones", "", http.StatusOK, "[]")
+	expect(admin, "GET /api/v1/tenants/"+string(other)+"/dns-zones", "", http.StatusOK, "[]")
+	expect(admin, "DELETE /api/v1/tenants/"+string(other)+"/dns-zones/"+id, "", http.StatusNotFound, "")
+	expect(admin, "POST /api/v1/tenants/none/dns-zones", zone, http.StatusNotFound, "")
+	expect(own, "DELETE /api/v1/dns-zones/"+id, "", http.StatusNoContent, "")
+	second := f.create(admin, "/tenants/"+string(team)+"/dns-zones", zone)
+	expect(admin, "DELETE "+base+"/"+second, "", http.StatusNoContent, "")
+
+	for tenant, want := range map[domain.TenantID]int{team: 5, domain.DefaultTenant: 4} { // the tenant deleted one itself
+		events, err := f.st.ListRecent(t.Context(), tenant, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range events {
+			if e.ResourceType == "dns_zone" {
+				n++
+			}
+		}
+		if n != want {
+			t.Errorf("%d audit events in tenant %s, want %d", n, tenant, want)
+		}
 	}
 }

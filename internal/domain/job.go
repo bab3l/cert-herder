@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,10 @@ const (
 	// JobDeliveryCheck looks whether a destination still holds what was delivered.
 	JobDeliveryCheck JobKind = "delivery.check"
 )
+
+// IsDelivery reports whether the job delivers certificates. Deliveries take seconds and issuing can take
+// many minutes, so each has its own workers.
+func (k JobKind) IsDelivery() bool { return strings.HasPrefix(string(k), "delivery.") }
 
 // JobState is the lifecycle state of a job. A job waiting to be retried is queued.
 type JobState string

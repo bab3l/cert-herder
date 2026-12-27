@@ -40,7 +40,7 @@ func (f *fakeIssuer) Issue(ctx context.Context, req *domain.Certificate) (*port.
 	return f.issued, nil
 }
 
-func (f *fakeIssuer) Renew(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
+func (f *fakeIssuer) RenewReplacing(ctx context.Context, req *domain.Certificate, _ []byte) (*port.IssuedCertificate, error) {
 	return f.Issue(ctx, req)
 }
 
@@ -78,8 +78,8 @@ type testStore struct {
 	port.TenantStore
 }
 
-func perTenant(i port.Issuer) func(domain.TenantID) port.Issuer {
-	return func(domain.TenantID) port.Issuer { return i }
+func perTenant(i port.Issuer) func(context.Context, Order) (port.Issuer, error) {
+	return func(context.Context, Order) (port.Issuer, error) { return i, nil }
 }
 
 func testSQLiteStore(t *testing.T) (testStore, func()) {

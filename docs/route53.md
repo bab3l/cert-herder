@@ -4,6 +4,24 @@ cert-herder proves control of a name by adding a TXT record named `_acme-challen
 hosted zone, and removes it afterwards. Of the configured zones, it uses the longest one that
 contains the name.
 
+## Setting up a zone
+
+    curl -H "X-API-Key: $KEY" https://certs.example.com/api/v1/dns-zones \
+      -d '{"provider": "route53", "domain": "example.com", "hosted_zone_id": "Z0123456789ABCDEFGHIJ"}'
+
+Optional fields are `role_arn`, a role to assume for this zone, and `region`. Then create
+certificates with `"challenge_type": "dns-01"`. Without a zone that contains the name, issuing
+fails and says so.
+
+cert-herder's own identity comes from the usual AWS sources: environment variables such as
+`AWS_ACCESS_KEY_ID`, the shared configuration files, or the role of the container or machine. They
+are read when the first dns-01 certificate is ordered, so the service also starts without them.
+Restart it after changing them.
+
+Every zone is used with that same identity, so only an administrator of the default tenant may
+choose hosted zones and roles. For another tenant, create and change zones at
+`/api/v1/tenants/{id}/dns-zones`. That tenant's own administrators can only read and delete them.
+
 ## Permissions
 
 Give the role or user this policy, with your own hosted zone ID. Nothing else is needed.
