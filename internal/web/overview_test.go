@@ -1,11 +1,13 @@
 package web
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/a-h/templ"
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
@@ -58,7 +60,7 @@ func TestAssess(t *testing.T) {
 		"never":   {func(o *domain.CertificateOverview) { o.VersionID = uuid.Nil; o.NotAfter = time.Time{} }, "Not issued", neutral, issueWaiting, "once a certificate has been issued"},
 		"undelivered": {func(o *domain.CertificateOverview) {
 			o.Undelivered = []domain.Undelivered{{DestinationID: vault, State: domain.DeliveryPending}}
-		}, "Not issued", neutral, issueWaiting, ""},
+		}, "Being delivered", neutral, issueWaiting, ""},
 		"refused": {func(o *domain.CertificateOverview) {
 			o.Undelivered = []domain.Undelivered{{DestinationID: vault, State: domain.DeliveryFailed, LastError: "no"}}
 		}, "Not delivered", bad, issueDelivery, ""},
@@ -76,6 +78,32 @@ func TestAssess(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOverview_technicalTexts(t *testing.T) {
+	s := newSite(t)
+	f := s.fill()
+	const answer = "<403> from https://vault.test/v1/kv: permission denied"
+	d, err := s.data.GetDestination(t.Context(), uuid.MustParse(f.destination))
+	s.must(err)
+	s.must(s.data.SaveDelivery(t.Context(), &domain.Delivery{
+		VersionID: uuid.MustParse(f.version), DestinationID: d.ID, State: domain.DeliveryFailed, LastError: answer, Path: "site", DestinationRevision: d.Revision,
+	}))
+	s.contains(s.get("/"), "<p>vault did not accept it.</p><details><summary>Technical details</summary><p class=\"error\">&lt;403&gt; from https://vault.test/v1/kv: permission denied.</p></details>")
+	s.contains(s.get("/web/certificates/"+f.cert), "vault did not accept it.")
+	// Long names break after dots, and are still escaped.
+	if got := string(mustRender(t, dotted("<b>.example.com"))); got != "&lt;b&gt;.<wbr>example.<wbr>com" {
+		t.Error(got)
+	}
+}
+
+func mustRender(t *testing.T, c templ.Component) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := c.Render(t.Context(), &b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
 }
 
 func (s *site) manyCertificates(n int) {

@@ -1,15 +1,19 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
@@ -78,7 +82,7 @@ func TestPages_haveNoSecretsAndNoInlineCode(t *testing.T) {
 	// Forms that were refused are pages too.
 	pages["issuer again"] = s.post(400, "/web/issuers", "name", "x y", "config.directory_url", "https://ca.test", "secrets.eab_hmac", "typed-secret").Body.String()
 	s.contains(pages["issuer again"], "https://ca.test", "x y", "Enter the secret again")
-	pages["destination again"] = s.post(400, "/web/destinations/"+f.destination, "name", "x y", "secret", "typed-secret").Body.String()
+	pages["destination again"] = s.save(400, "/web/destinations/"+f.destination, "name", "x y", "secret", "typed-secret").Body.String()
 	pages["import again"] = s.post(400, "/web/certificates/import", "name", "x y", "pem", "typed-secret", "password", "typed-secret").Body.String()
 	inline := regexp.MustCompile(`(?i)<style|\sstyle=|\son[a-z]+=|<script[^>]*></script[^>]*>|javascript:|hx-on|hx-vals|hx-headers`)
 	script := `<script src="` + htmxFile + `" defer></script>`
@@ -278,5 +282,62 @@ func TestServe_withoutPrincipal(t *testing.T) {
 	s.direct.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("status %d", w.Code)
+	}
+}
+
+func TestMount_hostWithoutLogin(t *testing.T) {
+	s := newSite(t)
+	s.h.AuthCfg.Mode, s.h.Session = "disabled", nil
+	r := chi.NewRouter()
+	s.h.Mount(r)
+	for host, want := range map[string]int{
+		"localhost": 200, "LOCALHOST:8080": 200, "127.0.0.1:8080": 200, "127.8.0.1": 200, "[::1]:8080": 200, "[::1]": 200, "certs.test": 200, "Certs.test:8443": 200,
+		"evil.example": 403, "evil.example:8080": 403, "localhost.evil.example": 403, "certs.test.evil.example": 403, "192.168.1.2": 403, "": 403,
+	} {
+		get := httptest.NewRequest(http.MethodGet, "/web/api-keys", nil)
+		post := formRequest("/web/api-keys", url.Values{"name": {"k"}, "role": {"admin"}, "expires_at": {"2099-01-01T00:00"}})
+		post.Header.Set("Origin", "http://"+host)
+		for _, req := range []*http.Request{get, post} {
+			req.Host = host
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Errorf("%s with host %q: status %d, want %d", req.Method, host, w.Code, want)
+			}
+		}
+	}
+}
+
+type untouched struct{ testing.TB }
+
+func (u untouched) Read([]byte) (int, error) {
+	u.Error("the body was read")
+	return 0, io.EOF
+}
+
+func TestForms_stayInMemory(t *testing.T) {
+	s := newSite(t)
+	f := s.fill()
+	for _, path := range []string{"/", "/web/issuers", "/web/certificates/" + f.cert + "/versions/" + f.version + "/download?part=chain"} {
+		r := httptest.NewRequest(http.MethodGet, path, untouched{t})
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+		s.send(r)
+	}
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	s.upload(400, "/web/certificates/import", map[string][]byte{"big.pem": bytes.Repeat([]byte("k"), maxFiles+maxForm-1000)})
+	s.upload(413, "/web/certificates/import", map[string][]byte{"big.pem": bytes.Repeat([]byte("k"), maxFiles+maxForm)})
+	if files, err := os.ReadDir(dir); err != nil || len(files) > 0 {
+		t.Errorf("temporary files: %v %v", files, err)
+	}
+}
+
+func TestLogin_longName(t *testing.T) {
+	s := newSite(t)
+	w := s.with(nil, formRequest("/web/login", url.Values{"username": {strings.Repeat("é", 10_000)}, "password": {"x"}}))
+	events, err := s.st.ListRecent(t.Context(), domain.DefaultTenant, 10)
+	s.must(err)
+	if w.Code != http.StatusUnauthorized || len(events) != 1 || len(events[0].Actor) > 210 {
+		t.Errorf("%d, %d events", w.Code, len(events))
 	}
 }

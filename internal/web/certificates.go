@@ -272,6 +272,7 @@ func (c *certificate) values() map[string][]string {
 	v := map[string][]string{
 		"name": {c.Name}, "domains": {strings.Join(c.Domains, "\n")}, "profile_id": {c.ProfileID}, "consumer_id": {c.ConsumerID},
 		"challenge_type": {c.ChallengeType}, "destination_ids": c.DestinationIDs,
+		"revision": {strconv.FormatInt(c.Revision, 10)},
 	}
 	switch {
 	case c.manual():
@@ -294,8 +295,8 @@ func (c *certificate) values() map[string][]string {
 const (
 	inputTime   = "2006-01-02T15:04"
 	daySeconds  = 24 * 60 * 60
-	maxDays     = 100 * 365
-	badDays     = domain.InvalidError("Enter a number of days, such as 30.")
+	maxDays     = 10 * 365 // as in the API
+	badDays     = domain.InvalidError("Enter a number of days above 0 and up to 3650, such as 30, or leave the field empty.")
 	badTimeText = domain.InvalidError("Enter the time as YYYY-MM-DDTHH:MM, in UTC.")
 )
 
@@ -313,10 +314,10 @@ func fromDays(s string) (*int, error) {
 		return nil, nil
 	}
 	d, err := strconv.ParseFloat(s, 64)
-	if err != nil || !(d >= 0 && d <= maxDays) {
+	if err != nil || !(d > 0 && d <= maxDays) {
 		return nil, badDays
 	}
-	n := int(math.Round(d * daySeconds))
+	n := max(1, int(math.Round(d*daySeconds)))
 	return &n, nil
 }
 
@@ -369,6 +370,9 @@ func (c *call) certificateInput(old *certificate) (map[string]any, error) {
 	} else {
 		return nil, domain.InvalidError("Choose where the certificate comes from.")
 	}
+	if old != nil {
+		in["revision"] = c.revision()
+	}
 	lead, err := fromDays(c.PostFormValue("lead_days"))
 	if err != nil {
 		return nil, err
@@ -415,11 +419,36 @@ func updateCertificate(c *call) error {
 	if err == nil {
 		err = c.api(http.MethodPatch, "/certificates/"+cert.ID, in, nil)
 	}
+	if outdated(err) {
+		return c.certificateConflict()
+	}
 	if err != nil {
 		e := c.explain(err)
 		return c.certificateForm(e.Status, cert, form{v: c.PostForm, Error: e.Message})
 	}
 	return c.done(cert.path(), "saved")
+}
+
+func (c *call) certificateConflict() error {
+	cert, err := c.certificate() // as it is now
+	if err != nil {
+		return err
+	}
+	ch, err := c.choices()
+	if err != nil {
+		return err
+	}
+	sources := append(objectLinks(sourceIssuer, ch.issuers), link{sourceManual, "I request it from a CA myself"})
+	for _, p := range providers {
+		sources = append(sources, link{sourceACME + p.Path, p.Text})
+	}
+	settings := []setting{
+		{"name", "Name", showText}, {"domains", "Domains", showLines}, {"source", "Issuer", showChoice(sources)}, {"challenge_type", "Proof", showProof},
+		{"profile_id", "Profile", showChoice(objectLinks("", ch.profiles))}, {"consumer_id", "Consumer", showChoice(objectLinks("", ch.consumers))},
+		{"destination_ids", "Destinations", showChoice(objectLinks("", ch.destinations))}, {"renewal_enabled", "Renew automatically", showBox},
+		{"lead_days", "Days before expiry", showText}, {"sunset_at", "Stop renewing after (UTC)", showText},
+	}
+	return c.certificateForm(http.StatusConflict, cert, conflict(settings, cert.values(), c.PostForm))
 }
 
 // issueCertificate issues the first version, or renews.
@@ -521,7 +550,7 @@ func downloadVersion(c *call) error {
 		return err
 	}
 	name := cert.Name + "-" + strconv.FormatInt(v.Sequence, 10)
-	switch c.FormValue("part") {
+	switch c.URL.Query().Get("part") {
 	case "certificate":
 		return c.attachment(name+".crt", []byte(v.CertificatePEM))
 	case "chain":

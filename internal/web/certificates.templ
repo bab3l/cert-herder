@@ -51,13 +51,6 @@ func (v *certificateView) destination(id string) string {
 	return "a deleted destination"
 }
 
-func (v *certificateView) proof() string {
-	if v.ChallengeType == "http-01" {
-		return "File on the web server (http-01)"
-	}
-	return "DNS record (dns-01)"
-}
-
 // issueText names the button that gets a new version.
 func (v *certificateView) issueText() string {
 	if v.current == nil {
@@ -92,16 +85,24 @@ templ certificateDetails(v certificateView) {
 			if len(v.health.issues) > 0 {
 				<ul class="issues">
 					for _, i := range v.health.issues {
-						<li class={ i.level.class() }><span aria-hidden="true">{ i.level.symbol() }</span> { i.text }</li>
+						<li class={ i.level.class() }>
+							<span aria-hidden="true">{ i.level.symbol() }</span> { i.text }
+							if i.detail != "" {
+								<p class="error">{ i.detail }</p>
+							}
+						</li>
 					}
 				</ul>
 			}
 		</section>
 		<div class="columns">
-			<section id="current" aria-labelledby="current-h">
-				<h2 id="current-h">Current version</h2>
-				@currentVersion(v)
-			</section>
+			<div>
+				<section id="current" aria-labelledby="current-h">
+					<h2 id="current-h">Current version</h2>
+					@currentVersion(v)
+				</section>
+				@signingRequest(v)
+			</div>
 			<section aria-labelledby="settings-h">
 				<h2 id="settings-h">Settings</h2>
 				<dl>
@@ -123,7 +124,7 @@ templ certificateDetails(v certificateView) {
 					</dd>
 					if !v.manual() {
 						<dt>Proof of ownership</dt>
-						<dd>{ v.proof() }</dd>
+						<dd>{ showProof([]string{v.ChallengeType}) }</dd>
 					}
 					<dt>Profile</dt>
 					<dd>
@@ -187,6 +188,10 @@ templ currentVersion(v certificateView) {
 		<h3>Download</h3>
 		@downloads(v, v.current.version)
 	}
+}
+
+// signingRequest is not part of the current version, because that is replaced while someone fills this in.
+templ signingRequest(v certificateView) {
 	if v.manual() && v.mayWrite {
 		<details>
 			<summary>Create a signing request (CSR) for the CA</summary>
@@ -210,7 +215,9 @@ templ downloads(v certificateView, of version) {
 	<ul class="links">
 		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=full") } download>Certificate with chain</a></li>
 		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=certificate") } download>Certificate only</a></li>
-		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=chain") } download>Chain only</a></li>
+		if of.HasChain {
+			<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=chain") } download>Chain only</a></li>
+		}
 		if of.HasPrivateKey && v.mayReadK {
 			<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/private-key") }>Private key</a></li>
 		}
@@ -391,7 +398,11 @@ templ certificateEditor(v certificateForm) {
 	@layout(v.page) {
 		<h1>{ v.Title }</h1>
 		@problem(v.Error)
+		@changesTable(v.changes)
 		<form class="edit" method="post" action={ v.action() }>
+			if v.cert != nil {
+				<input type="hidden" name="revision" value={ v.get("revision") }/>
+			}
 			<div class="field">
 				<label for="name">Name</label>
 				<input id="name" name="name" value={ v.get("name") } required maxlength="253" aria-describedby="name-h" autocomplete="off"/>

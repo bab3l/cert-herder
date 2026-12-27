@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/cert-herder/cert-herder/internal/apiauth"
@@ -288,7 +289,12 @@ func (k *kind) editPage(c *call) error {
 	if err != nil {
 		return err
 	}
-	v := map[string][]string{}
+	return k.form(c, http.StatusOK, item, form{v: k.values(item)})
+}
+
+// values fills the form with what is stored.
+func (k *kind) values(item object) map[string][]string {
+	v := map[string][]string{"revision": {revisionOf(item)}}
 	for _, f := range k.fields {
 		text := item.text(f.name)
 		switch f.kind {
@@ -306,7 +312,12 @@ func (k *kind) editPage(c *call) error {
 		}
 		v[f.name] = []string{text}
 	}
-	return k.form(c, http.StatusOK, item, form{v: v})
+	return v
+}
+
+func revisionOf(o object) string {
+	n, _ := o["revision"].(float64)
+	return strconv.FormatFloat(n, 'f', 0, 64)
 }
 
 // input reads the form into what the API expects.
@@ -342,15 +353,40 @@ func (k *kind) input(c *call) (object, error) {
 // refused shows the form again with what was sent, except for secrets.
 func (k *kind) refused(c *call, item object, err error) error {
 	e := c.explain(err)
-	v := map[string][]string{}
+	v := map[string][]string{"revision": c.PostForm["revision"]}
+	var settings []setting
+	again := ""
 	for _, f := range k.fields {
 		if f.kind != secretField {
 			v[f.name] = c.PostForm[f.name]
+			settings = append(settings, setting{f.name, f.label, f.show()})
 		} else if c.PostFormValue(f.name) != "" {
-			e.Message += " Enter the secret again too: it is not sent back to the browser."
+			again = " Enter the secret again too: it is not sent back to the browser."
 		}
 	}
-	return k.form(c, e.Status, item, form{v: v, Error: e.Message})
+	shown := form{v: v, Error: e.Message}
+	if outdated(err) {
+		if item, err = k.find(c); err != nil { // as it is now
+			return err
+		}
+		shown = conflict(settings, k.values(item), v)
+	}
+	shown.Error += again
+	return k.form(c, e.Status, item, shown)
+}
+
+func (f field) show() func([]string) string {
+	switch f.kind {
+	case selectField:
+		return showChoice(f.options)
+	case boxField:
+		return showBox
+	case linesField:
+		return showLines
+	case areaField:
+		return showPEM
+	}
+	return showText
 }
 
 func (k *kind) create(c *call) error {
@@ -374,6 +410,7 @@ func (k *kind) update(c *call) error {
 	}
 	in, err := k.input(c)
 	if err == nil {
+		in["revision"] = c.revision()
 		err = c.api(http.MethodPatch, k.call(item), in, nil)
 	}
 	if err != nil {

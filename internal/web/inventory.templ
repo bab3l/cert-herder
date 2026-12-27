@@ -82,7 +82,11 @@ templ inventoryFormView(v inventoryForm) {
 			</div>
 		}
 		@problem(v.Error)
+		@changesTable(v.changes)
 		<form class="edit" method="post" action={ v.action() }>
+			if v.item != nil {
+				<input type="hidden" name="revision" value={ v.get("revision") }/>
+			}
 			<fieldset class="bare" disabled?={ !v.mayWrite }>
 				for _, f := range v.fields {
 					if f.group != "" {
