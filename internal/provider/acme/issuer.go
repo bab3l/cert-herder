@@ -5,8 +5,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/rsa"
 	"encoding/pem"
 	"errors"
@@ -20,10 +18,8 @@ import (
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/challenge"
-	"github.com/go-acme/lego/v4/registration"
 
 	"github.com/cert-herder/cert-herder/internal/config"
-	cryptox "github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
@@ -123,19 +119,8 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces s
 		return nil, fmt.Errorf("unsupported challenge %q", ch)
 	}
 
-	eab := i.eabForDirectory(directoryURL)
-	eabRowKid := ""
-	if eab != nil {
-		eabRowKid = eab.Kid
-	}
-
-	user, err := i.loadOrCreateUser(ctx, directoryURL, eabRowKid)
-	if err != nil {
-		return nil, err
-	}
-
 	certRes, err := i.order(ctx, certificate.ObtainRequest{Domains: req.Domains, PrivateKey: key, Bundle: true, ReplacesCertID: replaces},
-		keyType, directoryURL, user, eab, challenge.Type(ch), answer)
+		keyType, accountID{req.TenantID, directoryURL, i.eabKeyID(directoryURL)}, challenge.Type(ch), answer)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("issuance stopped: %w (%w)", context.Cause(ctx), err)
@@ -179,47 +164,55 @@ func (i *Issuer) certificateKey() (crypto.PrivateKey, certcrypto.KeyType, error)
 	return nil, "", fmt.Errorf("unsupported key type %q", i.KeyType)
 }
 
-func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType certcrypto.KeyType, directoryURL string, user *legoUser,
-	eab *config.EABCredentials, kind challenge.Type, answer responder,
+func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType certcrypto.KeyType, account accountID,
+	kind challenge.Type, answer responder,
 ) (*certificate.Resource, error) {
 	httpCtx, stopHTTP := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer stopHTTP(nil)
 	detach := context.AfterFunc(ctx, func() { stopHTTP(context.Cause(ctx)) })
 	defer detach()
 
-	kid := ""
-	if user.registration != nil {
-		kid = user.registration.URI
+	// obtain reports whether it got as far as answering challenges.
+	obtain := func(core *api.Core) (*certificate.Resource, bool, error) {
+		s := &solver{ctx: ctx, core: core, kind: kind, responder: answer, validated: func() error {
+			if !detach() {
+				return context.Cause(ctx)
+			}
+			t := time.AfterFunc(finishTimeout, func() { stopHTTP(errors.New("the CA took too long to issue the certificate")) })
+			context.AfterFunc(httpCtx, func() { t.Stop() })
+			return nil
+		}}
+		certifier := certificate.NewCertifier(core, s, certificate.CertifierOptions{
+			KeyType: keyType,
+			Timeout: finishTimeout * 3 / 4,
+		})
+		res, err := certifier.Obtain(r)
+		// The CA can refuse to link the certificates, for example if another account ordered the old
+		// one. That must not prevent renewal. lego handles only "already replaced".
+		var problem *legoacme.ProblemDetails
+		var limited *legoacme.RateLimitedError
+		if err != nil && r.ReplacesCertID != "" && !s.started && errors.As(err, &problem) && !errors.As(err, &limited) &&
+			problem.Type != accountDoesNotExist {
+			slog.Warn("the CA refused an order naming the certificate it replaces; ordering without", "error", err)
+			r.ReplacesCertID = ""
+			res, err = certifier.Obtain(r)
+		}
+		return res, s.started, err
 	}
-	core, err := api.New(newHTTPClient(httpCtx), i.UserAgent, directoryURL, kid, user.key)
+
+	client := newHTTPClient(httpCtx)
+	core, uri, err := i.connect(ctx, client, account, "")
 	if err != nil {
 		return nil, err
 	}
-	if err := i.ensureRegistered(ctx, core, user, directoryURL, eab); err != nil {
-		return nil, err
-	}
-
-	s := &solver{ctx: ctx, core: core, kind: kind, responder: answer, validated: func() error {
-		if !detach() {
-			return context.Cause(ctx)
-		}
-		t := time.AfterFunc(finishTimeout, func() { stopHTTP(errors.New("the CA took too long to issue the certificate")) })
-		context.AfterFunc(httpCtx, func() { t.Stop() })
-		return nil
-	}}
-	certifier := certificate.NewCertifier(core, s, certificate.CertifierOptions{
-		KeyType: keyType,
-		Timeout: finishTimeout * 3 / 4,
-	})
-	res, err := certifier.Obtain(r)
-	// The CA can refuse to link the certificates, for example if another account ordered the old
-	// one. That must not prevent renewal. lego handles only "already replaced".
+	res, started, err := obtain(core)
 	var problem *legoacme.ProblemDetails
-	var limited *legoacme.RateLimitedError
-	if err != nil && r.ReplacesCertID != "" && !s.started && errors.As(err, &problem) && !errors.As(err, &limited) {
-		slog.Warn("the CA refused an order naming the certificate it replaces; ordering without", "error", err)
-		r.ReplacesCertID = ""
-		res, err = certifier.Obtain(r)
+	if !started && errors.As(err, &problem) && problem.Type == accountDoesNotExist {
+		slog.WarnContext(ctx, "the CA no longer knows the account; registering again", "tenant_id", account.tenant, "directory", account.directory)
+		if core, _, err = i.connect(ctx, client, account, uri); err != nil {
+			return nil, err
+		}
+		res, _, err = obtain(core)
 	}
 	return res, err
 }
@@ -254,84 +247,9 @@ func (i *Issuer) eabForDirectory(dir string) *config.EABCredentials {
 	return nil
 }
 
-func (i *Issuer) loadOrCreateUser(ctx context.Context, directoryURL, eabRowKid string) (*legoUser, error) {
-	_, enc, err := i.Accounts.GetACMEAccountKeyEnc(ctx, directoryURL, eabRowKid)
-	if err != nil {
-		return nil, err
+func (i *Issuer) eabKeyID(dir string) string {
+	if eab := i.eabForDirectory(dir); eab != nil {
+		return eab.Kid
 	}
-	if len(enc) == 0 {
-		return i.newUser()
-	}
-	blob, err := cryptox.UnmarshalACMEAccountBlob(enc)
-	if err != nil {
-		return nil, err
-	}
-	key, err := certcrypto.ParsePEMPrivateKey([]byte(blob.PrivateKeyPEM))
-	if err != nil {
-		// Older versions could encrypt the key with a passphrase, which is no longer supported.
-		slog.WarnContext(ctx, "stored ACME account key is unreadable; registering a new account", "directory", directoryURL)
-		return i.newUser()
-	}
-	u := &legoUser{email: i.Email, key: key}
-	if blob.RegistrationURI != "" {
-		u.registration = &registration.Resource{URI: blob.RegistrationURI}
-	}
-	return u, nil
-}
-
-func (i *Issuer) newUser() (*legoUser, error) {
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	return &legoUser{email: i.Email, key: k}, nil
-}
-
-func (i *Issuer) persistUser(ctx context.Context, directoryURL, eabRowKid string, u *legoUser) error {
-	pemBytes := certcrypto.PEMEncode(u.key)
-	regURI := ""
-	if u.registration != nil {
-		regURI = u.registration.URI
-	}
-	raw, err := cryptox.MarshalACMEAccountBlob(string(pemBytes), regURI)
-	if err != nil {
-		return err
-	}
-	return i.Accounts.SaveACMEAccountKeyEnc(ctx, directoryURL, eabRowKid, raw)
-}
-
-func (i *Issuer) ensureRegistered(ctx context.Context, core *api.Core, user *legoUser, directoryURL string, eab *config.EABCredentials) error {
-	if user.registration != nil && user.registration.URI != "" {
-		return nil
-	}
-	registrar := registration.NewRegistrar(core, user)
-	var reg *registration.Resource
-	var err error
-	eabRowKid := ""
-	switch {
-	case eab != nil:
-		eabRowKid = eab.Kid
-		reg, err = registrar.RegisterWithExternalAccountBinding(registration.RegisterEABOptions{
-			TermsOfServiceAgreed: true,
-			Kid:                  eab.Kid,
-			HmacEncoded:          eab.HMACKeyBase64,
-		})
-	case core.GetDirectory().Meta.ExternalAccountRequired:
-		return jobs.Permanent(fmt.Errorf("%w: %s requires external account binding; set eab_key_id and the secret eab_hmac of a configured issuer",
-			ErrNotConfigured, directoryURL))
-	default:
-		reg, err = registrar.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
-	}
-	if err != nil {
-		return fmt.Errorf("acme register: %w", err)
-	}
-	user.registration = reg
-	// The CA has the account now, so keep its key even if ctx has just ended.
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
-	defer cancel()
-	if err := i.persistUser(sctx, directoryURL, eabRowKid, user); err != nil && !errors.Is(err, port.ErrExists) {
-		return err
-	}
-	// If another order has just stored an account of its own, this one still works for this order.
-	return nil
+	return ""
 }
