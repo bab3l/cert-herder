@@ -279,7 +279,7 @@ templ jobRow(v certificateView, j job) {
 	{{ text, l := jobText(j) }}
 	<tr role="row">
 		<td role="cell" class="first">
-			{ jobKind(j.Kind) }, 
+			{ jobKind(j.Kind) },{ " " }
 			@moment(j.CreatedAt)
 		</td>
 		<td role="cell">
@@ -294,7 +294,7 @@ templ jobRow(v certificateView, j job) {
 				Next attempt { distance(*j.NextAttemptAt, v.now) }, after { count(j.Attempts, "attempt", "attempts") }.
 			}
 			if j.FinishedAt != nil {
-				Ended 
+				Ended{ " " }
 				@moment(*j.FinishedAt)
 			}
 		</td>
@@ -337,7 +337,7 @@ templ deliveryTable(v certificateView, list []delivery) {
 							Next attempt { distance(*d.NextAttemptAt, v.now) }.
 						}
 						if d.DeliveredAt != nil {
-							Delivered 
+							Delivered{ " " }
 							@moment(*d.DeliveredAt)
 							{ " " }
 						}
