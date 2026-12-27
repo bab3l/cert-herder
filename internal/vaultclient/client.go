@@ -44,7 +44,7 @@ type Config struct {
 	// Token is a fixed token. It is renewed only while the client is in use.
 	Token string
 
-	// LoginGate, if set, decides about every AppRole login, in place of the pause after a refusal. If it
+	// LoginGate, if set, decides about every AppRole login, in place of the pause after one that failed. If it
 	// returns an error, there is no login and callers get that error. Otherwise done is called with the
 	// result; a refusal wraps [ErrLogin].
 	LoginGate func(ctx context.Context) (done func(error), err error)
