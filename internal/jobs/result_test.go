@@ -24,7 +24,7 @@ func TestResult(t *testing.T) {
 		{Postpone(bad, time.Now()), 3, "postponed"},
 		{fmt.Errorf("x: %w", Permanent(bad)), 1, "failed"},
 	} {
-		if got := Result(&domain.Job{Attempts: tc.attempts, MaxAttempts: 3}, tc.err); got != tc.want {
+		if got := result(&domain.Job{Attempts: tc.attempts, MaxAttempts: 3}, tc.err); got != tc.want {
 			t.Errorf("%v at attempt %d: %s, want %s", tc.err, tc.attempts, got, tc.want)
 		}
 	}
