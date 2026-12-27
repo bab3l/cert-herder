@@ -73,7 +73,8 @@ encrypts the data keys anew, in one transaction when the service starts. If a ke
 service does not start and nothing is changed. An interrupted start can be repeated.
 
 With SQLite the file is then rewritten, so that nothing encrypted with the old key remains in it. That needs free
-space of about the size of the database, both in `/data` and in the container's `/tmp`. If there is too little,
+space of about the size of the database, both in `/data` and in its directory for
+temporary files (`/var/tmp` or `/tmp`). If there is too little,
 the service starts all the same, logs `cannot clear former values of keys`, and tries again at each start.
 
 **One replica**

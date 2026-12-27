@@ -35,10 +35,7 @@ func TestClient_Down(t *testing.T) {
 }
 
 func TestUnprocessed(t *testing.T) {
-	var answer http.HandlerFunc
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answer(w, r) }))
-	defer srv.Close()
-	secure := httptest.NewTLSServer(srv.Config.Handler)
+	secure := httptest.NewTLSServer(nil)
 	defer secure.Close()
 	gone := httptest.NewServer(nil)
 	gone.Close()
@@ -53,20 +50,24 @@ func TestUnprocessed(t *testing.T) {
 		{"connection refused", gone.URL, nil, true},
 		{"unknown host", "http://vault.invalid", nil, true},
 		{"untrusted certificate", secure.URL, nil, true},
-		{"sealed", srv.URL, says(503, "Vault is sealed"), true},
-		{"no active server", srv.URL, says(500, "local node not active but active cluster node not found"), true},
-		{"redirect", srv.URL, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(307) }, true},
-		{"busy proxy", srv.URL, says(503, "upstream reset"), false},
-		{"proxy gave up", srv.URL, says(504, ""), false},
-		{"broken connection", srv.URL, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, false},
-		{"not Vault", srv.URL, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }, false},
-		{"timeout", srv.URL, func(_ http.ResponseWriter, r *http.Request) {
+		{"sealed", "", says(503, "Vault is sealed"), true},
+		{"no active server", "", says(500, "local node not active but active cluster node not found"), true},
+		{"redirect", "", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(307) }, true},
+		{"busy proxy", "", says(503, "upstream reset"), false},
+		{"proxy gave up", "", says(504, ""), false},
+		{"broken connection", "", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, false},
+		{"not Vault", "", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }, false},
+		{"timeout", "", func(_ http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body) // or the server does not notice that the client has left
 			<-r.Context().Done()
 		}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			answer = test.answer
+			if test.answer != nil {
+				srv := httptest.NewServer(test.answer)
+				defer srv.Close()
+				test.address = srv.URL
+			}
 			c := mustNew(t, Config{Address: test.address, AllowHTTP: true, AppRole: &AppRole{RoleID: "r", SecretID: testSecretID}})
 			if test.name == "timeout" {
 				c.http.Timeout = 50 * time.Millisecond
