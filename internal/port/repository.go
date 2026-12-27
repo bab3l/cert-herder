@@ -170,6 +170,9 @@ type AuditRepository interface {
 
 // SystemRepository reads across all tenants, for the scheduler and metrics.
 type SystemRepository interface {
+	// RepairAbandonedRenewals releases issuance locks taken before staleBefore. A certificate left in the
+	// status "renewing" becomes issued if it has a version, and failed if not.
+	RepairAbandonedRenewals(ctx context.Context, staleBefore time.Time) (int64, error)
 	// ListRenewalCandidates leaves out, and logs, a certificate whose data cannot be read.
 	ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error)
 	AllCertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)

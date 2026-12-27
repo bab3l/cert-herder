@@ -2,6 +2,11 @@ package acmesvc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"reflect"
 	"slices"
@@ -14,6 +19,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/provider/acme/acmetest"
 )
 
 // orderLog is an issuer that records what it was asked for.
@@ -249,5 +255,126 @@ func TestService_RenewACMEIfDue_adviceAndProfile(t *testing.T) {
 				t.Errorf("replaced %q", f.log.replaced)
 			}
 		})
+	}
+}
+
+// A CA whose certificates are always due must not cause an order at every poll. An explicit request is
+// not limited.
+func TestService_RenewACMEIfDue_minimumAge(t *testing.T) {
+	const day = 24 * time.Hour
+	f := newOrderFixture(t)
+	f.svc.Stored = nil
+	start := f.svc.now()
+	lead := int((90*day - 30*time.Minute).Seconds())
+	f.edit(func(c *domain.Certificate) { c.RenewalLeadSeconds = &lead })
+	f.must(f.svc.IssueACME(t.Context(), domain.DefaultTenant, f.id))
+	poll := func(age time.Duration, orders int) {
+		t.Helper()
+		f.svc.Clock = fixedClock{t: start.Add(age)}
+		f.must(f.svc.RenewACMEIfDue(t.Context(), domain.DefaultTenant, f.id, 30*day))
+		if len(f.log.orders) != orders {
+			t.Errorf("after %s: %d orders, want %d", age, len(f.log.orders), orders)
+		}
+	}
+	poll(time.Hour, 1)
+	poll(23*time.Hour, 1)
+	f.must(f.svc.RenewACME(t.Context(), domain.DefaultTenant, f.id))
+	poll(24*time.Hour, 2) // counted from the newest version
+	poll(47*time.Hour, 3)
+}
+
+func TestService_unusableAnswerIsNotStored(t *testing.T) {
+	now := time.Now().UTC()
+	good, key, _ := testECCertPEM(t, now)
+	_, otherKey, _ := testECCertPEM(t, now)
+	early, earlyKey, _ := testECCertPEM(t, now.Add(time.Hour))
+	expired, expiredKey, _ := testECCertPEM(t, now.Add(-91*24*time.Hour))
+	skewed, skewedKey, _ := testECCertPEM(t, now.Add(3*time.Minute))
+	for name, tc := range map[string]struct {
+		cert, key []byte
+		names     []string
+		want      string // empty if it is fine
+	}{
+		"good":            {good, key, nil, ""},
+		"clock behind":    {skewed, skewedKey, nil, ""},
+		"another key":     {good, otherKey, nil, "private key"},
+		"no certificate":  {[]byte("junk"), key, nil, "not usable"},
+		"name missing":    {good, key, []string{"acmesvc.test", "www.acmesvc.test"}, "www.acmesvc.test"},
+		"not valid yet":   {early, earlyKey, nil, "check the clock"},
+		"already expired": {expired, expiredKey, nil, "check the clock"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOrderFixture(t)
+			f.svc.Clock = fixedClock{t: now}
+			f.must(f.svc.IssueACME(t.Context(), domain.DefaultTenant, f.id))
+			before := f.latest()
+			if tc.names != nil {
+				f.edit(func(c *domain.Certificate) { c.Domains = tc.names })
+			}
+			f.log.issued = &port.IssuedCertificate{CertificatePEM: tc.cert, PrivateKeyPEM: tc.key}
+			err := f.svc.RenewACME(t.Context(), domain.DefaultTenant, f.id)
+			c, kept := f.cert(), f.latest().ID == before.ID
+			if tc.want == "" {
+				if err != nil || kept {
+					t.Errorf("got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "BEGIN") {
+				t.Errorf("got %v", err)
+			}
+			if !kept || c.Status != domain.StatusFailed || c.RenewalFailures != 1 {
+				t.Errorf("replaced: %v, status %s, %d failures", !kept, c.Status, c.RenewalFailures)
+			}
+		})
+	}
+}
+
+func TestCheckIssued_wildcard(t *testing.T) {
+	ca := acmetest.New(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := &port.IssuedCertificate{
+		CertificatePEM: ca.Sign([]string{"*.a.test"}, &key.PublicKey), PrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
+	}
+	if _, err := checkIssued(issued, []string{"*.a.test"}, time.Now()); err != nil {
+		t.Errorf("got %v", err)
+	}
+	if _, err := checkIssued(issued, []string{"*.a.test", "a.test"}, time.Now()); err == nil {
+		t.Error("the missing apex was not noticed")
+	}
+}
+
+// The process dies right after the version is stored.
+func TestService_crashAfterStoring(t *testing.T) {
+	f := newOrderFixture(t)
+	f.svc.Stored = func(context.Context, domain.TenantID, uuid.UUID) error {
+		if c := f.cert(); c.Status != domain.StatusIssued {
+			t.Errorf("a crash now would leave the status %s", c.Status)
+		}
+		return nil
+	}
+	f.must(f.svc.IssueACME(t.Context(), domain.DefaultTenant, f.id))
+}
+
+// A certificate about to expire is tried again sooner than the usual backoff.
+func TestService_retryDelayFollowsExpiry(t *testing.T) {
+	f := newOrderFixture(t)
+	now := f.svc.now()
+	f.must(f.st.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{CertificateID: f.id, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(time.Hour)}))
+	f.log.err = errors.New("CA down")
+	for range 4 {
+		if err := f.svc.RenewACME(t.Context(), domain.DefaultTenant, f.id); err == nil {
+			t.Fatal("expected a failure")
+		}
+	}
+	if next := f.cert().RenewalNextAttemptAt; next == nil || next.Sub(now) > 16*time.Minute {
+		t.Errorf("an hour before expiry, the next attempt is at %v, now %v", next, now)
 	}
 }

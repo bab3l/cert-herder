@@ -21,6 +21,8 @@ Restart it after changing them.
 Every zone is used with that same identity, so only an administrator of the default tenant may
 choose hosted zones and roles. For another tenant, create and change zones at
 `/api/v1/tenants/{id}/dns-zones`. That tenant's own administrators can only read and delete them.
+When upgrading from a version where they could also create zones, review the existing ones: they stay
+in use.
 
 ## Permissions
 

@@ -18,7 +18,6 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
-	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
@@ -218,7 +217,7 @@ func TestService_RenewACME_success(t *testing.T) {
 			PrivateKeyPEM:  keyPEM,
 		}}),
 		Audit: &audit.Logger{Repo: st},
-		Clock: clock.Real{},
+		Clock: fixedClock{t: now},
 	}
 	ctx := auth.WithActor(t.Context(), "renewal-scheduler")
 	if err := s.RenewACME(ctx, domain.DefaultTenant, id); err != nil {

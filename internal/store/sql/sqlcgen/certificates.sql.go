@@ -428,7 +428,7 @@ const listRenewalCandidates = `-- name: ListRenewalCandidates :many
 SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.custom_acme_url, c.issuer_id, c.sunset_at, c.renewal_lead_seconds,
        c.renewal_started_at, c.renewal_next_attempt_at, p.renewal_lead_seconds AS profile_lead_seconds,
        v.id AS version_id, v.not_before, v.not_after, v.renew_after, v.renew_check_at,
-       v.acme_provider AS version_provider, v.custom_acme_url AS version_url
+       v.acme_provider AS version_provider, v.custom_acme_url AS version_url, v.created_at AS version_created_at
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
 INNER JOIN (
@@ -461,6 +461,7 @@ type ListRenewalCandidatesRow struct {
 	RenewCheckAt         sql.NullInt64
 	VersionProvider      sql.NullString
 	VersionUrl           sql.NullString
+	VersionCreatedAt     string
 }
 
 // Covers every tenant. 'renewing' is included so that work abandoned by a crash is retried once its lock is
@@ -493,6 +494,7 @@ func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandi
 			&i.RenewCheckAt,
 			&i.VersionProvider,
 			&i.VersionUrl,
+			&i.VersionCreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -519,6 +521,50 @@ type LockCertificateParams struct {
 // Makes other transactions that do the same wait until this one ends.
 func (q *Queries) LockCertificate(ctx context.Context, arg LockCertificateParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, lockCertificate, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markCertificateIssued = `-- name: MarkCertificateIssued :exec
+UPDATE certificates SET status = 'issued', updated_at = ?1
+WHERE tenant_id = ?2 AND id = ?3
+`
+
+type MarkCertificateIssuedParams struct {
+	UpdatedAt string
+	TenantID  string
+	ID        string
+}
+
+func (q *Queries) MarkCertificateIssued(ctx context.Context, arg MarkCertificateIssuedParams) error {
+	_, err := q.db.ExecContext(ctx, markCertificateIssued, arg.UpdatedAt, arg.TenantID, arg.ID)
+	return err
+}
+
+const repairAbandonedRenewals = `-- name: RepairAbandonedRenewals :execrows
+UPDATE certificates SET
+    status = CASE
+        WHEN status <> 'renewing' THEN status
+        WHEN EXISTS (
+            SELECT 1 FROM certificate_versions v WHERE v.tenant_id = certificates.tenant_id AND v.certificate_id = certificates.id
+        ) THEN 'issued'
+        ELSE 'failed'
+    END,
+    renewal_started_at = NULL,
+    updated_at = ?1
+WHERE (renewal_started_at IS NULL AND status = 'renewing') OR renewal_started_at < ?2
+`
+
+type RepairAbandonedRenewalsParams struct {
+	UpdatedAt   string
+	StaleBefore sql.NullString
+}
+
+// Covers every tenant. Clears what a worker that died left behind: its lock, and the status 'renewing'.
+func (q *Queries) RepairAbandonedRenewals(ctx context.Context, arg RepairAbandonedRenewalsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, repairAbandonedRenewals, arg.UpdatedAt, arg.StaleBefore)
 	if err != nil {
 		return 0, err
 	}

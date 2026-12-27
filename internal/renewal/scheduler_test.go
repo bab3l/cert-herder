@@ -173,3 +173,39 @@ func TestScheduler_removedProviderIsTriedOnce(t *testing.T) {
 		t.Error("not tried after the provider was changed")
 	}
 }
+
+// A worker died while it issued. Nothing is due, so only the repair can end the status "renewing".
+func TestScheduler_repairsAbandonedWork(t *testing.T) {
+	st, now := testStore(t), time.Now()
+	tenant := st.Tenant(domain.DefaultTenant)
+	const stale = 30 * time.Minute
+	add := func(name string, version bool, started time.Duration) uuid.UUID {
+		t.Helper()
+		c := &domain.Certificate{Name: name, ProviderKind: domain.ProviderKindACME, ACMEProvider: domain.ACMELetsEncrypt, Domains: []string{"x.test"}, Status: domain.StatusDraft}
+		err := tenant.CreateCertificate(t.Context(), c)
+		if err == nil && version {
+			err = tenant.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{CertificateID: c.ID, NotBefore: now, NotAfter: now.Add(90 * 24 * time.Hour)})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := tenant.ClaimRenewal(t.Context(), c.ID, now.Add(-started), now.Add(-started)); err != nil || !ok {
+			t.Fatalf("claim: %v %v", ok, err)
+		}
+		if err := tenant.SetStatus(t.Context(), c.ID, domain.StatusRenewing); err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	want := map[uuid.UUID]domain.CertificateStatus{
+		add("renewal", true, time.Hour): domain.StatusIssued, add("first", false, time.Hour): domain.StatusFailed,
+		add("still at work", true, stale/2): domain.StatusRenewing,
+	}
+	(&Scheduler{Repo: st, Store: st, Jobs: st, Policy: Policy{DefaultLead: time.Hour, StaleAfter: stale}}).tick(t.Context(), slog.Default(), clock.Real{})
+	for id, status := range want {
+		c, err := tenant.GetCertificate(t.Context(), id)
+		if err != nil || c.Status != status || (c.RenewalStartedAt != nil) != (status == domain.StatusRenewing) {
+			t.Errorf("%s: status %s, want %s, lock %v, %v", c.Name, c.Status, status, c.RenewalStartedAt, err)
+		}
+	}
+}

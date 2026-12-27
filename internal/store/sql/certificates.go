@@ -246,6 +246,12 @@ func statsFromRows(rows []sqlcgen.TenantCertificateStatsRow, err error) (domain.
 	return out, err
 }
 
+// RepairAbandonedRenewals releases locks older than staleBefore and ends the status "renewing" that they
+// were for.
+func (s *Store) RepairAbandonedRenewals(ctx context.Context, staleBefore time.Time) (int64, error) {
+	return s.q.RepairAbandonedRenewals(ctx, sqlcgen.RepairAbandonedRenewalsParams{UpdatedAt: formatTime(time.Now()), StaleBefore: nullTime(&staleBefore)})
+}
+
 // ListRenewalCandidates returns the ACME certificates of every tenant with their latest expiry. One
 // that cannot be read must not stop the renewal of the others.
 func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error) {
@@ -265,6 +271,7 @@ func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCand
 			VersionID: p.id(r.VersionID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
 			RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
 			VersionProvider: domain.ACMEProviderName(r.VersionProvider.String), VersionURL: r.VersionUrl.String,
+			VersionCreatedAt: p.time(r.VersionCreatedAt),
 		}
 		if err := p.named("certificate", r.ID); err != nil {
 			slog.Error("certificate left out of renewal", "tenant_id", r.TenantID, "error", err)
@@ -327,6 +334,10 @@ func (t *tenantStore) prepareVersion(ctx context.Context, v *domain.CertificateV
 			if err := q.ClearKeyExposed(ctx, sqlcgen.ClearKeyExposedParams{TenantID: t.tenant, ID: certificate}); err != nil {
 				return err
 			}
+		}
+		// In the same transaction, so that a crash cannot leave a stored version with the status "renewing".
+		if err := q.MarkCertificateIssued(ctx, sqlcgen.MarkCertificateIssuedParams{UpdatedAt: formatTime(time.Now()), TenantID: t.tenant, ID: certificate}); err != nil {
+			return err
 		}
 		return writeError(q.InsertCertificateVersion(ctx, sqlcgen.InsertCertificateVersionParams{
 			TenantID: t.tenant, ID: id, CertificateID: certificate, Sequence: v.Sequence,

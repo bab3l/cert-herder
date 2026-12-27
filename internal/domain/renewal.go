@@ -29,8 +29,9 @@ type RenewalCandidate struct {
 	RenewCheckAt *time.Time
 	// VersionProvider and VersionURL say where the version was ordered from. VersionProvider is empty for
 	// one that was imported.
-	VersionProvider ACMEProviderName
-	VersionURL      string
+	VersionProvider  ACMEProviderName
+	VersionURL       string
+	VersionCreatedAt time.Time
 }
 
 // ShouldRenewACME returns true if the certificate is due for renewal at now. defaultLead applies when
@@ -46,7 +47,7 @@ func ShouldRenewACME(r RenewalCandidate, now time.Time, defaultLead time.Duratio
 	if r.NextAttemptAt != nil && now.Before(*r.NextAttemptAt) {
 		return false
 	}
-	if now.Before(renewalTime(r, defaultLead)) {
+	if now.Before(renewalTime(r, now, defaultLead)) {
 		return false
 	}
 	if r.RenewalStartedAt != nil && !r.RenewalStartedAt.IsZero() {
@@ -61,31 +62,40 @@ func ShouldRenewACME(r RenewalCandidate, now time.Time, defaultLead time.Duratio
 //
 // A lead that someone has set is kept even if the CA advises a later moment. Without one, the CA's advice
 // may be later than the default, but not so late that less than half the default lead is left for retries.
-// Advice to renew at once is not followed for a version less than a day old (or a third of its lifetime):
-// a CA that always says so would otherwise cause an endless series of orders.
-func renewalTime(r RenewalCandidate, defaultLead time.Duration) time.Time {
-	lifetime := r.NotAfter.Sub(r.NotBefore)
+func renewalTime(r RenewalCandidate, now time.Time, defaultLead time.Duration) time.Time {
 	lead, set := renewalLead(r, defaultLead)
-	byLifetime := r.NotAfter.Add(-lead)
-	if r.RenewAfter == nil {
-		return byLifetime
+	at := r.NotAfter.Add(-lead)
+	if r.RenewAfter != nil {
+		latest := at
+		if !set {
+			latest = r.NotAfter.Add(-lead / 2)
+		}
+		if at = *r.RenewAfter; at.After(latest) {
+			at = latest
+		}
 	}
-	latest := byLifetime
-	if !set {
-		latest = r.NotAfter.Add(-lead / 2)
-	}
-	at := *r.RenewAfter
-	if earliest := r.NotBefore.Add(min(24*time.Hour, lifetime/3)); at.Before(earliest) {
-		at = earliest
-	}
-	if at.After(latest) {
-		return latest
+	if earliest := minimumAge(r, now); at.Before(earliest) {
+		return earliest
 	}
 	return at
 }
 
+const minRenewalAge = 15 * time.Minute
+
+// minimumAge returns the earliest time to renew a version that we ordered: a day after that, or after a
+// third of the time it had left. Without this, a new version that is due at once would be replaced by
+// another one like it, without end. That happens with a long lead, a backdated certificate, a wrong clock or
+// a CA that always advises to renew.
+func minimumAge(r RenewalCandidate, now time.Time) time.Time {
+	// A version from the future was stored while the clock was wrong, so its age says nothing.
+	if r.VersionProvider == "" || r.VersionCreatedAt.After(now.Add(minRenewalAge)) {
+		return time.Time{}
+	}
+	return r.VersionCreatedAt.Add(max(minRenewalAge, min(24*time.Hour, r.NotAfter.Sub(r.VersionCreatedAt)/3)))
+}
+
 // renewalLead returns how long before expiry to renew, and whether someone has set it. The lead never
-// covers the whole lifetime, because a new certificate would then be due again immediately.
+// covers the whole lifetime, because a new certificate would then be due immediately.
 func renewalLead(r RenewalCandidate, defaultLead time.Duration) (lead time.Duration, set bool) {
 	lifetime := r.NotAfter.Sub(r.NotBefore)
 	seconds := r.RenewalLeadSeconds

@@ -146,6 +146,14 @@ func (c *call) pathCertificate() (*domain.Certificate, error) {
 	return c.certificate(id)
 }
 
+// checkKind refuses an issuer that would never be used.
+func (in *certificateInput) checkKind() error {
+	if in.ProviderKind == string(domain.ProviderKindManual) && in.IssuerID != nil {
+		return domain.InvalidError("a certificate with an issuer_id cannot have the provider_kind manual")
+	}
+	return nil
+}
+
 // apply checks the input and copies it to the certificate, which is new if it has no ID.
 func (h *Handlers) apply(c *call, in certificateInput, cert *domain.Certificate) error {
 	in.Name = strings.TrimSpace(in.Name)
@@ -270,6 +278,9 @@ func (h *Handlers) createCertificate(c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
+	if err := in.checkKind(); err != nil {
+		return err
+	}
 	cert := domain.Certificate{Status: domain.StatusDraft}
 	if err := h.apply(c, in, &cert); err != nil {
 		return err
@@ -318,8 +329,25 @@ func (h *Handlers) patchCertificate(c *call) error {
 	}
 	in := toInput(*cert)
 	in.Metadata = nil // JSON would be merged into an existing map
+	absent := uuid.New()
+	kept := absent
+	in.ProviderKind, in.IssuerID = "", &kept // to see whether they are given
 	if err := c.decode(&in); err != nil {
 		return err
+	}
+	issuerGiven := in.IssuerID == nil || *in.IssuerID != absent
+	if !issuerGiven {
+		in.IssuerID = clonePtr(cert.IssuerID)
+	}
+	switch {
+	case in.ProviderKind != "":
+		if err := in.checkKind(); err != nil {
+			return err
+		}
+	case issuerGiven && in.IssuerID != nil:
+		in.ProviderKind = string(domain.ProviderKindACME)
+	default:
+		in.ProviderKind = string(cert.ProviderKind)
 	}
 	if in.Metadata == nil {
 		in.Metadata = cert.Metadata

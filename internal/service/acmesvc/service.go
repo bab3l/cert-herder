@@ -2,8 +2,8 @@ package acmesvc
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -94,6 +94,8 @@ func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id
 			SunsetAt:           cert.SunsetAt,
 			RenewalLeadSeconds: cert.RenewalLeadSeconds,
 			NextAttemptAt:      cert.RenewalNextAttemptAt,
+			VersionProvider:    latest.ACMEProvider,
+			VersionCreatedAt:   latest.CreatedAt,
 		}
 		if profile != nil {
 			c.ProfileLeadSeconds = profile.RenewalLeadSeconds
@@ -291,15 +293,13 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	default:
 		issued, err = issuer.Issue(octx, cert)
 	}
+	var leaf *x509.Certificate
+	if err == nil {
+		leaf, err = checkIssued(issued, cert.Domains, s.now())
+	}
 	if err != nil {
 		_ = s.recordFailure(ctx, repo, cert, err)
 		return err
-	}
-
-	leaf, err := x509.ParseCertificate(pemBlockDER(issued.CertificatePEM))
-	if err != nil {
-		_ = repo.SetStatus(ctx, id, domain.StatusFailed)
-		return fmt.Errorf("parse issued leaf: %w", err)
 	}
 
 	iss := &domain.CertificateVersion{
@@ -314,6 +314,7 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		ACMEProvider:  cert.ACMEProvider,
 		CustomACMEURL: cert.CustomACMEURL,
 		ChallengeType: cert.ChallengeType,
+		CreatedAt:     s.now(),
 	}
 	if cert.IssuerID != nil {
 		// The issuer may be changed later, but its CA must still be asked when to renew this version.
@@ -324,10 +325,6 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		return err
 	}
 	s.announce(ctx, cert)
-
-	if err := repo.SetStatus(ctx, id, domain.StatusIssued); err != nil {
-		return err
-	}
 
 	_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
 		Actor:        auth.Actor(ctx),
@@ -348,10 +345,25 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	return nil
 }
 
-func pemBlockDER(pemBytes []byte) []byte {
-	b, _ := pem.Decode(pemBytes)
-	if b == nil {
-		return nil
+// clockSkew is how far our clock may differ from the CA's.
+const clockSkew = 5 * time.Minute
+
+// checkIssued returns the leaf of what the CA sent if it can serve all the names now with its private key.
+// If not, it must not replace a version that can.
+func checkIssued(issued *port.IssuedCertificate, names []string, now time.Time) (*x509.Certificate, error) {
+	pair, err := tls.X509KeyPair(issued.CertificatePEM, issued.PrivateKeyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("the CA's answer is not usable: %w", err)
 	}
-	return b.Bytes
+	leaf := pair.Leaf
+	for _, name := range names {
+		if err := leaf.VerifyHostname(name); err != nil {
+			return nil, fmt.Errorf("the CA's certificate lacks a name that was ordered: %w", err)
+		}
+	}
+	if leaf.NotBefore.After(now.Add(clockSkew)) || !leaf.NotAfter.After(now) {
+		return nil, fmt.Errorf("the CA's certificate is valid from %s to %s, but it is now %s; check the clock",
+			leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339), now.Format(time.RFC3339))
+	}
+	return leaf, nil
 }

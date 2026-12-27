@@ -38,9 +38,9 @@ func checkRenewalCandidates(t *testing.T, s testStore) {
 	}
 	must(s.CreateCertificate(ctx, cert))
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	version := func(newKey bool) *domain.CertificateVersion {
+	version := func() *domain.CertificateVersion {
 		t.Helper()
-		v := &domain.CertificateVersion{CertificateID: cert.ID, NotBefore: now, NotAfter: now.Add(time.Hour), NewKey: newKey}
+		v := &domain.CertificateVersion{CertificateID: cert.ID, NotBefore: now, NotAfter: now.Add(time.Hour)}
 		must(s.InsertCertificateVersion(ctx, v))
 		return v
 	}
@@ -50,8 +50,8 @@ func checkRenewalCandidates(t *testing.T, s testStore) {
 		must(err)
 		return got.KeyExposed
 	}
-	version(false)
-	latest := version(false)
+	version()
+	latest := version()
 	if !exposed() {
 		t.Error("the mark was cleared by a version with the old key")
 	}
@@ -79,7 +79,13 @@ func checkRenewalCandidates(t *testing.T, s testStore) {
 		got.RenewAfter == nil || !got.RenewAfter.Equal(now) || got.RenewCheckAt == nil || !got.RenewCheckAt.Equal(check) {
 		t.Fatalf("got %+v", got)
 	}
-	version(true)
+	ordered := now.Add(-time.Hour)
+	must(s.InsertCertificateVersion(ctx, &domain.CertificateVersion{
+		CertificateID: cert.ID, NotBefore: now, NotAfter: now.Add(time.Hour), NewKey: true, ACMEProvider: domain.ACMECustom, CreatedAt: ordered,
+	}))
+	if got := candidate(); !got.VersionCreatedAt.Equal(ordered) || got.VersionProvider != domain.ACMECustom {
+		t.Errorf("ordered at %s from %q", got.VersionCreatedAt, got.VersionProvider)
+	}
 	if exposed() {
 		t.Error("still marked after a version with a new key")
 	}
@@ -150,4 +156,20 @@ func checkRenewalLock(t *testing.T, s testStore) {
 		t.Fatal("a certificate left in renewing must stay visible to the scheduler")
 	}
 	claim(now.Add(time.Second), true)
+
+	if err := s.SetStatus(ctx, req.ID, domain.StatusRenewing); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		staleBefore time.Time
+		status      domain.CertificateStatus
+	}{{now, domain.StatusRenewing}, {now.Add(time.Minute), domain.StatusIssued}} {
+		if _, err := s.RepairAbandonedRenewals(ctx, tc.staleBefore); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetCertificate(ctx, req.ID)
+		if err != nil || got.Status != tc.status || (got.RenewalStartedAt == nil) != (tc.status == domain.StatusIssued) {
+			t.Fatalf("status %s, want %s, lock %v, %v", got.Status, tc.status, got.RenewalStartedAt, err)
+		}
+	}
 }

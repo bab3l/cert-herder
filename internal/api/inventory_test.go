@@ -392,3 +392,28 @@ func TestAPI_clientProfileNeedsAnotherIssuer(t *testing.T) {
 		t.Errorf("without the profile: %d %s", status, text)
 	}
 }
+
+func TestAPI_issuerOfManualCertificate(t *testing.T) {
+	c, _ := newClient(t)
+	issuer := c.create("/issuers", testIssuer)
+	assign := `{"issuer_id":"` + issuer + `"}`
+	path := "/certificates/" + c.create("/certificates", manualCert("m", ""))
+	expect := func(kind string, issuer any) {
+		t.Helper()
+		if o, _ := c.do("GET", path, "", 200); o["provider_kind"] != kind || o["issuer_id"] != issuer {
+			t.Errorf("provider_kind %v, issuer_id %v", o["provider_kind"], o["issuer_id"])
+		}
+	}
+	c.do("POST", "/certificates", manualCert("x", `,"issuer_id":"`+issuer+`"`), 400)
+	c.do("PATCH", path, `{"provider_kind":"manual","issuer_id":"`+issuer+`"}`, 400)
+	c.do("PATCH", path, `{"name":"m2"}`, 200)
+	c.do("PATCH", path, `{"issuer_id":null}`, 200)
+	expect("manual", nil)
+	c.do("PATCH", path, assign, 200)
+	expect("acme", issuer)
+	c.do("PATCH", path, `{"name":"m3"}`, 200)
+	expect("acme", issuer)
+	c.do("PATCH", path, `{"provider_kind":"manual"}`, 400)
+	c.do("PATCH", path, `{"provider_kind":"manual","issuer_id":null}`, 200)
+	expect("manual", nil)
+}
