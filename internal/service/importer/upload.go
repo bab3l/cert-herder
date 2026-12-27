@@ -13,6 +13,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 // Upload is a new version of a certificate, in PEM or as files of any kind that [certimport] reads.
@@ -93,6 +94,7 @@ func (s *Service) Upload(ctx context.Context, caller Caller, cert *domain.Certif
 	if up.Force {
 		details["forced"] = "true"
 	}
+	telemetry.Imported(ctx, "uploaded")
 	s.stored(ctx, caller, domain.AuditManualUpload, &changed, v, details)
 	return &Uploaded{Version: *v, Findings: c.Findings}, nil
 }

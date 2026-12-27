@@ -1,0 +1,167 @@
+# Traces, metrics and logs
+
+cert-herder sends traces, metrics and logs with OpenTelemetry (OTLP). Metrics are also at `/metrics` in
+Prometheus format, and logs always go to standard output as JSON. Without the variables below nothing
+leaves the service.
+
+Private keys, passwords, tokens, API keys, EAB secrets and CSRs are never part of it, and a test checks this.
+Certificate names, domains, tenant IDs and user names can be in traces and logs.
+
+## Turning it on
+
+    OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com:4318
+
+For a collector that expects gRPC:
+
+    OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com:4317
+    OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+
+The standard variables apply:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | off | `https://host:port`; `http://` sends without encryption |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | or `grpc` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | | `name=value,…`, for example to log in |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | system roots | File with the CA of the collector's certificate |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `_CLIENT_KEY` | | Files for mutual TLS |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Milliseconds for one export |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` with an endpoint | `none` turns one off |
+| `OTEL_SERVICE_NAME` | `cert-herder` | |
+| `OTEL_RESOURCE_ATTRIBUTES` | | `name=value,…`, for example `deployment.environment.name=production` |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | `parentbased_always_on` | Which traces to record |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds |
+| `OTEL_SDK_DISABLED` | `false` | `true` turns all exports off, but not `/metrics` |
+
+Each of the `OTEL_EXPORTER_OTLP_…` variables also exists for one signal, such as
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Such an endpoint is used as it is; to the general one, HTTP adds
+`/v1/traces` and so on. Only signals that have an endpoint are sent; the standard's default of a collector
+on `localhost` does not apply.
+
+The service does not start if an endpoint is not a URL or a certificate file cannot be read. Because an
+endpoint always has a scheme, `OTEL_EXPORTER_OTLP_INSECURE` has no effect.
+
+**Before this version** the endpoint was `host:port`, always gRPC and never encrypted. Change
+`collector:4317` to `http://collector:4317` and set `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`.
+
+A collector that is slow or down does not slow the service. What does not fit in the queues is lost, the log
+says so at most once a minute, and stopping takes at most 5 seconds longer.
+
+## Metrics
+
+`/metrics` needs no login. It reveals how many certificates, jobs and deliveries there are over all tenants,
+which CAs are in use, when the next certificate expires and how busy the service is, but no names. To keep it
+apart, set `CERT_HERDER_METRICS_LISTEN`, for example to `127.0.0.1:9090`. It is then served only there.
+
+These are read from the database, at most every 10 seconds, and **every replica reports the same values**. Use
+`max`, not `sum`, over replicas. They are missing while the database cannot be read.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `cert_herder_certificates` | `provider_kind`, `status`, `acme_provider`, `challenge_type` | Certificates |
+| `cert_herder_certificates_by_expiry` | `expires_in`, `renewal` | Current versions by time left: `expired`, `0-1d`, `1-7d`, `7-14d`, `14-30d`, `30-90d`, `90d+`. Empty ranges are missing. `renewal` is `automatic` if the service will renew it, otherwise `manual` |
+| `cert_herder_next_expiry_timestamp_seconds` | `renewal` | When the next certificate that is still valid expires |
+| `cert_herder_acme_in_renewal_window` | | Due for renewal and not being renewed now |
+| `cert_herder_jobs` | `kind`, `state` | Stored jobs |
+| `cert_herder_jobs_due` | `kind` | Could run, but were not started yet |
+| `cert_herder_jobs_oldest_due_age_seconds` | `kind` | How long the oldest of these has waited; 0 without any |
+| `cert_herder_deliveries` | `state` | Current versions at their destinations |
+
+These count what one process did since it started. Use `sum` over replicas. Each of the durations is a
+histogram, with `_count`, `_sum` and `_bucket`.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `cert_herder_job_duration_seconds` | `kind`, `result` | Attempts of jobs: `done`, `postponed`, `retry` or `failed` for good |
+| `cert_herder_issuance_duration_seconds` | `kind`, `challenge`, `result` | Orders at a CA: `issue` or `renew`; `issued` or `failed` |
+| `cert_herder_delivery_duration_seconds` | `target`, `operation`, `result` | `deliver`: `written`, `unchanged`, `rejected` or `error`; `inspect`: `read`, `rejected` or `error` |
+| `cert_herder_destination_login_refusals_total` | `target` | Logins that a destination refused |
+| `cert_herder_imports_total` | `action` | Certificates in imports (`created`, `new_version`, `present`, `skipped`) and single uploads (`uploaded`); not dry runs |
+| `cert_herder_outgoing_request_duration_seconds` | `target`, `result` | Requests to `acme`, `vault`, `ldap`, `route53`, `sts`: `ok` or `error` |
+| `http_server_request_duration_seconds` | `http_request_method`, `http_route`, `http_response_status_code` | Requests to the service, without `/health` and `/metrics` |
+
+Over OTLP the names have dots and no unit, such as `cert_herder.job.duration`.
+
+### Suggested alerts
+
+```yaml
+groups:
+  - name: cert-herder
+    rules:
+      - alert: CertificateNotRenewed # automatic renewal should have replaced it long ago
+        expr: max by (expires_in) (cert_herder_certificates_by_expiry{renewal="automatic", expires_in=~"expired|0-1d|1-7d"}) > 0
+        for: 1h
+      - alert: CertificateNeedsAttention # nobody else will renew it
+        expr: max by (expires_in) (cert_herder_certificates_by_expiry{renewal="manual", expires_in=~"0-1d|1-7d|7-14d"}) > 0
+      - alert: OrdersFail
+        expr: sum by (kind) (increase(cert_herder_issuance_duration_seconds_count{result="failed"}[6h])) > 3
+      - alert: JobFailedForGood
+        expr: sum by (kind) (increase(cert_herder_job_duration_seconds_count{result="failed"}[1h])) > 0
+      - alert: QueueStuck
+        expr: max by (kind) (cert_herder_jobs_oldest_due_age_seconds) > 900
+        for: 5m
+      - alert: DestinationRefusesLogin
+        expr: sum by (target) (increase(cert_herder_destination_login_refusals_total[1h])) > 0
+      - alert: DeliveriesNotDone
+        expr: max by (state) (cert_herder_deliveries{state=~"failed|retrying|drifted"}) > 0
+        for: 1h
+      - alert: NoNumbers # the service is down, or cannot read its database
+        expr: absent(cert_herder_acme_in_renewal_window)
+        for: 10m
+```
+
+Certificates that live only for a few days are always in the first ranges; leave these out of the first rule if
+you have any. Prometheus does not see an increase in a counter that appears with its first event, so a
+single failure right after a start can go unnoticed there. `cert_herder_jobs` with `state="failed"` still shows it.
+
+## Traces
+
+A request to the service is one trace, and continues that of the caller if it sends `traceparent`. A job has its
+own trace, linked to the request that asked for it.
+
+| Span | Meaning |
+|---|---|
+| `GET /api/v1/certificates/{id}` and so on | A request, by route. The path and query are not recorded |
+| `job cert.renew` and so on | An attempt of a job |
+| `acme.issue`, `acme.renew` | Obtaining a certificate, with the steps `acme.account`, `acme.order`, `acme.challenge` (one per name), `acme.finalize` |
+| `dns.present`, `dns.clean_up` | Changing TXT records; `dns.wait_in_sync` waits for Route 53 and `dns.wait_public` for public DNS |
+| `delivery.deliver`, `delivery.inspect` | One destination |
+| `acme POST`, `vault login`, `route53 GetChange`, `ldap bind` and so on | One request to another system |
+| `pfx.decode` | The process that opens a PKCS#12 file |
+| `db ListCertificates` and so on | One query by name, up to its first row, without SQL and values |
+
+A failed span has `error.type`: a status, a code or the type of the error. Its text is only in the log. The regular
+searches for work have no spans.
+
+No trace headers are sent to CAs, AWS, Vault or LDAP servers.
+
+## Logs
+
+Lines that belong to a trace have `trace_id` and `span_id`. Each request makes one line with `method`, `route`,
+`status` and `duration_ms`, except for `/health` and `/metrics`. Levels are the same in the export as on standard
+output.
+
+## Trying it
+
+`collector.yaml`:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: 0.0.0.0:4317}
+      http: {endpoint: 0.0.0.0:4318}
+exporters:
+  debug: {verbosity: detailed}
+service:
+  pipelines:
+    traces: {receivers: [otlp], exporters: [debug]}
+    metrics: {receivers: [otlp], exporters: [debug]}
+    logs: {receivers: [otlp], exporters: [debug]}
+```
+
+    docker run --rm -p 127.0.0.1:4318:4318 -v ./collector.yaml:/etc/otelcol/config.yaml otel/opentelemetry-collector
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 cert-herder
+
+For TLS, give the receivers a certificate with `tls: {cert_file: …, key_file: …}`, use `https://` and set
+`OTEL_EXPORTER_OTLP_CERTIFICATE` if its CA is your own.

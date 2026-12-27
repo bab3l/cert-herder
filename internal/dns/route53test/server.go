@@ -4,6 +4,7 @@ package route53test
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -115,7 +116,8 @@ func (s *Server) RoundTrip(r *http.Request) (*http.Response, error) {
 	go func() {
 		defer close(reply)
 		defer func() {
-			if v := recover(); v != nil && v != http.ErrAbortHandler {
+			v := recover()
+			if err, _ := v.(error); v != nil && !errors.Is(err, http.ErrAbortHandler) {
 				panic(v)
 			}
 		}()

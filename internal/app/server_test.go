@@ -128,42 +128,6 @@ func TestNewHandler_apiWithValidKey(t *testing.T) {
 	}
 }
 
-func TestNewHandler_metrics(t *testing.T) {
-	cfg, st, cleanup := testAppDeps(t)
-	defer cleanup()
-	req := &domain.Certificate{
-		Name:         "m",
-		ProviderKind: domain.ProviderKindManual,
-		Domains:      []string{"metrics.test"},
-		Status:       domain.StatusDraft,
-	}
-	if err := st.Tenant(domain.DefaultTenant).CreateCertificate(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil, renewal.NewPolicy(cfg.ACME))
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	res, err := http.Get(srv.URL + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("status %d", res.StatusCode)
-	}
-	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(b)
-	if !strings.Contains(body, "cert_herder_certificates") {
-		t.Fatalf("metrics body missing gauge name: %s", body)
-	}
-	if !strings.Contains(body, "cert_herder_acme_in_renewal_window") {
-		t.Fatalf("metrics body missing renewal window gauge: %s", body)
-	}
-}
-
 func TestNewHandler_loginRequiredAndLimited(t *testing.T) {
 	cfg, st, cleanup := testAppDeps(t)
 	defer cleanup()

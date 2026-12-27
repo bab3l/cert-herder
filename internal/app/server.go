@@ -7,7 +7,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/cert-herder/cert-herder/internal/api"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
@@ -16,12 +15,12 @@ import (
 	"github.com/cert-herder/cert-herder/internal/certimport"
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/metrics"
 	"github.com/cert-herder/cert-herder/internal/pfxproc"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	"github.com/cert-herder/cert-herder/internal/service/importer"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 	"github.com/cert-herder/cert-herder/internal/web"
 )
 
@@ -35,11 +34,12 @@ const (
 // NewHandler builds the HTTP mux: public health + ACME http-01, API key–protected JSON API, then HTMX UI (templ) with scs sessions when auth is enabled.
 // Optional authOpts (e.g. [auth.WithLDAPDialer]) apply to the web login form and credential checks.
 func NewHandler(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, deliveries *delivery.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) http.Handler {
-	return otelhttp.NewHandler(newRouter(cfg, data, alog, acme, deliveries, policy, authOpts...), "cert-herder")
+	return newRouter(cfg, data, alog, acme, deliveries, policy, authOpts...)
 }
 
 func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesvc.Service, deliveries *delivery.Service, policy renewal.Policy, authOpts ...auth.MiddlewareOption) chi.Router {
 	r := chi.NewRouter()
+	r.Use(record)
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(60 * time.Second))
@@ -47,7 +47,9 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	r.Handle("/metrics", metrics.Handler(data, data, policy))
+	if cfg.MetricsListenAddr == "" {
+		r.Handle("/metrics", telemetry.MetricsHandler())
+	}
 	r.Get("/.well-known/acme-challenge/{token}", acmeChallenge(data.HTTP01Answer))
 
 	var apiRoutes http.Handler

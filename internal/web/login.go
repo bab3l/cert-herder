@@ -60,7 +60,7 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 				h.Limiter.Cancel(r, user)
 			}
 			// The detail may name internal hosts, so it goes to the log only.
-			slog.Error("login backend", "error", err)
+			slog.ErrorContext(r.Context(), "login backend", "error", err)
 			h.loginForm(w, r, http.StatusServiceUnavailable, loginView{next, user, "Signing in does not work at the moment. The reason is in the service's log. Try again later."})
 			return
 		}

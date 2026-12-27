@@ -20,6 +20,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/keystore"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/cert-herder/cert-herder/internal/version"
 )
 
 // RunDeps are injectable boundaries for [run]. Nil function fields use production defaults.
@@ -40,8 +41,8 @@ func run(deps RunDeps) error {
 		deps.LoadConfig = config.Load
 	}
 	if deps.SetupTelemetry == nil {
-		deps.SetupTelemetry = func(ctx context.Context, cfg config.Config) (func(context.Context) error, error) {
-			return telemetry.Setup(ctx, cfg.ServiceName, cfg.OTLPEndpoint, nil)
+		deps.SetupTelemetry = func(ctx context.Context, _ config.Config) (func(context.Context) error, error) {
+			return telemetry.Setup(ctx)
 		}
 	}
 	if deps.OpenDatabase == nil {
@@ -109,6 +110,13 @@ func run(deps RunDeps) error {
 		// Also covers a server that failed; runs before the database is closed.
 		defer drain()
 	}
+	if cfg.MetricsListenAddr != "" {
+		stop, _, err := serveMetrics(cfg.MetricsListenAddr)
+		if err != nil {
+			return fmt.Errorf("metrics: %w", err)
+		}
+		defer stop()
+	}
 	return deps.RunHTTPServer(cfg, h, drain)
 }
 
@@ -154,7 +162,7 @@ func defaultRunHTTPServer(cfg config.Config, h http.Handler, drain func()) error
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", cfg.ListenAddr)
+		slog.Info("listening", "addr", cfg.ListenAddr, "version", version.Version)
 		errCh <- srv.ListenAndServe()
 	}()
 

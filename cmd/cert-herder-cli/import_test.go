@@ -309,7 +309,7 @@ func TestImport_wholePath(t *testing.T) {
 	// Later the repository gets a new certificate, and one whose name is taken.
 	next := certtest.Server(t, r.ca, "shop.test", certtest.Names("www.shop.test"), certtest.Valid(0, 90))
 	r.write(t, "shop/2027/shop.pem", next.PEM(), next.KeyPEM(t))
-	other := certtest.Server(t, r.ca, "win.test", certtest.Names("other.test"))
+	other := certtest.Server(t, r.ca, "win.test", certtest.Names("other.test"), certtest.Valid(0, 200)) // gets the name, being valid longest
 	r.write(t, "win/other.pem", other.PEM(), other.KeyPEM(t))
 	code, out, _ = cli(t, s.env(), "", append(args, "--yes", "--key-exposed=false")...)
 	contains(t, out, "1 added as a new version", "name taken")

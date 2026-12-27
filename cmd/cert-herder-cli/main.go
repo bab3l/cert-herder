@@ -13,6 +13,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/cert-herder/cert-herder/internal/pfxproc"
+	"github.com/cert-herder/cert-herder/internal/version"
 )
 
 // Exit codes.
@@ -26,6 +27,8 @@ const usage = `usage: cert-herder-cli import --dir DIR [options]
 
 Imports the certificates and keys in a directory, such as a Git repository.
 Run "cert-herder-cli import --help" for the options.
+
+"cert-herder-cli version" prints the version.
 `
 
 // environment is what the program gets from outside, so that tests can replace it.
@@ -85,6 +88,10 @@ func readPassword(ctx context.Context) (string, error) {
 }
 
 func run(ctx context.Context, env environment, args []string) int {
+	if len(args) == 1 && args[0] == "version" {
+		_, _ = fmt.Fprintln(env.stdout, version.Version)
+		return exitOK
+	}
 	if len(args) == 0 || args[0] != "import" {
 		_, _ = fmt.Fprint(env.stderr, usage)
 		return exitUsage
