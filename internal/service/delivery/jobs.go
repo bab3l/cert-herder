@@ -299,6 +299,8 @@ func (a *attempt) failed(ctx context.Context, err error) error {
 			return a.pending(ctx, text, jobs.RetryAt(errors.Join(err, gerr), a.now().Add(loginRetry)))
 		}
 		return a.pending(ctx, text, jobs.Permanent(err)) // the reconciler queues it once a login works
+	case vaultclient.Down(err): // the pause already limits how often the server is asked
+		return a.pending(ctx, text, jobs.RetryAt(err, a.now().Add(min(retryDelay(a.job.Attempts), maxPause))))
 	case !errors.Is(err, port.ErrRejected):
 		return a.pending(ctx, text, a.retry(a.job, err))
 	}

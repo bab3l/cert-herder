@@ -123,8 +123,8 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
 `delivery_state` of the certificate is the worst of these for its current version. The metric
 `cert_herder_deliveries` counts them, with `retrying` for a `pending` one that had an error.
 
-- **Errors**, such as a sealed or unreachable Vault, are retried after 1, 2, 4 minutes and so on up
-  to an hour, for as long as it takes, and at once when the destination is changed.
+- **Errors** are retried after 1, 2, 4 minutes and so on up to an hour, or up to 5 minutes if Vault is
+  sealed or cannot be reached, for as long as it takes, and at once when the destination is changed.
 - **A slow or unavailable server** gets at most two of a tenant's certificates at a time from each
   replica. After a timeout or a 503 answer it gets none for 30 seconds, and after further ones for up to
   5 minutes. After a 429, another 5xx answer or a TLS error only that destination waits. Other servers do

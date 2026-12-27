@@ -1198,7 +1198,7 @@ func TestSealedServer(t *testing.T) {
 				t.Errorf("%d attempts", tries)
 			}
 		})
-		f.wait(10 * time.Minute)
+		f.wait(maxPause + 90*time.Second)
 		if f.vault.writes != 12 {
 			t.Errorf("%d of 12 delivered", f.vault.writes)
 		}
