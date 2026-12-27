@@ -19,6 +19,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/service/importer"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 )
 
@@ -33,6 +34,8 @@ type Handlers struct {
 	ACME    *acmesvc.Service
 	// DevMode permits plain HTTP addresses.
 	DevMode bool
+	// Import stores certificates that were not issued here.
+	Import *importer.Service
 }
 
 // call is one authorized request. All data access goes through store, which is limited to the
@@ -84,6 +87,7 @@ func (h *Handlers) Routes() chi.Router {
 		{"POST", "/tenants", apiauth.TenantsManage, h.createTenant},
 		{"POST", "/tenants/{id}/credentials", apiauth.TenantsManage, h.createTenantCredential},
 	}
+	routes = append(routes, h.importRoutes()...)
 	routes = append(routes, consumers.routes(h, "/consumers")...)
 	routes = append(routes, profiles.routes(h, "/profiles")...)
 	routes = append(routes, issuers.routes(h, "/issuers")...)
@@ -105,7 +109,7 @@ func (h *Handlers) serve(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, err := apiauth.Authorize(r.Context(), rt.perm)
 		if err == nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(rt.path))
 			err = rt.handle(&call{Request: r, w: w, caller: p, store: h.Stores.Tenant(p.TenantID)})
 		}
 		if err != nil {

@@ -15,9 +15,17 @@ import (
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/metrics"
+	"github.com/cert-herder/cert-herder/internal/pfxproc"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/service/importer"
 	"github.com/cert-herder/cert-herder/internal/web"
+)
+
+// Limits for uploaded PKCS#12 files, which can be made to occupy a CPU core without end.
+const (
+	maxPFXProcesses = 2
+	pfxTimeLimit    = 5 * time.Second
 )
 
 // NewHandler builds the HTTP mux: public health + ACME http-01, API key–protected JSON API, then HTMX UI (templ) with scs sessions when auth is enabled.
@@ -41,6 +49,7 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 	r.Route("/api/v1", func(ar chi.Router) {
 		ar.Use(apiauth.Middleware(data, alog))
 		apiH := &api.Handlers{Stores: data, Tenants: data, Audit: alog, ACME: acme, DevMode: cfg.DevMode}
+		apiH.Import = &importer.Service{PFX: pfxproc.New(maxPFXProcesses, pfxTimeLimit).Run, Audit: alog}
 		ar.Mount("/", apiH.Routes())
 	})
 

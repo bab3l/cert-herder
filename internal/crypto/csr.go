@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
@@ -59,7 +60,7 @@ func GenerateCSR(cert *domain.Certificate, keyType string) (csrPEM, keyPEM []byt
 		Subject: pkix.Name{
 			CommonName: cert.Domains[0],
 		},
-		DNSNames:    cert.Domains,
+		DNSNames:    slices.DeleteFunc(slices.Clone(cert.Domains), func(d string) bool { return net.ParseIP(d) != nil }),
 		IPAddresses: parseIPs(cert.Domains),
 	}
 

@@ -41,7 +41,8 @@ var roles = map[string]string{
 	"GET /api/v1/certificates/{id}/jobs": "aovc", "GET /api/v1/certificates/{id}/deliveries": "aovc",
 	"GET /api/v1/certificates/{id}/versions": "aovc", "GET /api/v1/certificates/{id}/versions/{version_id}": "aovc",
 	"GET /api/v1/certificates/{id}/versions/{version_id}/private-key": "ac",
-	"GET /api/v1/jobs/{id}": "aovc",
+	"GET /api/v1/jobs/{id}":            "aovc",
+	"POST /api/v1/certificates/import": "ao", "POST /api/v1/certificates/{id}/versions": "ao",
 
 	"GET /api/v1/consumers": "aov", "POST /api/v1/consumers": "a",
 	"GET /api/v1/consumers/{id}": "aov", "PATCH /api/v1/consumers/{id}": "a", "DELETE /api/v1/consumers/{id}": "a",
@@ -202,6 +203,8 @@ func (f *accessFixture) populate(tenant domain.TenantID, name string) objects {
 	add("/credentials", `{"name":"`+name+`","role":"consumer","consumer_id":"`+consumer+`","expires_at":"2099-01-01T00:00:00Z"}`)
 	cert := add("/certificates", `{"name":"`+name+`","provider_kind":"acme","acme_provider":"letsencrypt","domains":["a.test"],"consumer_id":"`+consumer+
 		`","profile_id":"`+profile+`","destination_ids":["`+dest+`"]}`)
+
+	o.bodies["/api/v1/certificates/import"] = `{"files":[{"name":"a","content":""}],"consumer_id":"` + consumer + `"}`
 
 	certID, now := uuid.MustParse(cert), time.Now()
 	v := &domain.CertificateVersion{CertificateID: certID, NotBefore: now, NotAfter: now.Add(time.Hour), PrivateKeyPEM: []byte("key-of-" + name)}

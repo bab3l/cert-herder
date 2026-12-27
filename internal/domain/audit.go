@@ -14,6 +14,7 @@ const (
 	AuditCertCreate      AuditAction = "certificate.create"
 	AuditCertUpdate      AuditAction = "certificate.update"
 	AuditCertDelete      AuditAction = "certificate.delete"
+	AuditCertImport      AuditAction = "certificate.import"
 	AuditCertIssuance    AuditAction = "certificate.issuance"
 	AuditKeyRead         AuditAction = "certificate.private_key_read"
 	AuditRenewalStart    AuditAction = "renewal.start"

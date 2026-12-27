@@ -31,7 +31,7 @@ type secretColumn struct{ table, idColumn, column, label string }
 var encryptedColumns = []secretColumn{
 	{"certificate_versions", "id", "private_key_pem", labelVersionKey},
 	{"manual_csrs", "certificate_id", "private_key_pem", labelManualCSRKey},
-	{"manual_certs", "certificate_id", "key_pem", labelManualCertKey},
+	{"manual_certs", "certificate_id", "key_pem", labelManualCertKey}, // no longer used, but may hold keys
 	{"acme_accounts", "id", "account_key_pem_enc", labelACMEAccountKey},
 	{"issuers", "id", "secrets", labelIssuerSecrets},
 	{"destinations", "id", "secrets", labelDestinationSecrets},

@@ -140,13 +140,6 @@ type CertificateVersion struct {
 	CreatedAt     time.Time
 }
 
-// ManualCertArtifacts holds PEM material managed outside ACME.
-type ManualCertArtifacts struct {
-	CertificatePEM []byte
-	ChainPEM       []byte
-	PrivateKeyPEM  []byte
-}
-
 // CSRBundle is generated for manual submission to an external CA.
 type CSRBundle struct {
 	PEM []byte

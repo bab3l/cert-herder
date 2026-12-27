@@ -95,6 +95,7 @@ func TestIntegration_Postgres_CrossTenant(t *testing.T) {
 	checkInventory(t, s)
 	checkDamagedRow(t, s)
 	checkPathRace(t, s)
+	checkImports(t, s)
 }
 
 func TestIntegration_Postgres_Orphans(t *testing.T) {
