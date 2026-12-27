@@ -57,6 +57,25 @@ func checkJobs(t *testing.T, s testStore) {
 	if ok {
 		t.Fatal("second job queued for the same subject")
 	}
+	// Each target of a subject has a job of its own. They are due later than all jobs below.
+	delivered, target := uuid.New(), uuid.New()
+	for _, tc := range []struct {
+		target *uuid.UUID
+		queued bool
+	}{{nil, true}, {&target, true}, {&target, false}} {
+		j := &domain.Job{Kind: domain.JobDeliver, SubjectID: delivered, TargetID: tc.target, MaxAttempts: 1, RunAt: now.Add(48 * time.Hour)}
+		ok, err := s.EnqueueJobIfNone(ctx, j)
+		must(err)
+		if ok != tc.queued {
+			t.Fatalf("job for target %v queued: %v", tc.target, ok)
+		}
+		if !ok {
+			continue
+		}
+		if got, err := s.GetJob(ctx, j.ID); err != nil || (got.TargetID == nil) != (tc.target == nil) {
+			t.Fatalf("stored job: %+v %v", got, err)
+		}
+	}
 	j, err := s.ClaimJob(ctx, "w1", now, now.Add(time.Minute))
 	must(err)
 	if j != nil {

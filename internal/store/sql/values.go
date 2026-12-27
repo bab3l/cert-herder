@@ -51,6 +51,9 @@ func nullID(id *uuid.UUID) sql.NullString {
 	return sql.NullString{String: id.String(), Valid: true}
 }
 
+// optionalID writes no ID as empty text.
+func optionalID(id *uuid.UUID) string { return nullID(id).String }
+
 func boolInt(b bool) int64 {
 	if b {
 		return 1
@@ -111,6 +114,8 @@ func (r *reader) nullID(s sql.NullString) *uuid.UUID {
 	id := r.id(s.String)
 	return &id
 }
+
+func (r *reader) optionalID(s string) *uuid.UUID { return r.nullID(nullString(s)) }
 
 func (r *reader) time(s string) time.Time {
 	t, err := parseTime(s)

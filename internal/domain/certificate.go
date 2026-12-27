@@ -130,7 +130,9 @@ type CertificateVersion struct {
 	// Sequence numbers the versions of one certificate from 1. The store assigns it.
 	Sequence int64
 	// RenewAfter is when the CA suggests renewing (ARI), if it does.
-	RenewAfter    *time.Time
+	RenewAfter *time.Time
+	// RenewCheckAt is when to ask the CA again. Nil means it was never asked.
+	RenewCheckAt  *time.Time
 	ProviderKind  ProviderKind
 	ACMEProvider  ACMEProviderName
 	CustomACMEURL string

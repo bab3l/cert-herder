@@ -1,16 +1,20 @@
 -- name: InsertJob :execrows
-INSERT INTO jobs (id, tenant_id, kind, subject_id, state, max_attempts, run_at, requested_by, trace_parent, baseline, created_at, updated_at)
-VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(kind), sqlc.arg(subject_id), 'queued', sqlc.arg(max_attempts),
+INSERT INTO jobs (id, tenant_id, kind, subject_id, target_id, state, max_attempts, run_at, requested_by, trace_parent, baseline, created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(kind), sqlc.arg(subject_id), sqlc.arg(target_id), 'queued', sqlc.arg(max_attempts),
         sqlc.arg(run_at), sqlc.arg(requested_by), sqlc.arg(trace_parent), sqlc.arg(baseline), sqlc.arg(created_at), sqlc.arg(updated_at))
 ON CONFLICT DO NOTHING;
 
 -- name: ReplaceQueuedJob :execrows
 UPDATE jobs SET kind = sqlc.arg(kind), run_at = sqlc.arg(run_at), attempts = 0, max_attempts = sqlc.arg(max_attempts),
     requested_by = sqlc.arg(requested_by), trace_parent = sqlc.arg(trace_parent), baseline = sqlc.arg(baseline), updated_at = sqlc.arg(updated_at)
-WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id) AND state = 'queued';
+WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id) AND target_id = sqlc.arg(target_id) AND state = 'queued';
 
 -- name: GetActiveJob :one
 SELECT * FROM jobs
+WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id) AND target_id = sqlc.arg(target_id) AND state IN ('queued', 'running');
+
+-- name: CountActiveJobs :one
+SELECT COUNT(*) FROM jobs
 WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id) AND state IN ('queued', 'running');
 
 -- name: GetJob :one

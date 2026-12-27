@@ -21,7 +21,7 @@ SELECT * FROM certificate_versions
 WHERE tenant_id = sqlc.arg(tenant_id) AND certificate_id = sqlc.arg(certificate_id) AND id = sqlc.arg(id);
 
 -- name: SetVersionRenewAfter :execrows
-UPDATE certificate_versions SET renew_after = sqlc.arg(renew_after)
+UPDATE certificate_versions SET renew_after = sqlc.arg(renew_after), renew_check_at = sqlc.arg(renew_check_at)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: ListVersionsWithoutFingerprint :many

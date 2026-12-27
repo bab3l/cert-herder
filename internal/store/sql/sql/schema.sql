@@ -173,6 +173,7 @@ CREATE TABLE certificate_versions (
     serial TEXT NOT NULL,
     renew_after BIGINT,
     created_at TEXT NOT NULL,
+    renew_check_at BIGINT,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, certificate_id, sequence),
     FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE
@@ -201,6 +202,9 @@ CREATE TABLE deliveries (
     delivered_at BIGINT,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
+    path TEXT NOT NULL DEFAULT '',
+    destination_revision BIGINT NOT NULL DEFAULT 0,
+    checked_at BIGINT,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, version_id, destination_id),
     FOREIGN KEY (tenant_id, version_id) REFERENCES certificate_versions (tenant_id, id) ON DELETE CASCADE,
@@ -285,11 +289,12 @@ CREATE TABLE jobs (
     baseline TEXT NOT NULL DEFAULT '',
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
-    finished_at BIGINT NOT NULL DEFAULT 0
+    finished_at BIGINT NOT NULL DEFAULT 0,
+    target_id TEXT NOT NULL DEFAULT ''
 );
 
--- At most one unfinished job per subject.
-CREATE UNIQUE INDEX idx_jobs_active ON jobs (tenant_id, subject_id) WHERE state IN ('queued', 'running');
+-- At most one unfinished job per subject and target.
+CREATE UNIQUE INDEX idx_jobs_active ON jobs (tenant_id, subject_id, target_id) WHERE state IN ('queued', 'running');
 CREATE INDEX idx_jobs_state_run_at ON jobs (state, run_at);
 CREATE INDEX idx_jobs_subject ON jobs (tenant_id, subject_id, created_at DESC);
 

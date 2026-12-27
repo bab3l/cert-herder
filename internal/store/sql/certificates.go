@@ -178,12 +178,12 @@ func (t *tenantStore) DeleteCertificate(ctx context.Context, id uuid.UUID) error
 		if err := q.DeleteQueuedJobs(ctx, sqlcgen.DeleteQueuedJobsParams{TenantID: t.tenant, SubjectID: id.String()}); err != nil {
 			return err
 		}
-		_, err := q.GetActiveJob(ctx, sqlcgen.GetActiveJobParams{TenantID: t.tenant, SubjectID: id.String()})
-		if err == nil {
-			return port.ErrJobRunning
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		n, err := q.CountActiveJobs(ctx, sqlcgen.CountActiveJobsParams{TenantID: t.tenant, SubjectID: id.String()})
+		if err != nil {
 			return err
+		}
+		if n > 0 {
+			return port.ErrJobRunning
 		}
 		return deleted(q.DeleteCertificate(ctx, sqlcgen.DeleteCertificateParams{TenantID: t.tenant, ID: id.String()}))
 	})
@@ -267,7 +267,7 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 	return domain.CertificateVersion{
 		ID: p.id(r.ID), CertificateID: p.id(r.CertificateID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
 		LeafPEM: []byte(r.LeafPem), ChainPEM: []byte(r.ChainPem), HasPrivateKey: r.PrivateKeyPem != "",
-		Fingerprint: r.Fingerprint, Serial: r.Serial, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter),
+		Fingerprint: r.Fingerprint, Serial: r.Serial, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
 		ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 		CustomACMEURL: r.CustomAcmeUrl.String, ChallengeType: domain.ChallengeType(r.ChallengeType.String),
 		CreatedAt: p.time(r.CreatedAt),
@@ -344,12 +344,12 @@ func (t *tenantStore) GetVersionKey(ctx context.Context, certificateID, versionI
 	return t.openKey(ctx, row.PrivateKeyPem, labelVersionKey, row.ID)
 }
 
-func (t *tenantStore) SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at *time.Time) error {
-	if err := domain.CheckTime("renew_after", at); err != nil {
+func (t *tenantStore) SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at, checkAgainAt *time.Time) error {
+	if err := errors.Join(domain.CheckTime("renew_after", at), domain.CheckTime("renew_check_at", checkAgainAt)); err != nil {
 		return err
 	}
 	return updated(t.q.SetVersionRenewAfter(ctx, sqlcgen.SetVersionRenewAfterParams{
-		RenewAfter: nullMillis(at), TenantID: t.tenant, ID: versionID.String(),
+		RenewAfter: nullMillis(at), RenewCheckAt: nullMillis(checkAgainAt), TenantID: t.tenant, ID: versionID.String(),
 	}))
 }
 
@@ -358,6 +358,7 @@ func (t *tenantStore) SaveDelivery(ctx context.Context, d *domain.Delivery) erro
 	if err := t.q.UpsertDelivery(ctx, sqlcgen.UpsertDeliveryParams{
 		TenantID: t.tenant, ID: uuid.NewString(), VersionID: d.VersionID.String(), DestinationID: d.DestinationID.String(),
 		State: string(d.State), Revision: d.Revision, LastError: d.LastError, DeliveredAt: nullMillis(d.DeliveredAt),
+		Path: d.Path, DestinationRevision: d.DestinationRevision, CheckedAt: nullMillis(d.CheckedAt),
 		CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
 	}); err != nil {
 		return writeError(err)
@@ -380,6 +381,7 @@ func deliveryFromRow(r sqlcgen.Delivery) (domain.Delivery, error) {
 	return domain.Delivery{
 		ID: p.id(r.ID), VersionID: p.id(r.VersionID), DestinationID: p.id(r.DestinationID),
 		State: domain.DeliveryState(r.State), Revision: r.Revision, LastError: r.LastError,
+		Path: r.Path, DestinationRevision: r.DestinationRevision, CheckedAt: fromNullMillis(r.CheckedAt),
 		DeliveredAt: fromNullMillis(r.DeliveredAt), CreatedAt: fromMillis(r.CreatedAt), UpdatedAt: fromMillis(r.UpdatedAt),
 	}, p.err
 }

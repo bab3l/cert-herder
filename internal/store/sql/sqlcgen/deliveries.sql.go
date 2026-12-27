@@ -11,7 +11,7 @@ import (
 )
 
 const getDelivery = `-- name: GetDelivery :one
-SELECT tenant_id, id, version_id, destination_id, state, revision, last_error, delivered_at, created_at, updated_at FROM deliveries
+SELECT tenant_id, id, version_id, destination_id, state, revision, last_error, delivered_at, created_at, updated_at, path, destination_revision, checked_at FROM deliveries
 WHERE tenant_id = ?1 AND version_id = ?2 AND destination_id = ?3
 `
 
@@ -35,12 +35,15 @@ func (q *Queries) GetDelivery(ctx context.Context, arg GetDeliveryParams) (Deliv
 		&i.DeliveredAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Path,
+		&i.DestinationRevision,
+		&i.CheckedAt,
 	)
 	return i, err
 }
 
 const listDeliveries = `-- name: ListDeliveries :many
-SELECT d.tenant_id, d.id, d.version_id, d.destination_id, d.state, d.revision, d.last_error, d.delivered_at, d.created_at, d.updated_at FROM deliveries d
+SELECT d.tenant_id, d.id, d.version_id, d.destination_id, d.state, d.revision, d.last_error, d.delivered_at, d.created_at, d.updated_at, d.path, d.destination_revision, d.checked_at FROM deliveries d
 INNER JOIN certificate_versions v ON v.tenant_id = d.tenant_id AND v.id = d.version_id
 WHERE d.tenant_id = ?1 AND v.certificate_id = ?2
 ORDER BY d.created_at DESC, d.id
@@ -71,6 +74,9 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 			&i.DeliveredAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Path,
+			&i.DestinationRevision,
+			&i.CheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -86,27 +92,33 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 }
 
 const upsertDelivery = `-- name: UpsertDelivery :exec
-INSERT INTO deliveries (tenant_id, id, version_id, destination_id, state, revision, last_error, delivered_at, created_at, updated_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+INSERT INTO deliveries (tenant_id, id, version_id, destination_id, state, revision, last_error, delivered_at, path, destination_revision, checked_at, created_at, updated_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
 ON CONFLICT (tenant_id, version_id, destination_id) DO UPDATE SET
     state = excluded.state,
     revision = excluded.revision,
     last_error = excluded.last_error,
     delivered_at = excluded.delivered_at,
+    path = excluded.path,
+    destination_revision = excluded.destination_revision,
+    checked_at = excluded.checked_at,
     updated_at = excluded.updated_at
 `
 
 type UpsertDeliveryParams struct {
-	TenantID      string
-	ID            string
-	VersionID     string
-	DestinationID string
-	State         string
-	Revision      string
-	LastError     string
-	DeliveredAt   sql.NullInt64
-	CreatedAt     int64
-	UpdatedAt     int64
+	TenantID            string
+	ID                  string
+	VersionID           string
+	DestinationID       string
+	State               string
+	Revision            string
+	LastError           string
+	DeliveredAt         sql.NullInt64
+	Path                string
+	DestinationRevision int64
+	CheckedAt           sql.NullInt64
+	CreatedAt           int64
+	UpdatedAt           int64
 }
 
 func (q *Queries) UpsertDelivery(ctx context.Context, arg UpsertDeliveryParams) error {
@@ -119,6 +131,9 @@ func (q *Queries) UpsertDelivery(ctx context.Context, arg UpsertDeliveryParams) 
 		arg.Revision,
 		arg.LastError,
 		arg.DeliveredAt,
+		arg.Path,
+		arg.DestinationRevision,
+		arg.CheckedAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)

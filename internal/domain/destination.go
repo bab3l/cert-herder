@@ -123,7 +123,13 @@ type Delivery struct {
 	State         DeliveryState
 	Revision      string // the destination's own version of the entry
 	LastError     string
-	DeliveredAt   *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// Path is where the version was last sent, and DestinationRevision the destination's revision then.
+	// If either has changed since, a delivery that failed may work now.
+	Path                string
+	DestinationRevision int64
+	// CheckedAt is when the destination was last asked what it holds.
+	CheckedAt   *time.Time
+	DeliveredAt *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }

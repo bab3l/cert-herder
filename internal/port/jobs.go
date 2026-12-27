@@ -13,15 +13,16 @@ import (
 // ErrJobRunning means the subject's job has already started, so a new one was not queued.
 var ErrJobRunning = errors.New("already in progress")
 
-// JobQueue is one tenant's background jobs. A subject has at most one unfinished job.
+// JobQueue is one tenant's background jobs. A subject and target have at most one unfinished job.
 type JobQueue interface {
-	// EnqueueJob stores j and fills in its ID, tenant, state and times. If a job for the subject is
+	// EnqueueJob stores j and fills in its ID, tenant, state and times. If a job for them is
 	// already waiting, that one takes over j's settings and is returned in j. It returns
 	// [ErrJobRunning] if one has started.
 	EnqueueJob(ctx context.Context, j *domain.Job) error
-	// EnqueueJobIfNone stores j unless the subject has an unfinished job.
+	// EnqueueJobIfNone stores j unless its subject and target have an unfinished job.
 	EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool, error)
 	GetJob(ctx context.Context, id uuid.UUID) (*domain.Job, error)
+	// ListJobs returns the jobs of a subject for every target.
 	ListJobs(ctx context.Context, subjectID uuid.UUID) ([]domain.Job, error)
 }
 

@@ -16,7 +16,7 @@ import (
 func jobFromRow(r sqlcgen.Job) (domain.Job, error) {
 	var p reader
 	j := domain.Job{
-		ID: p.id(r.ID), TenantID: domain.TenantID(r.TenantID), Kind: domain.JobKind(r.Kind), SubjectID: p.id(r.SubjectID),
+		ID: p.id(r.ID), TenantID: domain.TenantID(r.TenantID), Kind: domain.JobKind(r.Kind), SubjectID: p.id(r.SubjectID), TargetID: p.optionalID(r.TargetID),
 		State: domain.JobState(r.State), Attempts: int(r.Attempts), MaxAttempts: int(r.MaxAttempts), RunAt: fromMillis(r.RunAt),
 		LockedBy: r.LockedBy, LastError: r.LastError, RequestedBy: r.RequestedBy, TraceParent: r.TraceParent, Baseline: r.Baseline,
 		CreatedAt: fromMillis(r.CreatedAt), UpdatedAt: fromMillis(r.UpdatedAt),
@@ -32,7 +32,7 @@ func (t *tenantStore) EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool
 	now := time.Now().UTC()
 	id := uuid.New()
 	n, err := t.q.InsertJob(ctx, sqlcgen.InsertJobParams{
-		ID: id.String(), TenantID: t.tenant, Kind: string(j.Kind), SubjectID: j.SubjectID.String(),
+		ID: id.String(), TenantID: t.tenant, Kind: string(j.Kind), SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID),
 		MaxAttempts: int64(j.MaxAttempts), RunAt: j.RunAt.UnixMilli(), RequestedBy: j.RequestedBy,
 		TraceParent: j.TraceParent, Baseline: j.Baseline, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
 	})
@@ -52,12 +52,12 @@ func (t *tenantStore) EnqueueJob(ctx context.Context, j *domain.Job) error {
 		n, err := t.q.ReplaceQueuedJob(ctx, sqlcgen.ReplaceQueuedJobParams{
 			Kind: string(j.Kind), RunAt: j.RunAt.UnixMilli(), MaxAttempts: int64(j.MaxAttempts),
 			RequestedBy: j.RequestedBy, TraceParent: j.TraceParent, Baseline: j.Baseline, UpdatedAt: time.Now().UnixMilli(),
-			TenantID: t.tenant, SubjectID: j.SubjectID.String(),
+			TenantID: t.tenant, SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID),
 		})
 		if err != nil {
 			return err
 		}
-		row, err := t.q.GetActiveJob(ctx, sqlcgen.GetActiveJobParams{TenantID: t.tenant, SubjectID: j.SubjectID.String()})
+		row, err := t.q.GetActiveJob(ctx, sqlcgen.GetActiveJobParams{TenantID: t.tenant, SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID)})
 		active, err := one(row, err, jobFromRow)
 		if err != nil {
 			return err
