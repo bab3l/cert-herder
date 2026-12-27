@@ -217,7 +217,7 @@ func (c *client) lookUpAll(ctx context.Context, o *importOptions, req *importReq
 func readPasswords(env environment, o *importOptions) (certimport.Passwords, error) {
 	var all []string
 	if o.passwordFile != "" {
-		b, err := os.ReadFile(o.passwordFile)
+		b, err := os.ReadFile(o.passwordFile) // #nosec G304 G703 -- named by the user
 		if err != nil {
 			return certimport.Passwords{}, fmt.Errorf("passwords: %w", err)
 		}

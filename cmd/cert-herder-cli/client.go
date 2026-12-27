@@ -81,7 +81,7 @@ func (c *client) do(ctx context.Context, method, path string, in, out any) error
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base.JoinPath("api/v1", path).String(), body)
+	req, err := http.NewRequestWithContext(ctx, method, c.base.JoinPath("api/v1", path).String(), body) // #nosec G125 -- paths are constants
 	if err != nil {
 		return err
 	}
