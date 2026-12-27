@@ -287,9 +287,9 @@ func TestService_unusableAnswerIsNotStored(t *testing.T) {
 	now := time.Now().UTC()
 	good, key, _ := testECCertPEM(t, now)
 	_, otherKey, _ := testECCertPEM(t, now)
-	early, earlyKey, _ := testECCertPEM(t, now.Add(time.Hour))
+	early, earlyKey, _ := testECCertPEM(t, now.Add(2*time.Hour))
 	expired, expiredKey, _ := testECCertPEM(t, now.Add(-91*24*time.Hour))
-	skewed, skewedKey, _ := testECCertPEM(t, now.Add(3*time.Minute))
+	skewed, skewedKey, _ := testECCertPEM(t, now.Add(50*time.Minute))
 	for name, tc := range map[string]struct {
 		cert, key []byte
 		names     []string
@@ -330,7 +330,7 @@ func TestService_unusableAnswerIsNotStored(t *testing.T) {
 	}
 }
 
-func TestCheckIssued_wildcard(t *testing.T) {
+func TestCheckIssued_names(t *testing.T) {
 	ca := acmetest.New(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -341,9 +341,9 @@ func TestCheckIssued_wildcard(t *testing.T) {
 		t.Fatal(err)
 	}
 	issued := &port.IssuedCertificate{
-		CertificatePEM: ca.Sign([]string{"*.a.test"}, &key.PublicKey), PrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
+		CertificatePEM: ca.Sign([]string{"*.a.test", "xn--mnchen-3ya.test"}, &key.PublicKey), PrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
 	}
-	if _, err := checkIssued(issued, []string{"*.a.test"}, time.Now()); err != nil {
+	if _, err := checkIssued(issued, []string{"*.a.test", "münchen.test"}, time.Now()); err != nil {
 		t.Errorf("got %v", err)
 	}
 	if _, err := checkIssued(issued, []string{"*.a.test", "a.test"}, time.Now()); err == nil {

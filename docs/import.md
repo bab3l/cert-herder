@@ -15,7 +15,8 @@ again is harmless: what is already stored is left alone.
    Add `--consumer`, `--profile` and `--destination` to say who owns the certificates and where they
    go. To treat parts of the repository differently, import them one directory at a time.
 2. **Assign issuers.** Set `issuer_id` on each certificate with `PATCH /api/v1/certificates/{id}`. This
-   also changes its `provider_kind` to `acme`. Until then it is only stored, delivered and watched, not
+   also changes its `provider_kind` to `acme`. Names are validated with dns-01, which needs a
+   [DNS zone](route53.md), unless you also send `"challenge_type": "http-01"`. Until then it is only stored, delivered and watched, not
    renewed.
 3. **Deliver** alongside the old process, and compare the results.
 4. **Move consumers over** to the new location.

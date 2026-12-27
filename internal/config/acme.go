@@ -23,6 +23,8 @@ type ACMEConfig struct {
 	EABByDirectory      map[string]EABCredentials
 }
 
+const minStaleAfter = 10 * time.Minute
+
 func loadACMEConfig() (ACMEConfig, error) {
 	raw := strings.TrimSpace(os.Getenv("CERT_HERDER_ACME_EAB_JSON"))
 	var eab map[string]EABCredentials
@@ -33,6 +35,9 @@ func loadACMEConfig() (ACMEConfig, error) {
 	}
 	poll := getenvDuration("CERT_HERDER_RENEWAL_POLL_INTERVAL", 5*time.Minute)
 	stale := getenvDuration("CERT_HERDER_RENEWAL_STALE_AFTER", 30*time.Minute)
+	if stale < minStaleAfter {
+		return ACMEConfig{}, fmt.Errorf("CERT_HERDER_RENEWAL_STALE_AFTER must be at least %s, or work in progress would count as abandoned", minStaleAfter)
+	}
 	ua := strings.TrimSpace(os.Getenv("CERT_HERDER_ACME_USER_AGENT"))
 	if ua == "" {
 		ua = "cert-herder/1.0"

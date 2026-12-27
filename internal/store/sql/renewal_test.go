@@ -172,4 +172,11 @@ func checkRenewalLock(t *testing.T, s testStore) {
 			t.Fatalf("status %s, want %s, lock %v, %v", got.Status, tc.status, got.RenewalStartedAt, err)
 		}
 	}
+	// The worker was only slow, and failed. That must still make the next attempt wait.
+	if err := s.FinishRenewal(ctx, req.ID, now.Add(time.Second), 4, &next); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetCertificate(ctx, req.ID); err != nil || got.RenewalFailures != 4 || got.RenewalNextAttemptAt == nil {
+		t.Fatalf("got %+v %v", got, err)
+	}
 }

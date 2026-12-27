@@ -77,14 +77,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
   AND (renewal_started_at IS NULL OR renewal_started_at < sqlc.arg(stale_before));
 
 -- name: FinishCertificateRenewal :execrows
--- Releases the lock only if it is still the one this worker took.
+-- Releases the lock unless another worker has it now. If it was released meanwhile, the outcome still counts.
 UPDATE certificates SET
     renewal_started_at = NULL,
     renewal_failures = sqlc.arg(failures),
     renewal_next_attempt_at = sqlc.arg(next_attempt_at),
     updated_at = sqlc.arg(updated_at)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
-  AND renewal_started_at = sqlc.arg(started_at);
+  AND (renewal_started_at IS NULL OR renewal_started_at = sqlc.arg(started_at));
 
 -- name: ListCertificateDestinations :many
 SELECT certificate_id, destination_id, path FROM certificate_destinations

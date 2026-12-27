@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
@@ -345,8 +346,8 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	return nil
 }
 
-// clockSkew is how far our clock may differ from the CA's.
-const clockSkew = 5 * time.Minute
+// clockSkew is how far our clock may be behind the CA's.
+const clockSkew = time.Hour
 
 // checkIssued returns the leaf of what the CA sent if it can serve all the names now with its private key.
 // If not, it must not replace a version that can.
@@ -357,7 +358,12 @@ func checkIssued(issued *port.IssuedCertificate, names []string, now time.Time) 
 	}
 	leaf := pair.Leaf
 	for _, name := range names {
-		if err := leaf.VerifyHostname(name); err != nil {
+		// Certificates from older versions can have names in Unicode, which are ordered in this form.
+		ascii, err := idna.ToASCII(name)
+		if err != nil {
+			return nil, fmt.Errorf("name %q: %w", name, err)
+		}
+		if err := leaf.VerifyHostname(ascii); err != nil {
 			return nil, fmt.Errorf("the CA's certificate lacks a name that was ordered: %w", err)
 		}
 	}

@@ -153,7 +153,7 @@ UPDATE certificates SET
     renewal_next_attempt_at = ?2,
     updated_at = ?3
 WHERE tenant_id = ?4 AND id = ?5
-  AND renewal_started_at = ?6
+  AND (renewal_started_at IS NULL OR renewal_started_at = ?6)
 `
 
 type FinishCertificateRenewalParams struct {
@@ -165,7 +165,7 @@ type FinishCertificateRenewalParams struct {
 	StartedAt     sql.NullString
 }
 
-// Releases the lock only if it is still the one this worker took.
+// Releases the lock unless another worker has it now. If it was released meanwhile, the outcome still counts.
 func (q *Queries) FinishCertificateRenewal(ctx context.Context, arg FinishCertificateRenewalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishCertificateRenewal,
 		arg.Failures,
