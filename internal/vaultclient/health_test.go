@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,7 +14,7 @@ import (
 func TestClient_Down(t *testing.T) {
 	status := 200
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sys/health" || r.Header.Get("X-Vault-Token") != "" || r.Header.Get("X-Vault-Namespace") != "" {
+		if (r.URL.Path != "/v1/sys/health" && r.URL.Path != "/v1/auth/token/lookup-self") || r.Header.Get("X-Vault-Token") != "" || r.Header.Get("X-Vault-Namespace") != "" {
 			t.Errorf("asked for %s with %v", r.URL.Path, r.Header)
 		}
 		w.WriteHeader(status)
@@ -98,7 +99,7 @@ func TestNoLoginAtAServerThatIsDown(t *testing.T) {
 	}
 	transport := c.http.Transport
 	c.http.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
-		if !healthy && r.URL.Path == "/v1/sys/health" {
+		if !healthy && !strings.HasSuffix(r.URL.Path, "/login") {
 			return nil, errors.New("no answer")
 		}
 		return transport.RoundTrip(r)
@@ -128,18 +129,23 @@ func TestNoLoginAtAServerThatIsDown(t *testing.T) {
 	wantOK(t, c)
 	wantCounts(t, f, 3, 0)
 
-	// Everything works except for that question.
-	f, c, clk = newFake(t)
-	c.http.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/v1/sys/health" {
-			return nil, errors.New("no answer")
+	// Only these questions are blocked, and the rest works.
+	for _, blocked := range []string{"/sys/health", "/sys/health /auth/token/lookup-self"} {
+		f, c, clk = newFake(t)
+		transport := c.http.Transport
+		c.http.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+			if strings.Contains(blocked, strings.TrimPrefix(r.URL.Path, "/v1")) {
+				return nil, errors.New("no answer")
+			}
+			return transport.RoundTrip(r)
+		})
+		if strings.Contains(blocked, " ") {
+			fails(0)
+			clk.advance(maxHold)
 		}
-		return transport.RoundTrip(r)
-	})
-	fails(0)
-	clk.advance(maxHold)
-	wantOK(t, c)
-	wantCounts(t, f, 1, 0)
+		wantOK(t, c)
+		wantCounts(t, f, 1, 0)
+	}
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)
