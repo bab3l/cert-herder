@@ -127,7 +127,9 @@ func (s *Store) encryptExisting(ctx context.Context) (int, error) {
 	if s.dialect == dialectSQLite {
 		// Without this the old plaintext stays in free pages of the database file.
 		if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
-			return total, fmt.Errorf("vacuum: %w", err)
+			slog.Warn("cannot clear former values of keys from the database file; is there enough free disk space? "+
+				"The next start tries again", "error", err)
+			return total, nil
 		}
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE data_keys SET plaintext_removed = 1`)

@@ -156,7 +156,8 @@ func (a *attempt) run(ctx context.Context) error {
 	}
 	leave, wait := a.client.enter()
 	if wait != nil {
-		return jobs.Postpone(wait, a.now()) // [Service.Held] keeps it from being claimed too early
+		// It keeps its place in the queue. [Service.Held] prevents that it is claimed again too early.
+		return jobs.Postpone(wait, a.job.RunAt)
 	}
 	defer leave()
 	if check && (failed || a.next.State == domain.DeliveryDelivered) {
@@ -373,7 +374,7 @@ func (s *Service) loginJob(ctx context.Context, j *domain.Job) error {
 	}
 	leave, wait := c.enter()
 	if wait != nil {
-		return jobs.Postpone(wait, s.now())
+		return jobs.Postpone(wait, j.RunAt)
 	}
 	defer leave()
 	_, err = c.Inspect(ctx, path)

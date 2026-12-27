@@ -72,12 +72,19 @@ The master key encrypts the data keys in the database, and those encrypt everyth
 encrypts the data keys anew, in one transaction when the service starts. If a key is missing or wrong, the
 service does not start and nothing is changed. An interrupted start can be repeated.
 
+With SQLite the file is then rewritten, so that nothing encrypted with the old key remains in it. That needs free
+space of about the size of the database, both in `/data` and in its directory for
+temporary files (`/var/tmp` or `/tmp`). If there is too little,
+the service starts all the same, logs `cannot clear former values of keys`, and tries again at each start.
+
 **One replica**
 
-1. Back up the database. Create the new key and store a copy safely:
+1. Back up the database. Create the new key and store a copy safely. Then give the file to the user of the
+   container, 65532, because nobody else can read it:
 
    ```sh
    (umask 077 && docker run --rm cert-herder generate-master-key > new.key)
+   docker run --rm -v "$PWD:/keys" alpine chown 65532:65532 /keys/new.key
    ```
 
 2. Start the service with the new key in `CERT_HERDER_MASTER_KEY` (or `_FILE`) and the present one in
@@ -94,7 +101,8 @@ tenant it has not used before, once the data keys are changed. So add a step bef
   `CERT_HERDER_OTHER_MASTER_KEYS`. This changes nothing yet: the log has `changed` 0 and the ID of the present key.
 - Then do step 2 for one replica after the other. If one with the former setting restarts in between, it
   changes the data keys back, which does no harm.
-- Do step 4 only when the last replica has started with the new key and logged the message.
+- Do step 4 only when every replica has started with the new key and logged the message, and no replica with
+  the former setting still runs. One that does can still create a data key for a new tenant with the old key.
 
 `master_key_id` is made from the key, and does not reveal it.
 

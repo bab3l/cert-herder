@@ -178,6 +178,9 @@ type DeliveryCount struct {
 	Total    int64
 }
 
+// LoginTimeLimit is how long a login can take. An attempt that has no result by then gets none.
+const LoginTimeLimit = time.Minute
+
 // LoginAttempt is a login to a role of a destination's server that was refused, or has not ended yet.
 type LoginAttempt struct {
 	ID uuid.UUID
@@ -188,8 +191,13 @@ type LoginAttempt struct {
 	// commas, for each destination that used it, which says at which revision.
 	Credential string
 	At         time.Time
-	// Refusal is empty while the result is unknown.
+	// Refusal is empty while the result is unknown, which it can remain.
 	Refusal string
 	// Forgiven means that a later login to the role worked, after which the server counts from zero.
 	Forgiven bool
+}
+
+// Unanswered reports whether the attempt will have no result any more. The server may have refused it.
+func (a *LoginAttempt) Unanswered(now time.Time) bool {
+	return a.Refusal == "" && now.Sub(a.At) >= LoginTimeLimit
 }

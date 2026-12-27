@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -216,4 +217,44 @@ func TestStore_masterKeyRotation_leavesNothingBehind(t *testing.T) {
 	if bytes.Contains(raw, []byte(old[:32])) {
 		t.Error("the former value is still in the file")
 	}
+}
+
+// Without enough disk space SQLite cannot rewrite its file. The service starts all the same, and tries again.
+func TestStore_startsWithoutSpaceToVacuum(t *testing.T) {
+	s, ctx := openTestDB(t), t.Context()
+	keys := make([]*keystore.MasterKey, 2)
+	for i := range keys {
+		text, err := keystore.GenerateMasterKey()
+		if err == nil {
+			keys[i], err = keystore.ParseMasterKey(text)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(removed int, master *keystore.MasterKey, others ...*keystore.MasterKey) {
+		t.Helper()
+		if _, err := New(s.db, dialectSQLite).EnableEncryption(ctx, master, others...); err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := s.db.Get(&got, `SELECT MIN(plaintext_removed) FROM data_keys`); err != nil || got != removed {
+			t.Errorf("plaintext_removed is %d, %v; want %d", got, err, removed)
+		}
+	}
+	start(1, keys[0])
+	// VACUUM attaches a database, and ten are the most there can be.
+	for i := range 10 {
+		if _, err := s.db.Exec(fmt.Sprintf("ATTACH ':memory:' AS full%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start(0, keys[1], keys[0])
+	start(0, keys[1])
+	for i := range 10 {
+		if _, err := s.db.Exec(fmt.Sprintf("DETACH full%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start(1, keys[1])
 }

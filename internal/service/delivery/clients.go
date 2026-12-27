@@ -45,8 +45,8 @@ type serverKey struct {
 type connection interface {
 	// Destination returns the destination for one of the server's mounts.
 	Destination(mount string) (port.Destination, error)
-	// Healthy reports whether the server as a whole works.
-	Healthy(ctx context.Context) bool
+	// Down asks whether the server as a whole does not work.
+	Down(ctx context.Context) bool
 }
 
 // clients holds one connection for each login, shared by all of a tenant's destinations that use it, and
@@ -220,8 +220,10 @@ func (c *client) enter() (leave func(), err error) {
 
 // note learns from the result of a request that began at start.
 func (c *client) note(ctx context.Context, start time.Time, err error) {
-	// One mount can fail in the same way as the whole server.
-	down := vaultclient.Down(err) && !c.connection.Healthy(ctx)
+	// One mount can fail in the same way as the whole server. An error that came as an answer costs little time, so
+	// it need not keep others away, even if the server is sealed.
+	var answer *vaultclient.Error
+	down := vaultclient.Down(err) && !errors.As(err, &answer) && c.connection.Down(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {

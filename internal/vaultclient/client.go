@@ -15,9 +15,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -50,7 +52,8 @@ type Config struct {
 
 	// LoginGate, if set, decides about every AppRole login, in place of the pause after one that failed. If it
 	// returns an error, there is no login and callers get that error. Otherwise done is called with the
-	// result; a refusal wraps [ErrLogin].
+	// result; a refusal wraps [ErrLogin]. Vault may have refused the login after any other error too, unless
+	// [Unprocessed] says that it did not.
 	LoginGate func(ctx context.Context) (done func(error), err error)
 }
 
@@ -248,9 +251,18 @@ func (c *Client) request(ctx context.Context, token, method, path string, body, 
 	if c.namespace != "" {
 		req.Header.Set("X-Vault-Namespace", c.namespace)
 	}
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { connected.Store(false) }, // again if the request is repeated on another connection
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, brief(fmt.Errorf("vault request: %w", err))
+		err = brief(fmt.Errorf("vault request: %w", err))
+		if !connected.Load() {
+			err = notSentError{err}
+		}
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))

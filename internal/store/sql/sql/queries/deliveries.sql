@@ -85,8 +85,10 @@ UPDATE jobs SET last_error = sqlc.arg(last_error), updated_at = sqlc.arg(updated
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'delivery.login_attempt';
 
 -- name: ForgiveLogins :exec
+-- An attempt without a refusal may still be in progress, unless it is old.
 UPDATE jobs SET state = 'succeeded'
-WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(role_id) AND kind = 'delivery.login_attempt' AND last_error <> '';
+WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(role_id) AND kind = 'delivery.login_attempt'
+  AND (last_error <> '' OR finished_at <= sqlc.arg(unanswered_before));
 
 -- name: WakeLoginJob :exec
 -- Runs the job that waits to try a destination's login again, unless the destination has changed since.

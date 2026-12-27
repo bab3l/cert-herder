@@ -25,15 +25,13 @@ const (
 	secondLoginRetry = 4 * time.Minute
 	loginRetry       = 16 * time.Minute
 	// maxRefusals leaves one attempt to people who use the role themselves.
-	maxRefusals = 4
-	// loginInFlight is when an attempt without a result is taken for one that was refused.
-	loginInFlight = time.Minute
-	loginTimeout  = 10 * time.Second
+	maxRefusals  = 4
+	loginTimeout = 10 * time.Second
 	// loginPoll is how often to look for the result of someone else's attempt.
 	loginPoll = 200 * time.Millisecond
 )
 
-var errTooManyLogins = fmt.Errorf("%w: earlier logins to the role were refused, and Vault would lock it after another; the next attempt waits", vaultclient.ErrLogin)
+var errTooManyLogins = fmt.Errorf("%w: earlier logins to the role were refused or not answered, and Vault could lock it after another; the next attempt waits", vaultclient.ErrLogin)
 
 // errLoginsUnderway means that the role has no attempt left if those in progress are refused.
 var errLoginsUnderway = fmt.Errorf("%w: waiting for the result of other logins to the role", vaultclient.ErrLogin)
@@ -107,12 +105,16 @@ func (s *Service) loginDone(tenant domain.TenantID, a *domain.LoginAttempt, resu
 	defer cancel()
 	st := s.store.Tenant(tenant)
 	var err error
-	if errors.Is(result, vaultclient.ErrLogin) {
+	switch {
+	case errors.Is(result, vaultclient.ErrLogin):
 		slog.Warn("vault refused a login", "tenant_id", tenant, "destination_id", a.DestinationID, "error", result)
 		err = st.LoginRefused(ctx, a.ID, errorText(result))
-	} else {
+	case result == nil || vaultclient.Unprocessed(result):
 		err = st.LoginEnded(ctx, a, result == nil)
 		s.wake() // other destinations may have waited for a login that works
+	default:
+		// Vault may have refused it, and then it counts. So the attempt stays, until it is too old or a later one works.
+		slog.Warn("no answer to a vault login; it counts as refused", "tenant_id", tenant, "destination_id", a.DestinationID, "error", result)
 	}
 	if err != nil {
 		slog.Error("record a login; it counts as refused", "tenant_id", tenant, "destination_id", a.DestinationID, "error", err)
@@ -122,17 +124,22 @@ func (s *Service) loginDone(tenant domain.TenantID, a *domain.LoginAttempt, resu
 // nextLogin returns when the credential may be tried, given the earlier attempts at its role, newest first.
 // If that is not now, why wraps [vaultclient.ErrLogin].
 //
-// One attempt is kept for credentials that were never refused. So those that are known to be wrong cannot
-// keep a corrected one waiting.
+// One attempt is kept for credentials that were not tried yet. So those that are wrong cannot keep a
+// corrected one waiting.
 func nextLogin(earlier []domain.LoginAttempt, credential string, now time.Time) (until time.Time, why error) {
 	limit := maxRefusals
 	tries, last := 0, domain.LoginAttempt{}
 	previous := now
 	for _, a := range earlier {
-		if a.Refusal == "" || !covers(a.Credential, credential) {
+		if !covers(a.Credential, credential) || a.Forgiven && a.Refusal == "" {
 			continue
 		}
-		limit = maxRefusals - 1
+		if a.Refusal != "" || a.Unanswered(now) {
+			limit = maxRefusals - 1
+		}
+		if a.Refusal == "" {
+			continue
+		}
 		if previous.Sub(a.At) > 3*loginRetry {
 			break // a new series
 		}
@@ -156,7 +163,7 @@ func nextLogin(earlier []domain.LoginAttempt, credential string, now time.Time) 
 			break // forgotten by then
 		}
 		counted = append(counted, a)
-		underway = underway || (a.Refusal == "" && now.Sub(a.At) < loginInFlight)
+		underway = underway || (a.Refusal == "" && !a.Unanswered(now))
 		previous = a.At
 	}
 	if len(counted) < limit {
