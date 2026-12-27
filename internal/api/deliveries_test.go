@@ -1,9 +1,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/delivery"
 )
 
@@ -152,5 +156,41 @@ func TestAPI_currentVersion(t *testing.T) {
 	}
 	if reads != 2 {
 		t.Errorf("%d key reads in the audit log", reads)
+	}
+}
+
+// countingStores counts how often the login attempts are loaded.
+type countingStores struct {
+	port.Stores
+	loads *int
+}
+
+type countingStore struct {
+	port.TenantStore
+	loads *int
+}
+
+func (c countingStores) Tenant(id domain.TenantID) port.TenantStore {
+	return countingStore{c.Stores.Tenant(id), c.loads}
+}
+
+func (c countingStore) ListLoginAttempts(ctx context.Context) ([]domain.LoginAttempt, error) {
+	*c.loads++
+	return c.TenantStore.ListLoginAttempts(ctx)
+}
+
+func TestAPI_loginErrorsAreLoadedOnce(t *testing.T) {
+	c, st := newClient(t)
+	for i := range 5 {
+		c.create("/destinations", strings.Replace(testVault, `"vault"`, `"vault`+strconv.Itoa(i)+`"`, 1))
+	}
+	loads := 0
+	h := (&Handlers{Stores: countingStores{st, &loads}, Tenants: st, Audit: &audit.Logger{Repo: st}}).Routes()
+	admin := domain.Principal{TenantID: domain.DefaultTenant, Role: domain.RoleAdmin, Actor: "alice"}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/destinations", nil)
+	h.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), admin)))
+	if w.Code != 200 || strings.Count(w.Body.String(), `"secrets_set"`) != 5 || loads != 1 {
+		t.Errorf("status %d, loaded %d times", w.Code, loads)
 	}
 }

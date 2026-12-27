@@ -88,10 +88,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'delivery
 UPDATE jobs SET state = 'succeeded'
 WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(role_id) AND kind = 'delivery.login_attempt' AND last_error <> '';
 
--- name: DeleteCredentialLogins :exec
-DELETE FROM jobs
-WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(role_id) AND kind = 'delivery.login_attempt'
-  AND baseline = sqlc.arg(credential) AND last_error <> '';
+-- name: ListLoginJobs :many
+SELECT * FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND kind = 'delivery.login' AND state IN ('queued', 'running');
 
 -- name: DeleteLoginAttempt :exec
 DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'delivery.login_attempt';
@@ -114,7 +112,8 @@ GROUP BY 1, 2 ORDER BY 1, 2;
 
 -- name: ListDueDeliveries :many
 -- A job that failed for good was rejected, which the delivery's state says too, or broke down. Then it is not
--- repeated at once, unless the settings have changed.
+-- repeated at once, unless the settings have changed. After a refused login the job of kind delivery.login
+-- decides instead.
 SELECT cd.tenant_id, cd.certificate_id, cd.destination_id,
        CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state IN ('delivered', 'failed') THEN 1 ELSE 0 END AS BIGINT) AS only_check
 FROM certificate_destinations cd
@@ -130,7 +129,7 @@ WHERE (d.id IS NULL OR d.path <> cd.path OR d.destination_revision <> dst.revisi
       AND j.state IN ('queued', 'running'))
   AND (d.path <> cd.path OR d.destination_revision <> dst.revision OR sqlc.arg(failed_before) > COALESCE((
     SELECT MAX(f.finished_at) FROM jobs f WHERE f.tenant_id = cd.tenant_id AND f.subject_id = cd.certificate_id AND f.target_id = cd.destination_id
-      AND f.state = 'failed'), 0))
+      AND f.state = 'failed' AND f.last_error NOT LIKE '%vault login failed%'), 0))
   AND NOT EXISTS (
     SELECT 1 FROM jobs l WHERE l.tenant_id = cd.tenant_id AND l.subject_id = cd.destination_id AND l.target_id = ''
       AND l.state IN ('queued', 'running') AND l.baseline = CAST(dst.revision AS TEXT))

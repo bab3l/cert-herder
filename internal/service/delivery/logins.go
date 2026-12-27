@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,9 +29,14 @@ const (
 	// loginInFlight is when an attempt without a result is taken for one that was refused.
 	loginInFlight = time.Minute
 	loginTimeout  = 10 * time.Second
+	// loginPoll is how often to look for the result of someone else's attempt.
+	loginPoll = 200 * time.Millisecond
 )
 
 var errTooManyLogins = fmt.Errorf("%w: earlier logins to the role were refused, and Vault would lock it after another; the next attempt waits", vaultclient.ErrLogin)
+
+// errLoginsUnderway means that the role has no attempt left if those in progress are refused.
+var errLoginsUnderway = fmt.Errorf("%w: waiting for the result of other logins to the role", vaultclient.ErrLogin)
 
 type loginGate = func(context.Context) (func(error), error)
 
@@ -54,31 +60,46 @@ func (l login) credential(list []domain.Destination) (credential string, id uuid
 
 func use(d *domain.Destination) string { return d.ID.String() + ":" + revision(d.Revision) }
 
-// gate reserves a login attempt, or says why there cannot be one now.
+// gate reserves a login attempt, or says why there cannot be one now. It waits for attempts in progress if
+// it depends on them: giving up would hold back the deliveries, although the login most likely works.
 func (s *Service) gate(tenant domain.TenantID, l login) loginGate {
 	return func(ctx context.Context) (func(error), error) {
-		ctx, cancel := context.WithTimeout(ctx, loginTimeout)
-		defer cancel()
-		st := s.store.Tenant(tenant)
-		list, err := st.ListDestinations(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("before a login: %w", err)
-		}
-		now := s.now()
-		a := &domain.LoginAttempt{Role: l.role(), At: now}
-		if a.Credential, a.DestinationID = l.credential(list); a.Credential == "" {
-			return nil, errors.New("the destination's settings have just changed")
-		}
-		if err := st.ReserveLogin(ctx, a, func(earlier []domain.LoginAttempt) error {
-			if until, why := nextLogin(earlier, a.Credential, now); until.After(now) {
-				return why
+		for tries := loginTimeout / loginPoll; ; tries-- {
+			done, err := s.reserve(ctx, tenant, l)
+			if !errors.Is(err, errLoginsUnderway) || tries == 0 {
+				return done, err
 			}
-			return nil
-		}); err != nil {
-			return nil, err
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(loginPoll):
+			}
 		}
-		return func(result error) { s.loginDone(tenant, a, result) }, nil
 	}
+}
+
+func (s *Service) reserve(ctx context.Context, tenant domain.TenantID, l login) (func(error), error) {
+	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
+	defer cancel()
+	st := s.store.Tenant(tenant)
+	list, err := st.ListDestinations(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("before a login: %w", err)
+	}
+	now := s.now()
+	a := &domain.LoginAttempt{Role: l.role(), At: now}
+	if a.Credential, a.DestinationID = l.credential(list); a.Credential == "" {
+		return nil, errors.New("the destination's settings have just changed")
+	}
+	if err := st.ReserveLogin(ctx, a, func(earlier []domain.LoginAttempt) error {
+		if until, why := nextLogin(earlier, a.Credential, now); until.After(now) {
+			return why
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return func(result error) { s.loginDone(tenant, a, result) }, nil
 }
 
 func (s *Service) loginDone(tenant domain.TenantID, a *domain.LoginAttempt, result error) {
@@ -99,36 +120,18 @@ func (s *Service) loginDone(tenant domain.TenantID, a *domain.LoginAttempt, resu
 
 // nextLogin returns when the credential may be tried, given the earlier attempts at its role, newest first.
 // If that is not now, why wraps [vaultclient.ErrLogin].
+//
+// One attempt is kept for credentials that were never refused. So those that are known to be wrong cannot
+// keep a corrected one waiting.
 func nextLogin(earlier []domain.LoginAttempt, credential string, now time.Time) (until time.Time, why error) {
-	refusals, unknown, previous := 0, false, now
-	for _, a := range earlier {
-		if a.Forgiven {
-			continue
-		}
-		if previous.Sub(a.At) >= loginRetry {
-			break // forgotten by then
-		}
-		refusals++
-		unknown = unknown || (a.Refusal == "" && now.Sub(a.At) < loginInFlight)
-		if refusals == 1 {
-			until = a.At.Add(loginRetry)
-		}
-		previous = a.At
-	}
-	why = errTooManyLogins
-	switch {
-	case refusals < maxRefusals:
-		until = time.Time{}
-	case unknown:
-		until = now.Add(loginTimeout)
-	}
-
+	limit := maxRefusals
 	tries, last := 0, domain.LoginAttempt{}
-	previous = now
+	previous := now
 	for _, a := range earlier {
-		if a.Credential != credential || a.Refusal == "" {
+		if a.Refusal == "" || !covers(a.Credential, credential) {
 			continue
 		}
+		limit = maxRefusals - 1
 		if previous.Sub(a.At) > 3*loginRetry {
 			break // a new series
 		}
@@ -138,11 +141,40 @@ func nextLogin(earlier []domain.LoginAttempt, credential string, now time.Time) 
 		previous = a.At
 	}
 	if tries > 0 {
-		if at := last.At.Add(loginDelay(tries)); at.After(until) {
-			until, why = at, fmt.Errorf("%w%s", vaultclient.ErrLogin, strings.TrimPrefix(last.Refusal, vaultclient.ErrLogin.Error()))
+		until = last.At.Add(loginDelay(tries))
+		why = fmt.Errorf("%w%s", vaultclient.ErrLogin, strings.TrimPrefix(last.Refusal, vaultclient.ErrLogin.Error()))
+	}
+
+	counted, underway := []domain.LoginAttempt{}, false
+	previous = now
+	for _, a := range earlier {
+		if a.Forgiven {
+			continue
 		}
+		if previous.Sub(a.At) >= loginRetry {
+			break // forgotten by then
+		}
+		counted = append(counted, a)
+		underway = underway || (a.Refusal == "" && now.Sub(a.At) < loginInFlight)
+		previous = a.At
+	}
+	if len(counted) < limit {
+		return until, why
+	}
+	at, reason := counted[0].At.Add(loginRetry), errTooManyLogins
+	if underway {
+		at, reason = now.Add(loginTimeout), errLoginsUnderway
+	}
+	if at.After(until) {
+		return at, reason
 	}
 	return until, why
+}
+
+// covers reports whether the attempt used what every destination in credential still has.
+func covers(attempt, credential string) bool {
+	uses := strings.Split(attempt, ",")
+	return !slices.ContainsFunc(strings.Split(credential, ","), func(u string) bool { return !slices.Contains(uses, u) })
 }
 
 // loginDelay is the wait after the given number of refusals.
@@ -185,17 +217,33 @@ func (s *Service) loginAt(ctx context.Context, st port.TenantStore, d *domain.De
 	return until, nil
 }
 
-// LoginError returns why the destination's present credentials were last refused, or "". It can be set while
-// deliveries still work, because a token outlives the credentials it was obtained with.
-func LoginError(ctx context.Context, st port.TenantStore, d *domain.Destination) (string, error) {
+// LoginErrors returns a function that says why a destination's present credentials were last refused, or
+// cannot be tried now, or "". They can be refused while deliveries still work, because a token outlives the
+// credentials it was obtained with.
+func LoginErrors(ctx context.Context, st port.TenantStore) (func(*domain.Destination) string, error) {
 	attempts, err := st.ListLoginAttempts(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	for _, a := range attempts {
-		if a.Refusal != "" && slices.Contains(strings.Split(a.Credential, ","), use(d)) {
-			return a.Refusal, nil
+	held, err := st.ListLoginJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func(d *domain.Destination) string {
+		for _, a := range attempts {
+			if a.Refusal != "" && covers(a.Credential, use(d)) {
+				return a.Refusal
+			}
 		}
-	}
-	return "", nil
+		for _, j := range held {
+			if j.SubjectID != d.ID || j.Baseline != revision(d.Revision) {
+				continue
+			}
+			if l, _, err := loginOf(d); j.LastError == "" && err == nil && l.roleID != "" {
+				return errTooManyLogins.Error()
+			}
+			return cmp.Or(j.LastError, vaultclient.ErrLogin.Error())
+		}
+		return ""
+	}, nil
 }

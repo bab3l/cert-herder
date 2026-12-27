@@ -2311,7 +2311,7 @@ components:
         type: {type: string, enum: [vault_kv]}
         config: {$ref: "#/components/schemas/VaultKVConfig"}
         secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
-        login_error: {type: string, description: "Why the server last refused these credentials. Deliveries can still work for a while, with a token from an earlier login"}
+        login_error: {type: string, description: "Why the server last refused these credentials, or why they cannot be tried yet. Deliveries can still work for a while, with a token from an earlier login"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 

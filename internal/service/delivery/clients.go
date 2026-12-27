@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/storage"
@@ -19,18 +21,18 @@ import (
 const (
 	// clientIdle is how long an unused client keeps its login.
 	clientIdle = time.Hour
-	// downPause is how long a server that could not serve us is left alone. Otherwise each of its
-	// certificates would hold a worker until the request times out.
-	downPause = 30 * time.Second
+	// A server that is down, or a destination that fails, is left alone for a while. Otherwise each of its
+	// certificates would hold a worker until its request times out. The pause doubles each time.
+	minPause = 30 * time.Second
+	maxPause = 5 * time.Minute
 	// serverSlots is how many of a tenant's certificates use one server at a time. It is half of what a
 	// tenant can have, so that a slow server leaves room for the others.
 	serverSlots = 2
 	// serverPatience is how long the work in progress at a server may take before nothing waits for it.
 	serverPatience = 3 * time.Second
+	// maxTurn limits how long a job is put off because of others, in case the server recovers.
+	maxTurn = time.Minute
 )
-
-// errBusy means that a server is slow and has enough to do.
-var errBusy = errors.New("waiting for earlier deliveries to the same server, which is slow")
 
 type clientKey struct {
 	tenant domain.TenantID
@@ -96,11 +98,11 @@ func (c *clients) get(tenant domain.TenantID, d *domain.Destination) (*client, e
 	}
 	srv := c.servers[serverKey{tenant, host}]
 	if srv == nil {
-		srv = &server{now: c.now, slots: make(chan struct{}, serverSlots), running: map[int]time.Time{}}
+		srv = &server{now: c.now, slots: make(chan struct{}, serverSlots), running: map[int]time.Time{}, pauses: map[uuid.UUID]*pause{}}
 		c.servers[serverKey{tenant, host}] = srv
 	}
 	srv.used = s.used
-	return &client{dest: dest, server: srv}, nil
+	return &client{destination: d, dest: dest, server: srv}, nil
 }
 
 // prune drops what nobody has used for a while, such as the clients of deleted destinations.
@@ -120,51 +122,59 @@ func (c *clients) prune() {
 	}
 }
 
-// resume ends the pauses of servers that could not serve us.
-func (c *clients) resume() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, s := range c.servers {
-		s.mu.Lock()
-		s.downUntil = time.Time{}
-		s.mu.Unlock()
-	}
-}
-
-// server is what a tenant's destinations at one address have in common.
+// server is what a tenant's destinations at one host have in common.
 type server struct {
 	now   func() time.Time
 	used  time.Time     // guarded by clients.mu
 	slots chan struct{} // holds one item for each slot in use
 
-	mu        sync.Mutex
-	next      int
-	running   map[int]time.Time // when the work in each slot began
-	downUntil time.Time
-	downErr   error
+	mu      sync.Mutex
+	next    int
+	running map[int]time.Time // when the work in each slot began
+	took    time.Duration     // the last work that ended
+	turn    time.Time         // of the job that was put off last
+	pauses  map[uuid.UUID]*pause
 }
 
-// enter waits for a slot, unless the server is slow or down. The caller must call leave.
-func (s *server) enter(ctx context.Context) (leave func(), err error) {
-	if err := s.down(); err != nil {
-		return nil, err
+// pause keeps deliveries away from a destination, or with the ID [wholeHost] from all at the host.
+type pause struct {
+	since  time.Time // when the request that failed last began
+	until  time.Time
+	length time.Duration
+}
+
+var wholeHost = uuid.Nil
+
+// notNow says when a job should come back. It says nothing about the job's own delivery.
+type notNow struct {
+	reason string
+	at     time.Time
+}
+
+func (e *notNow) Error() string { return e.reason }
+
+// enter waits for a slot, unless there is a pause or the server is slow. The caller must call leave, or put
+// the job off.
+func (s *server) enter(ctx context.Context, d *domain.Destination) (leave func(), wait *notNow) {
+	if wait := s.paused(d); wait != nil {
+		return nil, wait
 	}
-	timer := time.NewTimer(s.patience())
-	defer timer.Stop()
 	select {
 	case s.slots <- struct{}{}:
 	default:
+		timer := time.NewTimer(s.patience())
+		defer timer.Stop()
 		select {
 		case s.slots <- struct{}{}:
 		case <-timer.C:
-			return nil, errBusy
+			return nil, s.nextTurn()
 		case <-ctx.Done():
-			return nil, errBusy
+			return nil, s.nextTurn()
 		}
 	}
-	if err := s.down(); err != nil { // found out while we waited
+	if wait := s.paused(d); wait != nil { // found out while we waited
 		<-s.slots
-		return nil, err
+		return nil, wait
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,6 +183,7 @@ func (s *server) enter(ctx context.Context) (leave func(), err error) {
 	s.running[id] = s.now()
 	return func() {
 		s.mu.Lock()
+		s.took = s.now().Sub(s.running[id])
 		delete(s.running, id)
 		s.mu.Unlock()
 		<-s.slots
@@ -183,47 +194,106 @@ func (s *server) enter(ctx context.Context) (leave func(), err error) {
 func (s *server) patience() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	d, now := serverPatience, s.now()
-	for _, start := range s.running {
-		d = min(d, serverPatience-now.Sub(start))
-	}
-	return max(d, 0)
+	return max(serverPatience-s.longest(), 0)
 }
 
-func (s *server) down() error {
+// longest returns the age of the oldest work in progress.
+func (s *server) longest() time.Duration {
+	var d time.Duration
+	for _, start := range s.running {
+		d = max(d, s.now().Sub(start))
+	}
+	return d
+}
+
+// nextTurn spreads the jobs that are put off, so that one comes back about when a slot is free. It is a
+// little early, because an idle slot costs more than a job that has to wait again.
+func (s *server) nextTurn() *notNow {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.now().Before(s.downUntil) {
-		return s.downErr
+	now := s.now()
+	if s.turn.Before(now) {
+		s.turn = now
+	}
+	s.turn = s.turn.Add(max(s.took, s.longest()) / (serverSlots + 1))
+	if last := now.Add(maxTurn); s.turn.After(last) {
+		s.turn = last
+	}
+	return &notNow{"waiting for earlier deliveries to the same server, which is slow", s.turn}
+}
+
+// paused tells d to wait if there is a pause. A failure says nothing about settings that were changed after
+// the request began, even if they look the same: whoever changed them may have repaired the server.
+func (s *server) paused(d *domain.Destination) *notNow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range []uuid.UUID{wholeHost, d.ID} {
+		if p := s.pauses[id]; p != nil && s.now().Before(p.until) && !d.UpdatedAt.After(p.since) {
+			return &notNow{"waiting because other deliveries to the same server failed a moment ago", p.until}
+		}
 	}
 	return nil
 }
 
-// note starts a pause if err is one that other requests would get too.
-func (s *server) note(err error) {
-	if !vaultclient.Unavailable(err) {
-		return
-	}
+// note learns from the result of a request to d that began at start.
+func (s *server) note(d *domain.Destination, start time.Time, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.downUntil, s.downErr = s.now().Add(downPause), err
+	down := vaultclient.Down(err)
+	if !down {
+		s.end(wholeHost, start)
+	}
+	switch {
+	case down:
+		s.pause(wholeHost, start)
+	case vaultclient.Unavailable(err):
+		s.pause(d.ID, start)
+	default:
+		s.end(d.ID, start)
+	}
+}
+
+// pause starts one, or makes it longer if an attempt after the last one failed again.
+func (s *server) pause(id uuid.UUID, start time.Time) {
+	p := s.pauses[id]
+	if p == nil {
+		p = &pause{length: minPause / 2}
+		s.pauses[id] = p
+	}
+	if !start.Before(p.until) {
+		p.length = min(2*p.length, maxPause)
+	}
+	if start.After(p.since) {
+		p.since = start
+	}
+	p.until = s.now().Add(p.length)
+}
+
+// end removes a pause unless it is due to a later request.
+func (s *server) end(id uuid.UUID, start time.Time) {
+	if p := s.pauses[id]; p != nil && !start.Before(p.since) {
+		delete(s.pauses, id)
+	}
 }
 
 // client is one destination. Use it only between server.enter and leave.
 type client struct {
-	dest   port.Destination
-	server *server
+	destination *domain.Destination
+	dest        port.Destination
+	server      *server
 }
 
 func (c *client) Deliver(ctx context.Context, req port.DeliveryRequest) (port.DeliveryState, error) {
+	start := c.server.now()
 	st, err := c.dest.Deliver(ctx, req)
-	c.server.note(err)
+	c.server.note(c.destination, start, err)
 	return st, err
 }
 
 func (c *client) Inspect(ctx context.Context, path string) (port.DeliveryState, error) {
+	start := c.server.now()
 	st, err := c.dest.Inspect(ctx, path)
-	c.server.note(err)
+	c.server.note(c.destination, start, err)
 	return st, err
 }
 
