@@ -139,8 +139,6 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 		return apierr.New(http.StatusConflict, "in_progress", err.Error())
 	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
-	case errors.Is(err, acmesvc.ErrIssuerUnsupported):
-		return apierr.New(http.StatusNotImplemented, "not_implemented", err.Error())
 	}
 	slog.ErrorContext(r.Context(), "API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	return apierr.ErrInternal

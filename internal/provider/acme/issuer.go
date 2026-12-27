@@ -3,9 +3,11 @@ package acme
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -44,6 +46,12 @@ type Issuer struct {
 	Email     string
 	EABByDir  map[string]config.EABCredentials
 	UserAgent string
+	// Directory, if set, is used instead of the one that the certificate names.
+	Directory string
+	// KeyType is that of new private keys, as in [domain.Profile]. Empty means ec256.
+	KeyType string
+	// Key is a PEM private key to use instead of a new one.
+	Key []byte
 }
 
 var _ port.Issuer = (*Issuer)(nil)
@@ -60,16 +68,12 @@ func NewIssuer(dns port.DNS01Solver, http port.HTTP01TokenStore, acct port.ACMEA
 	}
 }
 
+// Issue obtains a certificate with a new private key, unless i.Key is set.
 func (i *Issuer) Issue(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
 	return i.obtain(ctx, req, "")
 }
 
-// Renew obtains a replacement with a new private key, so an exposed key does not outlive its certificate.
-func (i *Issuer) Renew(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
-	return i.obtain(ctx, req, "")
-}
-
-// RenewReplacing is Renew, and also tells the CA which certificate the new one replaces. CAs may
+// RenewReplacing is Issue, and also tells the CA which certificate the new one replaces. CAs may
 // exempt such orders from rate limits.
 func (i *Issuer) RenewReplacing(ctx context.Context, req *domain.Certificate, leafPEM []byte) (*port.IssuedCertificate, error) {
 	id, err := certID(leafPEM)
@@ -88,7 +92,14 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces s
 	if i == nil || i.Accounts == nil {
 		return nil, fmt.Errorf("%w: missing account store", ErrNotConfigured)
 	}
-	directoryURL, err := DirectoryURL(req.ACMEProvider, req.CustomACMEURL)
+	directoryURL := i.Directory
+	if directoryURL == "" {
+		var err error
+		if directoryURL, err = DirectoryURL(req.ACMEProvider, req.CustomACMEURL); err != nil {
+			return nil, jobs.Permanent(err)
+		}
+	}
+	key, keyType, err := i.certificateKey()
 	if err != nil {
 		return nil, jobs.Permanent(err)
 	}
@@ -123,7 +134,8 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces s
 		return nil, err
 	}
 
-	certRes, err := i.order(ctx, req.Domains, replaces, directoryURL, user, eab, challenge.Type(ch), answer)
+	certRes, err := i.order(ctx, certificate.ObtainRequest{Domains: req.Domains, PrivateKey: key, Bundle: true, ReplacesCertID: replaces},
+		keyType, directoryURL, user, eab, challenge.Type(ch), answer)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("issuance stopped: %w (%w)", context.Cause(ctx), err)
@@ -139,10 +151,35 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces s
 		CertificatePEM: leafPEM,
 		ChainPEM:       chainPEM,
 		PrivateKeyPEM:  certRes.PrivateKey,
+		DirectoryURL:   directoryURL,
 	}, nil
 }
 
-func (i *Issuer) order(ctx context.Context, domains []string, replaces, directoryURL string, user *legoUser,
+// certificateKey returns the private key to use again, or nil and the type of the new key to make.
+func (i *Issuer) certificateKey() (crypto.PrivateKey, certcrypto.KeyType, error) {
+	if i.Key != nil {
+		key, err := certcrypto.ParsePEMPrivateKey(i.Key)
+		if err != nil {
+			return nil, "", errors.New("the private key to use again cannot be read")
+		}
+		switch key.(type) {
+		case *ecdsa.PrivateKey, *rsa.PrivateKey:
+			return key, "", nil
+		}
+		return nil, "", errors.New("the private key to use again is neither RSA nor ECDSA, which ACME CAs require")
+	}
+	switch i.KeyType {
+	case "", "ec256":
+		return nil, certcrypto.EC256, nil
+	case "ec384":
+		return nil, certcrypto.EC384, nil
+	case "rsa2048":
+		return nil, certcrypto.RSA2048, nil
+	}
+	return nil, "", fmt.Errorf("unsupported key type %q", i.KeyType)
+}
+
+func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType certcrypto.KeyType, directoryURL string, user *legoUser,
 	eab *config.EABCredentials, kind challenge.Type, answer responder,
 ) (*certificate.Resource, error) {
 	httpCtx, stopHTTP := context.WithCancelCause(context.WithoutCancel(ctx))
@@ -171,16 +208,15 @@ func (i *Issuer) order(ctx context.Context, domains []string, replaces, director
 		return nil
 	}}
 	certifier := certificate.NewCertifier(core, s, certificate.CertifierOptions{
-		KeyType: certcrypto.EC256,
+		KeyType: keyType,
 		Timeout: finishTimeout * 3 / 4,
 	})
-	r := certificate.ObtainRequest{Domains: domains, Bundle: true, ReplacesCertID: replaces}
 	res, err := certifier.Obtain(r)
 	// The CA can refuse to link the certificates, for example if another account ordered the old
 	// one. That must not prevent renewal. lego handles only "already replaced".
 	var problem *legoacme.ProblemDetails
 	var limited *legoacme.RateLimitedError
-	if err != nil && replaces != "" && !s.started && errors.As(err, &problem) && !errors.As(err, &limited) {
+	if err != nil && r.ReplacesCertID != "" && !s.started && errors.As(err, &problem) && !errors.As(err, &limited) {
 		slog.Warn("the CA refused an order naming the certificate it replaces; ordering without", "error", err)
 		r.ReplacesCertID = ""
 		res, err = certifier.Obtain(r)
@@ -281,7 +317,8 @@ func (i *Issuer) ensureRegistered(ctx context.Context, core *api.Core, user *leg
 			HmacEncoded:          eab.HMACKeyBase64,
 		})
 	case core.GetDirectory().Meta.ExternalAccountRequired:
-		return fmt.Errorf("%w: CA requires EAB; configure CERT_HERDER_ACME_EAB_JSON for %s", ErrNotConfigured, directoryURL)
+		return jobs.Permanent(fmt.Errorf("%w: %s requires external account binding; set eab_key_id and the secret eab_hmac of a configured issuer",
+			ErrNotConfigured, directoryURL))
 	default:
 		reg, err = registrar.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 	}
@@ -292,5 +329,9 @@ func (i *Issuer) ensureRegistered(ctx context.Context, core *api.Core, user *leg
 	// The CA has the account now, so keep its key even if ctx has just ended.
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
 	defer cancel()
-	return i.persistUser(sctx, directoryURL, eabRowKid, user)
+	if err := i.persistUser(sctx, directoryURL, eabRowKid, user); err != nil && !errors.Is(err, port.ErrExists) {
+		return err
+	}
+	// If another order has just stored an account of its own, this one still works for this order.
+	return nil
 }

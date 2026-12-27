@@ -84,7 +84,7 @@ func (c *countingIssuer) Issue(context.Context, *domain.Certificate) (*port.Issu
 	return nil, errors.New("CA down")
 }
 
-func (c *countingIssuer) Renew(ctx context.Context, cert *domain.Certificate) (*port.IssuedCertificate, error) {
+func (c *countingIssuer) RenewReplacing(ctx context.Context, cert *domain.Certificate, _ []byte) (*port.IssuedCertificate, error) {
 	return c.Issue(ctx, cert)
 }
 
@@ -114,7 +114,7 @@ func TestScheduler_policyViolationIsTriedOnce(t *testing.T) {
 	}
 
 	issuer := &countingIssuer{}
-	svc := &acmesvc.Service{Store: all, Issuer: func(domain.TenantID) port.Issuer { return issuer }, Audit: &audit.Logger{Repo: all}}
+	svc := &acmesvc.Service{Store: all, Issuer: func(context.Context, acmesvc.Order) (port.Issuer, error) { return issuer, nil }, Audit: &audit.Logger{Repo: all}}
 	run := svc.JobHandlers(time.Hour)
 	s := &Scheduler{Repo: all, Store: all, Jobs: all, Policy: Policy{DefaultLead: time.Hour, StaleAfter: time.Minute}}
 	runs := 0

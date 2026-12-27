@@ -52,7 +52,7 @@ func TestDirectoryURL_CustomRequiresURL(t *testing.T) {
 
 func TestIssuer_buypass_isPermanent(t *testing.T) {
 	req := &domain.Certificate{ProviderKind: domain.ProviderKindACME, ACMEProvider: "buypass", Domains: []string{"x.com"}}
-	_, err := newTestIssuer(&recorder{}).Renew(t.Context(), req)
+	_, err := newTestIssuer(&recorder{}).Issue(t.Context(), req)
 	if reflect.TypeOf(err) != reflect.TypeOf(jobs.Permanent(err)) || !strings.Contains(err.Error(), "buypass no longer issues") {
 		t.Fatalf("got %v", err)
 	}

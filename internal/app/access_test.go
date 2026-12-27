@@ -16,9 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
-	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/provider/acme"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
@@ -402,21 +400,6 @@ func TestAccess_consumerSeesOnlyItsCertificates(t *testing.T) {
 	}
 	if w := f.do(own.key, route, move); w.Code != http.StatusOK {
 		t.Errorf("admin: %d %s", w.Code, w.Body)
-	}
-}
-
-// The CA account in the environment is paid for by whoever runs this installation.
-func TestIssuers_environmentAccountIsForTheDefaultTenant(t *testing.T) {
-	_, st, cleanup := testAppDeps(t)
-	defer cleanup()
-	get := issuers(config.ACMEConfig{EABByDirectory: map[string]config.EABCredentials{"https://ca.test": {Kid: "k"}}}, st)
-	for _, tc := range []struct {
-		tenant domain.TenantID
-		want   int
-	}{{domain.DefaultTenant, 1}, {"other", 0}, {domain.DefaultTenant, 1}} {
-		if got := get(tc.tenant).(*acme.Issuer).EABByDir; len(got) != tc.want {
-			t.Errorf("%s: %v", tc.tenant, got)
-		}
 	}
 }
 

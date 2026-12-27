@@ -12,6 +12,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/jobs"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 func TestService_jobs(t *testing.T) {
