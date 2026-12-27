@@ -323,7 +323,7 @@ func (f *fixture) start() {
 	svc := f.svc
 	svc.clients.open = func(tenant domain.TenantID, l login) (connection, error) { return f.vault.open(l, svc.gate(tenant, l)) }
 	if f.interval != 0 {
-		f.svc.interval, r.pause = f.interval, min(f.interval, 5*time.Minute)
+		f.svc.Interval, r.pause = f.interval, min(f.interval, 5*time.Minute)
 	}
 	w := jobs.NewWorker(r, f.svc.JobHandlers())
 	f.svc.Wake = func() { r.wake(); w.Wake() }
@@ -473,7 +473,7 @@ func TestWithoutHint(t *testing.T) {
 		f.must(f.st.CreateDestination(f.ctx, f.dest))
 		c := f.certificate("other.test")
 		v := f.unannounced(c)
-		f.wait(reconcileInterval)
+		f.wait(DefaultInterval)
 		f.want(c, domain.DeliveryDelivered, "")
 		f.wantEntry("other.test", v)
 		f.st = f.store.Tenant(domain.DefaultTenant)
@@ -493,7 +493,7 @@ func TestReplicasDeliverOnce(t *testing.T) {
 		for i := range 30 {
 			f.unannounced(f.certificate(fmt.Sprint(i, ".test")))
 		}
-		f.wait(2 * reconcileInterval)
+		f.wait(2 * DefaultInterval)
 		if f.vault.writes != 30 || len(f.vault.calls) != 30 {
 			t.Fatalf("%d writes and %d calls", f.vault.writes, len(f.vault.calls))
 		}
@@ -856,7 +856,7 @@ func TestVersionWithoutKey(t *testing.T) {
 		v := newVersion(t, c)
 		v.PrivateKeyPEM = nil
 		f.must(f.st.InsertCertificateVersion(f.ctx, v))
-		f.wait(reconcileInterval)
+		f.wait(DefaultInterval)
 		f.wantEntry("a.test", v)
 		if got := f.current(c); got.State != domain.DeliveryDelivered || got.HasPrivateKey {
 			t.Errorf("got %+v", got)

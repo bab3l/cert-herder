@@ -64,7 +64,7 @@ func (v *vaultServer) has(path string) bool {
 }
 
 // Whatever stores a version or changes where one belongs must say so. Otherwise it is delivered only when the
-// service next looks for missing deliveries, 30 seconds after it started at the earliest.
+// service next looks for missing deliveries, which never happens here.
 func TestCompose_deliversAtOnce(t *testing.T) {
 	cfg, st, cleanup := testAppDeps(t)
 	t.Cleanup(cleanup)
@@ -74,11 +74,10 @@ func TestCompose_deliversAtOnce(t *testing.T) {
 	srv := httptest.NewServer(vault)
 	defer srv.Close()
 
-	h, start := Compose(cfg, st)
+	h, start := compose(cfg, st, 24*time.Hour)
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := start(ctx)
 	defer func() { cancel(); wait() }()
-	began := time.Now()
 	key, err := st.Tenant(domain.DefaultTenant).CreateCredential(t.Context(), &domain.Credential{Name: "k", Role: domain.RoleAdmin, ExpiresAt: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +97,9 @@ func TestCompose_deliversAtOnce(t *testing.T) {
 	}
 	until := func(what string, ok func() bool) {
 		t.Helper()
-		for !ok() {
-			if time.Since(began) > 25*time.Second {
+		// Less than the minute after which a failed delivery is repeated by itself.
+		for began := time.Now(); !ok(); {
+			if time.Since(began) > 45*time.Second {
 				t.Fatalf("%s: not at once", what)
 			}
 			time.Sleep(20 * time.Millisecond)

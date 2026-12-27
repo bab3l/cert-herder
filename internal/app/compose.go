@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/clock"
@@ -33,10 +34,16 @@ type AppData interface {
 // The returned start function runs that work until its context is cancelled; the function it
 // returns then waits for jobs already started.
 func Compose(cfg config.Config, st *sqlstore.Store) (http.Handler, func(context.Context) (wait func())) {
+	return compose(cfg, st, delivery.DefaultInterval)
+}
+
+// compose is [Compose] with the time between two searches for missing deliveries.
+func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Duration) (http.Handler, func(context.Context) (wait func())) {
 	alog := &audit.Logger{Repo: st}
 	policy := renewal.NewPolicy(cfg.ACME)
 	clk := clock.Real{}
 	deliveries := delivery.New(st, alog, clk, cfg.DevMode)
+	deliveries.Interval = deliveryInterval
 	acmeSvc := &acmesvc.Service{
 		Store: st, Issuer: newIssuers(cfg.ACME, st).build, Stored: deliveries.VersionStored, Audit: alog, Clock: clk,
 		StaleAfter: policy.StaleAfter,

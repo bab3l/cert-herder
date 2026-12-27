@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	reconcileInterval = 30 * time.Second
-	reconcileLimit    = 1000
+	// DefaultInterval is the value of [Service.Interval] unless it is changed.
+	DefaultInterval = 30 * time.Second
+	reconcileLimit  = 1000
 	// checkInterval is how often a destination is asked whether it still holds what was delivered.
 	checkInterval = 6 * time.Hour
 	// repairInterval is the least time between two repairs of an entry that someone keeps changing.
@@ -50,20 +51,21 @@ type Store interface {
 type Service struct {
 	// Wake, if set, makes the job worker look for work now.
 	Wake func()
+	// Interval is how often Run looks for missing deliveries. Set it before calling Run.
+	Interval time.Duration
 
-	store    Store
-	audit    *audit.Logger
-	clock    clock.Clock
-	clients  clients
-	kick     chan struct{}
-	interval time.Duration
+	store   Store
+	audit   *audit.Logger
+	clock   clock.Clock
+	clients clients
+	kick    chan struct{}
 	// checksDeletedAt is used only by Run.
 	checksDeletedAt time.Time
 }
 
 // New returns a service. allowHTTP permits destinations without TLS, for development.
 func New(store Store, alog *audit.Logger, clk clock.Clock, allowHTTP bool) *Service {
-	s := &Service{store: store, audit: alog, clock: clk, interval: reconcileInterval, kick: make(chan struct{}, 1)}
+	s := &Service{store: store, audit: alog, clock: clk, Interval: DefaultInterval, kick: make(chan struct{}, 1)}
 	s.clients = clients{now: s.now, open: func(tenant domain.TenantID, l login) (connection, error) {
 		return openVault(l, allowHTTP, s.gate(tenant, l))
 	}}
@@ -162,7 +164,7 @@ func find(rows []domain.Delivery, version, destination uuid.UUID) *domain.Delive
 
 // Run looks for work until ctx is cancelled. Any number of replicas may do so.
 func (s *Service) Run(ctx context.Context) {
-	t := time.NewTicker(s.interval)
+	t := time.NewTicker(s.Interval)
 	defer t.Stop()
 	for {
 		s.reconcile(ctx)
