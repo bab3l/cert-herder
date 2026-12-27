@@ -249,9 +249,12 @@ func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCand
 		c := domain.RenewalCandidate{
 			TenantID: domain.TenantID(r.TenantID), CertificateID: p.id(r.ID),
 			Status: domain.CertificateStatus(r.Status), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
-			NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter), SunsetAt: p.nullTime(r.SunsetAt),
-			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), RenewalStartedAt: p.nullTime(r.RenewalStartedAt),
-			NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),
+			CustomACMEURL: r.CustomAcmeUrl.String, IssuerID: p.nullID(r.IssuerID), SunsetAt: p.nullTime(r.SunsetAt),
+			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), ProfileLeadSeconds: fromNullInt(r.ProfileLeadSeconds),
+			RenewalStartedAt: p.nullTime(r.RenewalStartedAt), NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),
+			VersionID: p.id(r.VersionID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
+			RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
+			VersionProvider: domain.ACMEProviderName(r.VersionProvider.String), VersionURL: r.VersionUrl.String,
 		}
 		if err := p.named("certificate", r.ID); err != nil {
 			slog.Error("certificate left out of renewal", "tenant_id", r.TenantID, "error", err)
@@ -300,6 +303,11 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 		v.Sequence, err = q.NextVersionSequence(ctx, sqlcgen.NextVersionSequenceParams{TenantID: t.tenant, CertificateID: certificate})
 		if err != nil {
 			return err
+		}
+		if v.NewKey {
+			if err := q.ClearKeyExposed(ctx, sqlcgen.ClearKeyExposedParams{TenantID: t.tenant, ID: certificate}); err != nil {
+				return err
+			}
 		}
 		return writeError(q.InsertCertificateVersion(ctx, sqlcgen.InsertCertificateVersionParams{
 			TenantID: t.tenant, ID: id, CertificateID: certificate, Sequence: v.Sequence,

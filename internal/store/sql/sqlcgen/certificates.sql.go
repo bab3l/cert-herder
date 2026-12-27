@@ -88,6 +88,22 @@ func (q *Queries) ClaimCertificateRenewal(ctx context.Context, arg ClaimCertific
 	return result.RowsAffected()
 }
 
+const clearKeyExposed = `-- name: ClearKeyExposed :exec
+UPDATE certificates SET key_exposed = 0, revision = revision + 1
+WHERE tenant_id = ?1 AND id = ?2 AND key_exposed = 1
+`
+
+type ClearKeyExposedParams struct {
+	TenantID string
+	ID       string
+}
+
+// Raises the revision, so that an update based on the old state cannot set the mark again.
+func (q *Queries) ClearKeyExposed(ctx context.Context, arg ClearKeyExposedParams) error {
+	_, err := q.db.ExecContext(ctx, clearKeyExposed, arg.TenantID, arg.ID)
+	return err
+}
+
 const countNameConflicts = `-- name: CountNameConflicts :one
 SELECT COUNT(*) FROM certificates WHERE name_conflict <> ''
 `
@@ -409,8 +425,10 @@ func (q *Queries) ListDestinationsOfCertificate(ctx context.Context, arg ListDes
 }
 
 const listRenewalCandidates = `-- name: ListRenewalCandidates :many
-SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.sunset_at, c.renewal_lead_seconds, c.renewal_started_at,
-       c.renewal_next_attempt_at, v.not_before, v.not_after
+SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.custom_acme_url, c.issuer_id, c.sunset_at, c.renewal_lead_seconds,
+       c.renewal_started_at, c.renewal_next_attempt_at, p.renewal_lead_seconds AS profile_lead_seconds,
+       v.id AS version_id, v.not_before, v.not_after, v.renew_after, v.renew_check_at,
+       v.acme_provider AS version_provider, v.custom_acme_url AS version_url
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
 INNER JOIN (
@@ -418,10 +436,10 @@ INNER JOIN (
     FROM certificate_versions
     GROUP BY tenant_id, certificate_id
 ) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_sequence = v.sequence
+LEFT JOIN profiles p ON p.tenant_id = c.tenant_id AND p.id = c.profile_id
 WHERE c.provider_kind = 'acme'
-  AND c.issuer_id IS NULL
   AND c.renewal_enabled = 1
-  AND c.status IN ('issued', 'failed', 'renewing')
+  AND c.status <> 'revoked'
 `
 
 type ListRenewalCandidatesRow struct {
@@ -429,16 +447,24 @@ type ListRenewalCandidatesRow struct {
 	ID                   string
 	Status               string
 	AcmeProvider         sql.NullString
+	CustomAcmeUrl        sql.NullString
+	IssuerID             sql.NullString
 	SunsetAt             sql.NullString
 	RenewalLeadSeconds   sql.NullInt64
 	RenewalStartedAt     sql.NullString
 	RenewalNextAttemptAt sql.NullString
+	ProfileLeadSeconds   sql.NullInt64
+	VersionID            string
 	NotBefore            string
 	NotAfter             string
+	RenewAfter           sql.NullInt64
+	RenewCheckAt         sql.NullInt64
+	VersionProvider      sql.NullString
+	VersionUrl           sql.NullString
 }
 
 // Covers every tenant. 'renewing' is included so that work abandoned by a crash is retried once its lock is
-// stale. Whether renewal is due is decided in Go. Certificates with a configured issuer cannot be renewed yet.
+// stale. Whether renewal is due is decided in Go.
 func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandidatesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listRenewalCandidates)
 	if err != nil {
@@ -453,12 +479,20 @@ func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandi
 			&i.ID,
 			&i.Status,
 			&i.AcmeProvider,
+			&i.CustomAcmeUrl,
+			&i.IssuerID,
 			&i.SunsetAt,
 			&i.RenewalLeadSeconds,
 			&i.RenewalStartedAt,
 			&i.RenewalNextAttemptAt,
+			&i.ProfileLeadSeconds,
+			&i.VersionID,
 			&i.NotBefore,
 			&i.NotAfter,
+			&i.RenewAfter,
+			&i.RenewCheckAt,
+			&i.VersionProvider,
+			&i.VersionUrl,
 		); err != nil {
 			return nil, err
 		}
