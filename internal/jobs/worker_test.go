@@ -296,3 +296,26 @@ func TestWorker_slowJobsDoNotBlockOthers(t *testing.T) {
 		t.Errorf("one tenant used %d of %d slots", got, 2*slots)
 	}
 }
+
+// A job that had to wait for its tenant's own slots starts when one is free, not at the next poll.
+func TestWorker_finishedJobMakesRoom(t *testing.T) {
+	st, slow := testStore(t), newSlowJobs()
+	w := NewWorker(st, map[domain.JobKind]Handler{"slow": slow.run})
+	w.poll = time.Hour
+	const total = slots + 1
+	for range total {
+		if err := st.EnqueueJob(t.Context(), &domain.Job{Kind: "slow", SubjectID: uuid.New(), MaxAttempts: 1, RunAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	eventually(t, "the tenant fills its share", func() bool { return slow.count(domain.DefaultTenant) == slots/2 })
+	close(slow.end)
+	eventually(t, "the rest runs", func() bool {
+		counts, err := st.CountJobs(t.Context())
+		return err == nil && len(counts) == 1 && counts[0].State == domain.JobSucceeded && counts[0].Total == total
+	})
+}

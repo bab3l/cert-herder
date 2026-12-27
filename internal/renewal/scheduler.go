@@ -69,13 +69,18 @@ func (s *Scheduler) blocked(ctx context.Context, lg *slog.Logger, row domain.Ren
 }
 
 func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) {
+	now := clk.Now().UTC()
+	staleBefore := s.Policy.StaleBefore(now)
+	if n, err := s.Repo.RepairAbandonedRenewals(ctx, staleBefore); err != nil {
+		lg.Error("repair interrupted renewals", "error", err)
+	} else if n > 0 {
+		lg.Warn("released certificates whose issuing was interrupted", "count", n)
+	}
 	rows, err := s.Repo.ListRenewalCandidates(ctx)
 	if err != nil {
 		lg.Error("renewal scan", "error", err)
 		return
 	}
-	now := clk.Now().UTC()
-	staleBefore := s.Policy.StaleBefore(now)
 	lead := s.Policy.DefaultLead
 	for _, row := range rows {
 		if !domain.ShouldRenewACME(row, now, lead, staleBefore) {

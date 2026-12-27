@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -193,4 +194,50 @@ func TestAdvisor_deadCA(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAdvisor_order(t *testing.T) {
+	now := time.Now()
+	row := func(id string, waited time.Duration) domain.RenewalCandidate {
+		r := domain.RenewalCandidate{VersionURL: id}
+		if waited != 0 {
+			at := now.Add(-waited)
+			r.RenewCheckAt = &at
+		}
+		return r
+	}
+	var got []string
+	for _, r := range longestWaiting([]domain.RenewalCandidate{row("short", time.Minute), row("long", time.Hour), row("new", 0), row("middle", 30*time.Minute)}) {
+		got = append(got, r.VersionURL)
+	}
+	if want := []string{"new", "long", "middle", "short"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// What a dead CA leaves unasked in one round comes first in the next.
+func TestAdvisor_asksInOrderAndSkipsSunset(t *testing.T) {
+	f := newAdvisorFixture(t)
+	const tenant, dir = domain.DefaultTenant, "https://ca.test"
+	var asked []string
+	f.adv.CA = adviceFunc(func(leaf string) { asked = append(asked, leaf) })
+	for name, waited := range map[string]time.Duration{"a": time.Minute, "b": time.Hour, "c": 2 * time.Hour, "d": 2 * time.Minute} {
+		v, at := f.add(tenant, name, dir, nil), time.Now().Add(-waited)
+		f.must(f.st.Tenant(tenant).SetVersionRenewAfter(t.Context(), v.ID, nil, &at))
+	}
+	for name, sunset := range map[string]time.Duration{"over": -time.Minute, "new": time.Hour} {
+		at := time.Now().Add(sunset)
+		f.add(tenant, name, dir, func(c *domain.Certificate, _ *domain.CertificateVersion) { c.SunsetAt = &at })
+	}
+	f.adv.round(t.Context())
+	if want := []string{"new", "c", "b", "d", "a"}; !slices.Equal(asked, want) {
+		t.Errorf("asked %v, want %v", asked, want)
+	}
+}
+
+type adviceFunc func(leaf string)
+
+func (f adviceFunc) RenewalWindow(_ context.Context, _ string, leaf, _ []byte) (*port.RenewalWindow, error) {
+	f(string(leaf))
+	return nil, nil
 }
