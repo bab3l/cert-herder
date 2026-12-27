@@ -264,6 +264,7 @@ func TestChildLimitsItself(t *testing.T) {
 		t.Errorf("a child may live for %s", maxLife)
 	}
 	late := start(t, shortLife)
+	defer time.AfterFunc(20*time.Second, func() { _ = late.Process.Kill() }).Stop()
 	var exit *exec.ExitError
 	if err := late.Wait(); !errors.As(err, &exit) || exit.ExitCode() != exitLate {
 		t.Errorf("got %v, want exit code %d", err, exitLate)
