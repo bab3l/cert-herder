@@ -63,6 +63,8 @@ func use(p metric.MeterProvider) error {
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
+	// Counters start at 0, so that alerts on their increase see the first event.
+	i.loginRefusals.Add(context.Background(), 0, metric.WithAttributes(attribute.String("target", "vault")))
 	current.Store(i)
 	return nil
 }

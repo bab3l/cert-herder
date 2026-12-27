@@ -4,6 +4,7 @@ package metrics
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -51,17 +52,53 @@ type reader struct {
 	policy renewal.Policy
 
 	mu   sync.Mutex
-	last *snapshot
+	last *reading
 }
 
+// reading is the result of asking the database once, which everybody who waits for it shares.
+type reading struct {
+	done chan struct{} // closed when the rest is set
+	at   time.Time
+	snap *snapshot
+	err  error
+}
+
+func (r *reading) usable() bool {
+	select {
+	case <-r.done:
+		return time.Since(r.at) < maxAge
+	default:
+		return true
+	}
+}
+
+// read also returns an earlier failure for a while, as asking again would take as long to fail.
 func (r *reader) read(ctx context.Context) (*snapshot, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.last != nil && time.Since(r.last.at) < maxAge {
-		return r.last, nil
+	now := r.last
+	if now == nil || !now.usable() {
+		now = &reading{done: make(chan struct{})}
+		r.last = now
+		go func() {
+			defer close(now.done)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readTimeout)
+			defer cancel()
+			if now.snap, now.err = r.load(ctx); now.err != nil {
+				otel.Handle(fmt.Errorf("read metrics from the database: %w", now.err))
+			}
+			now.at = time.Now()
+		}()
 	}
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
-	defer cancel()
+	r.mu.Unlock()
+	select {
+	case <-now.done:
+		return now.snap, now.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (r *reader) load(ctx context.Context) (*snapshot, error) {
 	now := time.Now().UTC()
 	s := &snapshot{at: now}
 	var err error
@@ -89,7 +126,6 @@ func (r *reader) read(ctx context.Context) (*snapshot, error) {
 	if s.expiry, err = r.source.CountByExpiry(ctx, now); err != nil {
 		return nil, err
 	}
-	r.last = s
 	return s, nil
 }
 
@@ -127,7 +163,7 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 	registration, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		s, err := r.read(ctx)
 		if err != nil {
-			return err
+			return nil // Already reported. An error here would stop the export of all metrics.
 		}
 		set := metric.WithAttributes
 		for _, b := range s.certificates.Breakdowns {
@@ -149,7 +185,13 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 		for mode, t := range first {
 			o.ObserveFloat64(next, float64(t.Unix()), set(attribute.String("renewal", mode)))
 		}
+		for _, kind := range queued { // so that alerts see the first one
+			o.ObserveInt64(jobs, 0, set(attribute.String("kind", string(kind)), attribute.String("state", string(domain.JobFailed))))
+		}
 		for _, j := range s.jobs {
+			if j.Kind == domain.JobLoginAttempt {
+				continue // not a job
+			}
 			o.ObserveInt64(jobs, j.Total, set(attribute.String("kind", string(j.Kind)), attribute.String("state", string(j.State))))
 		}
 		waiting := map[domain.JobKind]domain.DueJobs{}

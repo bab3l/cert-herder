@@ -10,26 +10,10 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
-
-// Jobs records every attempt of a job. The worker makes the span.
-func Jobs(handlers map[domain.JobKind]jobs.Handler) map[domain.JobKind]jobs.Handler {
-	out := make(map[domain.JobKind]jobs.Handler, len(handlers))
-	for kind, h := range handlers {
-		out[kind] = func(ctx context.Context, j *domain.Job) error {
-			began, result := time.Now(), "failed" // unless h returns
-			defer func() { telemetry.JobRan(ctx, began, string(kind), result) }()
-			err := h(ctx, j)
-			result = jobs.Result(j, err)
-			return err
-		}
-	}
-	return out
-}
 
 type buildIssuer = func(context.Context, acmesvc.Order) (port.Issuer, error)
 

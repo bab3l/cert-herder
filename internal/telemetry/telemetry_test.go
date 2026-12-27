@@ -168,11 +168,18 @@ func TestSetup_whatIsExported(t *testing.T) {
 
 func TestSetup_mistakes(t *testing.T) {
 	const endpoint = "OTEL_EXPORTER_OTLP_ENDPOINT"
+	junk := filepath.Join(t.TempDir(), "junk.pem")
+	if err := os.WriteFile(junk, []byte("junk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for value, env := range map[string]map[string]string{
 		"must be a URL":                 {endpoint: "collector:4317"},
 		"PROTOCOL=grpc":                 {endpoint: "127.0.0.1:4317"},
 		"METRICS_ENDPOINT must be":      {"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "collector"},
 		"OTLP_CERTIFICATE: open /none":  {endpoint: "https://c.test", "OTEL_EXPORTER_OTLP_CERTIFICATE": "/none"},
+		"no certificate in PEM":         {endpoint: "https://c.test", "OTEL_EXPORTER_OTLP_CERTIFICATE": junk},
+		"must be set together":          {endpoint: "https://c.test", "OTEL_EXPORTER_OTLP_CLIENT_KEY": junk},
+		"LOGS_CLIENT_CERTIFICATE and _": {endpoint: "https://c.test", "OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE": junk, "OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY": junk},
 		"invalid OTLP protocol":         {endpoint: "https://c.test", "OTEL_EXPORTER_OTLP_PROTOCOL": "carrier-pigeon"},
 		"export traces: unknown export": {"OTEL_TRACES_EXPORTER": "zipkin"},
 		"resource attributes":           {"OTEL_RESOURCE_ATTRIBUTES": "nonsense"},
@@ -233,6 +240,25 @@ func TestWithTraceIDs(t *testing.T) {
 	with, without, _ := strings.Cut(b.String(), "\n")
 	if !strings.Contains(with, "a=1 trace_id="+trace+" span_id="+span) || strings.Contains(without, "trace_id") {
 		t.Error(b.String())
+	}
+}
+
+type badMarshaler struct{}
+
+func (badMarshaler) MarshalText() ([]byte, error) { panic("bad") }
+
+func TestExportLogs_neverPanics(t *testing.T) {
+	before := slog.Default()
+	defer slog.SetDefault(before)
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var got []slog.Attr
+	ExportLogs(keep{&got})
+	var at *time.Time
+	var err *os.PathError
+	slog.Info("m", "at", at, "err", err, "bad", badMarshaler{})
+	slog.With("bad", badMarshaler{}).Info("m")
+	if s := fmt.Sprint(got); !strings.HasPrefix(s, "[at=<nil> err=<nil> bad=") {
+		t.Errorf("%s", s)
 	}
 }
 

@@ -36,7 +36,14 @@ type RunDeps struct {
 	NewHandler    func(cfg config.Config, db *sqlx.DB) http.Handler
 }
 
-func run(deps RunDeps) error {
+func run(deps RunDeps) (err error) {
+	shutdownOTel := func(context.Context) error { return nil }
+	defer func() {
+		if err != nil {
+			slog.Error("fatal", "err", err) // while logs can still be exported
+		}
+		_ = shutdownOTel(context.Background())
+	}()
 	if deps.LoadConfig == nil {
 		deps.LoadConfig = config.Load
 	}
@@ -69,11 +76,11 @@ func run(deps RunDeps) error {
 		}
 	}
 	ctx := context.Background()
-	shutdownOTel, err := deps.SetupTelemetry(ctx, cfg)
+	stopTelemetry, err := deps.SetupTelemetry(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
-	defer func() { _ = shutdownOTel(context.Background()) }()
+	shutdownOTel = stopTelemetry
 
 	db, err := deps.OpenDatabase(cfg.DBDriver, cfg.DatabaseURL)
 	if err != nil {
@@ -90,6 +97,14 @@ func run(deps RunDeps) error {
 	}
 	if err := sqlstore.BootstrapAPIKeys(ctx, st, cfg.APIBootstrapJSON); err != nil {
 		return fmt.Errorf("api key bootstrap: %w", err)
+	}
+
+	if cfg.MetricsListenAddr != "" {
+		stop, _, err := serveMetrics(cfg.MetricsListenAddr)
+		if err != nil {
+			return fmt.Errorf("metrics: %w", err)
+		}
+		defer stop()
 	}
 
 	var h http.Handler
@@ -109,13 +124,6 @@ func run(deps RunDeps) error {
 		})
 		// Also covers a server that failed; runs before the database is closed.
 		defer drain()
-	}
-	if cfg.MetricsListenAddr != "" {
-		stop, _, err := serveMetrics(cfg.MetricsListenAddr)
-		if err != nil {
-			return fmt.Errorf("metrics: %w", err)
-		}
-		defer stop()
 	}
 	return deps.RunHTTPServer(cfg, h, drain)
 }

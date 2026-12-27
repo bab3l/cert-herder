@@ -3,10 +3,17 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"maps"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -30,8 +37,28 @@ var roles = map[string]string{
 	"GET /health": "-", "* /metrics": "-", "GET /.well-known/acme-challenge/{token}": "-",
 	"GET /web/login": "-", "POST /web/login": "-", "POST /web/logout": "-",
 
-	"GET /": "web", "POST /web/certificates": "web", "GET /web/api-keys": "web", "POST /web/api-keys": "web",
-	"POST /web/api-keys/{id}/revoke": "web",
+	// Which roles may use these is tested in internal/web.
+	"GET /web/static/{file}": "-",
+	"GET /":                  "web", "GET /web/audit": "web",
+	"GET /web/certificates/new": "web", "POST /web/certificates": "web",
+	"GET /web/certificates/import": "web", "POST /web/certificates/import": "web",
+	"GET /web/certificates/{id}": "web", "POST /web/certificates/{id}": "web", "GET /web/certificates/{id}/edit": "web",
+	"POST /web/certificates/{id}/issue": "web", "POST /web/certificates/{id}/deliver": "web", "POST /web/certificates/{id}/csr": "web",
+	"GET /web/certificates/{id}/upload": "web", "POST /web/certificates/{id}/upload": "web",
+	"GET /web/certificates/{id}/delete": "web", "POST /web/certificates/{id}/delete": "web",
+	"GET /web/certificates/{id}/versions/{version_id}/download":    "web",
+	"GET /web/certificates/{id}/versions/{version_id}/private-key": "web", "POST /web/certificates/{id}/versions/{version_id}/private-key": "web",
+	"GET /web/api-keys": "web", "POST /web/api-keys": "web",
+	"GET /web/api-keys/{id}/revoke": "web", "POST /web/api-keys/{id}/revoke": "web",
+	"GET /web/issuers": "web", "POST /web/issuers": "web", "GET /web/issuers/new": "web", "GET /web/issuers/{id}": "web",
+	"POST /web/issuers/{id}": "web", "GET /web/issuers/{id}/delete": "web", "POST /web/issuers/{id}/delete": "web",
+	"GET /web/profiles": "web", "POST /web/profiles": "web", "GET /web/profiles/new": "web", "GET /web/profiles/{id}": "web",
+	"POST /web/profiles/{id}": "web", "GET /web/profiles/{id}/delete": "web", "POST /web/profiles/{id}/delete": "web",
+	"GET /web/dns-zones": "web", "POST /web/dns-zones": "web", "GET /web/dns-zones/new": "web", "GET /web/dns-zones/{id}": "web",
+	"POST /web/dns-zones/{id}": "web", "GET /web/dns-zones/{id}/delete": "web", "POST /web/dns-zones/{id}/delete": "web",
+	"GET /web/destinations": "web", "POST /web/destinations": "web", "GET /web/destinations/new": "web", "GET /web/destinations/{id}": "web",
+	"POST /web/destinations/{id}": "web", "GET /web/destinations/{id}/delete": "web", "POST /web/destinations/{id}/delete": "web",
+	"POST /web/destinations/{id}/retry": "web",
 
 	"GET /api/v1/stats": "aov",
 
@@ -141,22 +168,32 @@ func (f *accessFixture) do(key, route, body string) *httptest.ResponseRecorder {
 	return w
 }
 
-// has reports whether the tenant has the object that a web form creates.
-func (f *accessFixture) has(tenant domain.TenantID, route, name string) bool {
-	f.t.Helper()
-	st := f.st.Tenant(tenant)
-	if strings.HasSuffix(route, "/certificates") {
-		list, err := st.ListCertificates(f.t.Context())
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		return slices.ContainsFunc(list, func(c domain.Certificate) bool { return c.Name == name })
+// webForms holds a form for each web route that creates something, with the API's list of such things.
+func webForms(t *testing.T) map[string]struct{ list, form string } {
+	return map[string]struct{ list, form string }{
+		"POST /web/certificates":        {"/certificates", "source=manual&domains=a.test"},
+		"POST /web/certificates/import": {"/certificates", "pem=" + url.QueryEscape(selfSigned(t))},
+		"POST /web/api-keys":            {"/credentials", "role=viewer&expires_at=2099-01-01T00:00"},
+		"POST /web/issuers":             {"/issuers", "config.directory_url=https://ca.test/dir"},
+		"POST /web/profiles":            {"/profiles", "usage=server&key_type=ec256&name_patterns=**"},
+		"POST /web/dns-zones":           {"/dns-zones", "domain=from-web.test&hosted_zone_id=Z1"},
+		"POST /web/destinations": {"/destinations", "config.address=https://vault.test&config.mount=kv&config.path_template={name}" +
+			"&config.auth.method=token&secret=t"},
 	}
-	list, err := st.ListCredentials(f.t.Context())
+}
+
+func selfSigned(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		f.t.Fatal(err)
+		t.Fatal(err)
 	}
-	return slices.ContainsFunc(list, func(c domain.Credential) bool { return c.Name == name })
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"b.test"}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
 func (f *accessFixture) create(key, path, body string) string {
@@ -225,6 +262,9 @@ func (f *accessFixture) populate(tenant domain.TenantID, name string) objects {
 	}
 	o.ids["version"], o.ids["/api/v1/jobs"] = v.ID.String(), j.ID.String()
 	o.ids["/api/v1/tenants"], o.ids["/web/api-keys"] = string(tenant), o.ids["/api/v1/credentials"]
+	for _, kind := range []string{"certificates", "issuers", "profiles", "dns-zones", "destinations"} {
+		o.ids["/web/"+kind] = o.ids["/api/v1/"+kind]
+	}
 	return o
 }
 
@@ -250,9 +290,13 @@ func TestAccess_tenantsAreIsolated(t *testing.T) {
 	f := newAccessFixture(t)
 	a := f.populate(f.tenant("a"), "a")
 	b := f.key(f.tenant("b"), domain.RoleAdmin, nil)
+	home, forms := f.key(domain.DefaultTenant, domain.RoleAdmin, nil), webForms(t)
 	leaks := func(route, body string) {
 		t.Helper()
-		for _, id := range a.ids {
+		for prefix, id := range a.ids {
+			if route == "GET /web/audit" && (prefix == "/api/v1/tenants" || strings.HasSuffix(prefix, "/dns-zones")) {
+				continue // the default tenant's own events say that it created these for a
+			}
 			if strings.Contains(body, id) {
 				t.Errorf("%s reveals an ID of tenant a: %s", route, body)
 			}
@@ -299,15 +343,19 @@ func TestAccess_tenantsAreIsolated(t *testing.T) {
 			if w.Code != want {
 				t.Errorf("%s: status %d, want %d: %s", route, w.Code, want, w.Body)
 			}
-		case route == "POST /web/certificates" || route == "POST /web/api-keys":
+		case forms[route].list != "":
 			// The web user is in the default tenant, whatever the form or the key says.
-			form := "name=from-web&role=viewer&expires_at=2099-01-01&provider_kind=manual&domains=a.test&tenant_id=" + a.ids["/api/v1/tenants"]
-			if w := f.do(a.key, route, form); w.Code >= 400 {
+			name := "from-web"
+			if strings.HasSuffix(route, "/import") {
+				name = "from-import"
+			}
+			w := f.do(a.key, route, forms[route].form+"&name="+name+"&tenant_id="+a.ids["/api/v1/tenants"])
+			if w.Code >= 400 {
 				t.Errorf("%s: status %d: %s", route, w.Code, w.Body)
 			}
-			for tenant, want := range map[domain.TenantID]bool{domain.DefaultTenant: true, domain.TenantID(a.ids["/api/v1/tenants"]): false} {
-				if got := f.has(tenant, route, "from-web"); got != want {
-					t.Errorf("%s: created in tenant %s: %v", route, tenant, got)
+			for key, want := range map[string]bool{home: true, a.key: false} {
+				if got := strings.Contains(f.do(key, "GET /api/v1"+forms[route].list, "").Body.String(), `"`+name); got != want {
+					t.Errorf("%s: found with the key of the default tenant %v: %v", route, key == home, got)
 				}
 			}
 		default:

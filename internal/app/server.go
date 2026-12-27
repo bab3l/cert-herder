@@ -52,6 +52,7 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 	}
 	r.Get("/.well-known/acme-challenge/{token}", acmeChallenge(data.HTTP01Answer))
 
+	var apiRoutes http.Handler
 	r.Route("/api/v1", func(ar chi.Router) {
 		ar.Use(apiauth.Middleware(data, alog))
 		apiH := &api.Handlers{Stores: data, Tenants: data, Audit: alog, ACME: acme, Delivery: deliveries, DevMode: cfg.DevMode}
@@ -60,38 +61,15 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 			PFX:    func(t domain.TenantID) certimport.PFXProcess { return pfx.For(string(t)) },
 			Stored: deliveries.VersionStored, Audit: alog,
 		}
-		ar.Mount("/", apiH.Routes())
+		apiRoutes = apiH.Routes()
+		ar.Mount("/", apiRoutes)
 	})
 
-	sessionManager := auth.NewSessionManager(cfg)
-	authOptSlice := append([]auth.MiddlewareOption(nil), authOpts...)
-	r.Group(func(pr chi.Router) {
-		if sessionManager != nil {
-			pr.Use(sessionManager.LoadAndSave)
-		}
-		webH := &web.Handlers{
-			Stores:   data,
-			DevMode:  cfg.DevMode,
-			Audit:    alog,
-			Session:  sessionManager,
-			AuthCfg:  cfg.Auth,
-			AuthOpts: authOptSlice,
-			Limiter:  auth.NewLoginLimiter(),
-		}
-		pr.Get("/web/login", webH.LoginGET)
-		pr.Post("/web/login", webH.LoginPOST)
-		if sessionManager != nil {
-			pr.Post("/web/logout", webH.LogoutPOST)
-		}
-		pr.Group(func(sr chi.Router) {
-			sr.Use(auth.WebSessionMiddleware(cfg.Auth, sessionManager))
-			sr.Get("/", webH.Index)
-			sr.Post("/web/certificates", webH.CreateCertificate)
-			sr.Get("/web/api-keys", webH.ListAPIKeys)
-			sr.Post("/web/api-keys", webH.CreateAPIKey)
-			sr.Post("/web/api-keys/{id}/revoke", webH.RevokeAPIKey)
-		})
-	})
+	webH := &web.Handlers{
+		API: apiRoutes, Stores: data, Audit: alog, Session: auth.NewSessionManager(cfg), AuthCfg: cfg.Auth, AuthOpts: authOpts,
+		Limiter: auth.NewLoginLimiter(cfg.TrustedProxies...), PublicURL: cfg.PublicURL, RenewalLead: policy.DefaultLead,
+	}
+	webH.Mount(r)
 
 	return r
 }

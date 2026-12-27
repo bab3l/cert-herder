@@ -7,6 +7,8 @@ package telemetry
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -138,14 +140,33 @@ func checkEnvironment() error {
 					"for a collector that expects gRPC, usually at port 4317, also set %sPROTOCOL=grpc", name, otlpPrefix)
 			}
 		}
-		for _, file := range []string{"CERTIFICATE", "CLIENT_CERTIFICATE", "CLIENT_KEY"} {
-			name := otlpPrefix + signal + file
-			if path := strings.TrimSpace(os.Getenv(name)); path != "" {
-				if _, err := os.ReadFile(path); err != nil { // #nosec G304 G703 -- path set by the operator
-					return fmt.Errorf("%s: %w", name, err)
-				}
-			}
+		if err := checkCertificates(otlpPrefix + signal); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func checkCertificates(prefix string) error {
+	file := func(name string) string { return strings.TrimSpace(os.Getenv(prefix + name)) }
+	if path := file("CERTIFICATE"); path != "" {
+		text, err := os.ReadFile(path) // #nosec G304 G703 -- path set by the operator
+		if err != nil {
+			return fmt.Errorf("%sCERTIFICATE: %w", prefix, err)
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(text) {
+			return fmt.Errorf("%sCERTIFICATE: no certificate in PEM format in %s", prefix, path)
+		}
+	}
+	cert, key := file("CLIENT_CERTIFICATE"), file("CLIENT_KEY")
+	if cert == "" && key == "" {
+		return nil
+	}
+	if cert == "" || key == "" {
+		return fmt.Errorf("%sCLIENT_CERTIFICATE and %sCLIENT_KEY must be set together", prefix, prefix)
+	}
+	if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
+		return fmt.Errorf("%sCLIENT_CERTIFICATE and _CLIENT_KEY: %w", prefix, err)
 	}
 	return nil
 }

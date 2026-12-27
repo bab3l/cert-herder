@@ -199,7 +199,7 @@ func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType
 			_, s.end = telemetry.Start(ctx, "acme.order")
 			res, err := certifier.Obtain(r)
 			s.end(err)
-			return res, err
+			return res, s.redact(err)
 		}
 		res, err := order()
 		// The CA can refuse to link the certificates, for example if another account ordered the old

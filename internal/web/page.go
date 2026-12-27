@@ -1,0 +1,96 @@
+package web
+
+import (
+	"slices"
+
+	"github.com/cert-herder/cert-herder/internal/apiauth"
+)
+
+// page is what the frame around every page needs.
+type page struct {
+	Title   string
+	Section string // the link in the navigation that leads here
+	Actor   string // empty if there is no login
+	Links   []link
+	Notice  string
+}
+
+type link struct{ Path, Text string }
+
+// notices are the texts that [call.done] can name.
+var notices = map[string]string{
+	"created":          "Created.",
+	"saved":            "Saved.",
+	"deleted":          "Deleted.",
+	"queued":           "Requested. This page shows the progress.",
+	"created-queued":   "Created. The certificate is being requested now, and this page shows the progress.",
+	"created-unqueued": "Created, but requesting the certificate could not be started. Use “Issue now” to try again.",
+	"deliver":          "Delivery requested. This page shows the progress.",
+	"uploaded":         "The new version was stored.",
+	"uploaded-present": "This is the current version already, so nothing was stored.",
+	"retry":            "Saved without changes, so that cert-herder logs in again now. Reload this page in a moment to see the result.",
+	"revoked":          "The API key was revoked and no longer works.",
+}
+
+func (c *call) page(title, section string) page {
+	p := page{Title: title, Section: section, Notice: notices[c.FormValue("done")]}
+	if c.h.Session != nil {
+		p.Actor = c.who.Actor
+	}
+	for _, l := range []struct {
+		link
+		perm apiauth.Permission
+	}{
+		{link{"/", "Certificates"}, apiauth.InventoryRead},
+		{link{"/web/issuers", "Issuers"}, apiauth.InventoryRead},
+		{link{"/web/profiles", "Profiles"}, apiauth.InventoryRead},
+		{link{"/web/dns-zones", "DNS zones"}, apiauth.InventoryRead},
+		{link{"/web/destinations", "Destinations"}, apiauth.InventoryRead},
+		{link{"/web/api-keys", "API keys"}, apiauth.CredentialsManage},
+		{link{"/web/audit", "Audit log"}, apiauth.AuditRead},
+	} {
+		if c.may(l.perm) {
+			p.Links = append(p.Links, l.link)
+		}
+	}
+	return p
+}
+
+// level ranks how much something needs attention.
+type level int
+
+const (
+	good level = iota
+	neutral
+	warning
+	bad
+)
+
+func (l level) class() string { return [...]string{"good", "neutral", "warning", "bad"}[l] }
+
+// symbol goes with the colour, for those who cannot tell colours apart.
+func (l level) symbol() string { return [...]string{"✓", "…", "!", "✕"}[l] }
+
+// confirmation asks before something that cannot be undone. It is a page, so that it works without JavaScript.
+type confirmation struct {
+	Title, Action, Button, Cancel string
+	Text                          []string
+	// Tick, if set, is the text of a box that must be ticked.
+	Tick  string
+	Error string
+}
+
+// form is what a form shows: what is stored, or what someone just sent and must correct.
+type form struct {
+	v     map[string][]string
+	Error string
+}
+
+func (f form) get(name string) string {
+	if len(f.v[name]) == 0 {
+		return ""
+	}
+	return f.v[name][0]
+}
+
+func (f form) has(name, value string) bool { return slices.Contains(f.v[name], value) }

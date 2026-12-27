@@ -18,7 +18,9 @@ import (
 	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
-func TestStore_masterKeyRotation(t *testing.T) { checkMasterKeyRotation(t, openTestDB(t).db, dialectSQLite) }
+func TestStore_masterKeyRotation(t *testing.T) {
+	checkMasterKeyRotation(t, openTestDB(t).db, dialectSQLite)
+}
 
 // checkMasterKeyRotation runs against every supported database, starting from an empty one.
 func checkMasterKeyRotation(t *testing.T, db *sqlx.DB, dialect string) {

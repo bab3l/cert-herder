@@ -2,6 +2,7 @@
 package acmetest
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hmac"
@@ -26,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
@@ -38,6 +41,7 @@ type CA struct {
 	// Settings. Change them only while no request is running.
 	Kind           string // of challenge offered
 	AuthzStatus    string // after the challenge is submitted; "valid" by default
+	AuthzError     string // why a challenge is invalid; "{account key}" becomes the thumbprint of the account's key
 	RefuseReplaces bool
 	Hang           string // path prefix that never answers
 	BeforeFinalize func()
@@ -181,7 +185,7 @@ func (ca *CA) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		challenge := map[string]any{"type": ca.Kind, "status": status, "url": ca.URL + "/challenge/" + id, "token": "token" + id}
 		if status == "invalid" {
-			challenge["error"] = map[string]string{"type": "urn:ietf:params:acme:error:dns", "detail": "no TXT record"}
+			challenge["error"] = map[string]string{"type": "urn:ietf:params:acme:error:dns", "detail": ca.authzError()}
 		}
 		if base == "challenge" {
 			reply(challenge)
@@ -214,6 +218,24 @@ func (ca *CA) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (ca *CA) authzError() string {
+	if ca.AuthzError == "" {
+		return "no TXT record"
+	}
+	for raw := range ca.accounts { // the only one, in the tests that need this
+		var key jose.JSONWebKey
+		if err := key.UnmarshalJSON([]byte(raw)); err != nil {
+			panic(err)
+		}
+		sum, err := key.Thumbprint(crypto.SHA256)
+		if err != nil {
+			panic(err)
+		}
+		return strings.ReplaceAll(ca.AuthzError, "{account key}", base64.RawURLEncoding.EncodeToString(sum))
+	}
+	return ca.AuthzError
 }
 
 // bound reports whether an account request proves knowledge of an external account's key.

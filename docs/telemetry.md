@@ -35,17 +35,18 @@ The standard variables apply:
 
 Each of the `OTEL_EXPORTER_OTLP_…` variables also exists for one signal, such as
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Such an endpoint is used as it is; to the general one, HTTP adds
-`/v1/traces` and so on. Only signals that have an endpoint are sent; the standard's default of a collector
-on `localhost` does not apply.
+`/v1/traces` and so on. Only signals that have an endpoint are sent. The standard's default, a collector on this
+machine, applies only to a signal whose exporter is set to `otlp`.
 
-The service does not start if an endpoint is not a URL or a certificate file cannot be read. Because an
+The service does not start if an endpoint is not a URL or a certificate or key file is not usable. Because an
 endpoint always has a scheme, `OTEL_EXPORTER_OTLP_INSECURE` has no effect.
 
 **Before this version** the endpoint was `host:port`, always gRPC and never encrypted. Change
 `collector:4317` to `http://collector:4317` and set `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`.
 
-A collector that is slow or down does not slow the service. What does not fit in the queues is lost, the log
-says so at most once a minute, and stopping takes at most 5 seconds longer.
+A collector that is slow or down does not slow the service. The log says at most once a
+minute that an export failed. Traces and logs that do not fit in the queues are lost, which is not logged.
+Stopping takes at most 5 seconds longer.
 
 ## Metrics
 
@@ -54,7 +55,7 @@ which CAs are in use, when the next certificate expires and how busy the service
 apart, set `CERT_HERDER_METRICS_LISTEN`, for example to `127.0.0.1:9090`. It is then served only there.
 
 These are read from the database, at most every 10 seconds, and **every replica reports the same values**. Use
-`max`, not `sum`, over replicas. They are missing while the database cannot be read.
+`max`, not `sum`, over replicas. They are missing while the database cannot be read, which the log says.
 
 | Metric | Labels | Meaning |
 |---|---|---|
@@ -84,35 +85,16 @@ Over OTLP the names have dots and no unit, such as `cert_herder.job.duration`.
 
 ### Suggested alerts
 
-```yaml
-groups:
-  - name: cert-herder
-    rules:
-      - alert: CertificateNotRenewed # automatic renewal should have replaced it long ago
-        expr: max by (expires_in) (cert_herder_certificates_by_expiry{renewal="automatic", expires_in=~"expired|0-1d|1-7d"}) > 0
-        for: 1h
-      - alert: CertificateNeedsAttention # nobody else will renew it
-        expr: max by (expires_in) (cert_herder_certificates_by_expiry{renewal="manual", expires_in=~"0-1d|1-7d|7-14d"}) > 0
-      - alert: OrdersFail
-        expr: sum by (kind) (increase(cert_herder_issuance_duration_seconds_count{result="failed"}[6h])) > 3
-      - alert: JobFailedForGood
-        expr: sum by (kind) (increase(cert_herder_job_duration_seconds_count{result="failed"}[1h])) > 0
-      - alert: QueueStuck # or the server of a destination is down
-        expr: max by (kind) (cert_herder_jobs_oldest_due_age_seconds) > 900
-        for: 5m
-      - alert: DestinationRefusesLogin
-        expr: sum by (target) (increase(cert_herder_destination_login_refusals_total[1h])) > 0
-      - alert: DeliveriesNotDone
-        expr: max by (state) (cert_herder_deliveries{state=~"failed|retrying|drifted"}) > 0
-        for: 1h
-      - alert: NoNumbers # the service is down, or cannot read its database
-        expr: absent(cert_herder_acme_in_renewal_window)
-        for: 10m
-```
+[alerts.yaml](alerts.yaml) has rules for Prometheus: certificates that were not renewed or that somebody must
+replace, failing orders, jobs that failed for good, a stuck queue, refused logins, deliveries that do not
+succeed, and missing numbers. `promtool test rules docs/alerts_test.yaml` tests them.
 
 Certificates that live only for a few days are always in the first ranges; leave these out of the first rule if
-you have any. Prometheus does not see an increase in a counter that appears with its first event, so a
-single failure right after a start can go unnoticed there. `cert_herder_jobs` with `state="failed"` still shows it.
+you have any. An expired certificate that is no longer used alerts until it is deleted from cert-herder.
+
+Prometheus sees no increase in a series that appears with its first event, as those of the durations do. For your
+own alerts on single events use `cert_herder_jobs` or `cert_herder_destination_login_refusals_total`, which
+start at 0.
 
 ## Traces
 

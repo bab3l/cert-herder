@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	legoacme "github.com/go-acme/lego/v4/acme"
@@ -76,6 +77,8 @@ type solver struct {
 	validated func() error
 	started   bool
 	end       func(error) // ends the span of the present step
+	// thumbprint of the account key, which is the part of every key authorization that is not in the challenge
+	thumbprint string
 }
 
 type task struct {
@@ -86,7 +89,8 @@ type task struct {
 }
 
 // Solve is called by lego between creating the order and finalizing it.
-func (s *solver) Solve(authzs []legoacme.Authorization) error {
+func (s *solver) Solve(authzs []legoacme.Authorization) (err error) {
+	defer func() { err = s.redact(err) }() // before lego logs it
 	s.started = true
 	s.end(nil)
 	var tasks []task
@@ -103,6 +107,7 @@ func (s *solver) Solve(authzs []legoacme.Authorization) error {
 		if err != nil {
 			return err
 		}
+		_, s.thumbprint, _ = strings.Cut(keyAuth, ".")
 		tasks = append(tasks, task{domain: a.Identifier.Value, label: label, token: c.Token, keyAuth: keyAuth, url: c.URL})
 	}
 	if len(tasks) > 0 {
@@ -122,6 +127,22 @@ func (s *solver) Solve(authzs []legoacme.Authorization) error {
 	_, s.end = telemetry.Start(s.ctx, "acme.finalize")
 	return nil
 }
+
+// redact removes key authorizations from an error. CAs can quote the one they expected.
+func (s *solver) redact(err error) error {
+	if err == nil || s.thumbprint == "" || !strings.Contains(err.Error(), s.thumbprint) {
+		return err
+	}
+	return redactedError{err, strings.ReplaceAll(err.Error(), s.thumbprint, "[redacted]")}
+}
+
+type redactedError struct {
+	error
+	text string
+}
+
+func (e redactedError) Error() string { return e.text }
+func (e redactedError) Unwrap() error { return e.error }
 
 func (s *solver) validate(tasks []task) error {
 	ctx, cancel := context.WithTimeout(s.ctx, validationTimeout)

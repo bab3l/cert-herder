@@ -52,7 +52,7 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 	}
 	handlers := acmeSvc.JobHandlers(policy.DefaultLead)
 	maps.Copy(handlers, deliveries.JobHandlers())
-	worker := jobs.NewWorker(st, instrument.Jobs(handlers))
+	worker := jobs.NewWorker(st, handlers)
 	worker.Held = deliveries.Held
 	acmeSvc.Wake, deliveries.Wake = worker.Wake, worker.Wake
 	advisor := &renewal.Advisor{Repo: st, Store: st, CA: &acme.Issuer{UserAgent: cfg.ACME.UserAgent}, Interval: cfg.ACME.RenewalPollInterval, Clock: clk}

@@ -279,3 +279,11 @@ func checkPathRace(t *testing.T, s testStore) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestIntegration_Postgres_Overviews(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkOverviews(t, newTestStore(db, dialectPostgres))
+}

@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/go-ldap/ldap/v3"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel"
@@ -349,6 +350,31 @@ func TestTelemetry_noSecrets(t *testing.T) {
 		if s := encoded.FindString(all); s != "" || strings.Contains(all, "PRIVATE KEY") || strings.Contains(all, "CERTIFICATE REQUEST") {
 			t.Errorf("the %s contain something like a key: %s", kind, s)
 		}
+	}
+}
+
+func TestRecord_aborted(t *testing.T) {
+	o := observe(t)
+	before := slog.Default()
+	defer slog.SetDefault(before)
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	o.logs()
+	r := chi.NewRouter()
+	r.Use(record)
+	r.Get("/x/{id}", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic was swallowed")
+			}
+		}()
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x/1", nil))
+	}()
+	if n := o.names(); len(n) != 1 || n[0] != "GET /x/{id}" {
+		t.Errorf("spans %q", n)
+	}
+	if len(o.records) != 1 || !strings.Contains(o.records[0], "aborted:true") || !strings.Contains(o.text()["metrics"], "http.server.request.duration") {
+		t.Errorf("log %q", o.records)
 	}
 }
 

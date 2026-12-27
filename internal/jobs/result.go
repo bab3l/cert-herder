@@ -6,8 +6,8 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
-// Result says how an attempt of j ended that returned err: done, postponed, retry or failed.
-func Result(j *domain.Job, err error) string {
+// result says how an attempt of j ended that returned err: done, postponed, retry or failed.
+func result(j *domain.Job, err error) string {
 	var retry retryError
 	var permanent permanentError
 	switch {
