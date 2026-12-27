@@ -84,7 +84,7 @@ func (c *countingIssuer) Issue(context.Context, *domain.Certificate) (*port.Issu
 	return nil, errors.New("CA down")
 }
 
-func (c *countingIssuer) Renew(ctx context.Context, cert *domain.Certificate) (*port.IssuedCertificate, error) {
+func (c *countingIssuer) RenewReplacing(ctx context.Context, cert *domain.Certificate, _ []byte) (*port.IssuedCertificate, error) {
 	return c.Issue(ctx, cert)
 }
 
@@ -114,14 +114,14 @@ func TestScheduler_policyViolationIsTriedOnce(t *testing.T) {
 	}
 
 	issuer := &countingIssuer{}
-	svc := &acmesvc.Service{Store: all, Issuer: func(domain.TenantID) port.Issuer { return issuer }, Audit: &audit.Logger{Repo: all}}
+	svc := &acmesvc.Service{Store: all, Issuer: func(context.Context, acmesvc.Order) (port.Issuer, error) { return issuer, nil }, Audit: &audit.Logger{Repo: all}}
 	run := svc.JobHandlers(time.Hour)
 	s := &Scheduler{Repo: all, Store: all, Jobs: all, Policy: Policy{DefaultLead: time.Hour, StaleAfter: time.Minute}}
 	runs := 0
 	tick := func() (err error) {
 		t.Helper()
 		s.tick(ctx, slog.Default(), clock.Real{})
-		j, cerr := all.ClaimJob(ctx, "w", time.Now(), time.Now().Add(time.Minute))
+		j, cerr := all.ClaimJob(ctx, port.JobClaim{LockedBy: "w", Now: time.Now(), Until: time.Now().Add(time.Minute)})
 		must(cerr)
 		if j == nil {
 			return nil
@@ -171,5 +171,41 @@ func TestScheduler_removedProviderIsTriedOnce(t *testing.T) {
 	row.ACMEProvider = domain.ACMELetsEncrypt
 	if !due() {
 		t.Error("not tried after the provider was changed")
+	}
+}
+
+// A worker died while it issued. Nothing is due, so only the repair can end the status "renewing".
+func TestScheduler_repairsAbandonedWork(t *testing.T) {
+	st, now := testStore(t), time.Now()
+	tenant := st.Tenant(domain.DefaultTenant)
+	const stale = 30 * time.Minute
+	add := func(name string, version bool, started time.Duration) uuid.UUID {
+		t.Helper()
+		c := &domain.Certificate{Name: name, ProviderKind: domain.ProviderKindACME, ACMEProvider: domain.ACMELetsEncrypt, Domains: []string{"x.test"}, Status: domain.StatusDraft}
+		err := tenant.CreateCertificate(t.Context(), c)
+		if err == nil && version {
+			err = tenant.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{CertificateID: c.ID, NotBefore: now, NotAfter: now.Add(90 * 24 * time.Hour)})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := tenant.ClaimRenewal(t.Context(), c.ID, now.Add(-started), now.Add(-started)); err != nil || !ok {
+			t.Fatalf("claim: %v %v", ok, err)
+		}
+		if err := tenant.SetStatus(t.Context(), c.ID, domain.StatusRenewing); err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	want := map[uuid.UUID]domain.CertificateStatus{
+		add("renewal", true, time.Hour): domain.StatusIssued, add("first", false, time.Hour): domain.StatusFailed,
+		add("still at work", true, stale/2): domain.StatusRenewing,
+	}
+	(&Scheduler{Repo: st, Store: st, Jobs: st, Policy: Policy{DefaultLead: time.Hour, StaleAfter: stale}}).tick(t.Context(), slog.Default(), clock.Real{})
+	for id, status := range want {
+		c, err := tenant.GetCertificate(t.Context(), id)
+		if err != nil || c.Status != status || (c.RenewalStartedAt != nil) != (status == domain.StatusRenewing) {
+			t.Errorf("%s: status %s, want %s, lock %v, %v", c.Name, c.Status, status, c.RenewalStartedAt, err)
+		}
 	}
 }

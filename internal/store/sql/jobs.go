@@ -2,8 +2,8 @@ package sqlstore
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,7 +16,7 @@ import (
 func jobFromRow(r sqlcgen.Job) (domain.Job, error) {
 	var p reader
 	j := domain.Job{
-		ID: p.id(r.ID), TenantID: domain.TenantID(r.TenantID), Kind: domain.JobKind(r.Kind), SubjectID: p.id(r.SubjectID),
+		ID: p.id(r.ID), TenantID: domain.TenantID(r.TenantID), Kind: domain.JobKind(r.Kind), SubjectID: p.id(r.SubjectID), TargetID: p.optionalID(r.TargetID),
 		State: domain.JobState(r.State), Attempts: int(r.Attempts), MaxAttempts: int(r.MaxAttempts), RunAt: fromMillis(r.RunAt),
 		LockedBy: r.LockedBy, LastError: r.LastError, RequestedBy: r.RequestedBy, TraceParent: r.TraceParent, Baseline: r.Baseline,
 		CreatedAt: fromMillis(r.CreatedAt), UpdatedAt: fromMillis(r.UpdatedAt),
@@ -32,7 +32,7 @@ func (t *tenantStore) EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool
 	now := time.Now().UTC()
 	id := uuid.New()
 	n, err := t.q.InsertJob(ctx, sqlcgen.InsertJobParams{
-		ID: id.String(), TenantID: t.tenant, Kind: string(j.Kind), SubjectID: j.SubjectID.String(),
+		ID: id.String(), TenantID: t.tenant, Kind: string(j.Kind), SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID),
 		MaxAttempts: int64(j.MaxAttempts), RunAt: j.RunAt.UnixMilli(), RequestedBy: j.RequestedBy,
 		TraceParent: j.TraceParent, Baseline: j.Baseline, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
 	})
@@ -52,12 +52,12 @@ func (t *tenantStore) EnqueueJob(ctx context.Context, j *domain.Job) error {
 		n, err := t.q.ReplaceQueuedJob(ctx, sqlcgen.ReplaceQueuedJobParams{
 			Kind: string(j.Kind), RunAt: j.RunAt.UnixMilli(), MaxAttempts: int64(j.MaxAttempts),
 			RequestedBy: j.RequestedBy, TraceParent: j.TraceParent, Baseline: j.Baseline, UpdatedAt: time.Now().UnixMilli(),
-			TenantID: t.tenant, SubjectID: j.SubjectID.String(),
+			TenantID: t.tenant, SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID),
 		})
 		if err != nil {
 			return err
 		}
-		row, err := t.q.GetActiveJob(ctx, sqlcgen.GetActiveJobParams{TenantID: t.tenant, SubjectID: j.SubjectID.String()})
+		row, err := t.q.GetActiveJob(ctx, sqlcgen.GetActiveJobParams{TenantID: t.tenant, SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID)})
 		active, err := one(row, err, jobFromRow)
 		if err != nil {
 			return err
@@ -84,24 +84,32 @@ func (t *tenantStore) ListJobs(ctx context.Context, subjectID uuid.UUID) ([]doma
 	return convert(rows, err, jobFromRow)
 }
 
-func (s *Store) ClaimJob(ctx context.Context, lockedBy string, now, until time.Time) (*domain.Job, error) {
-	next := sqlcgen.NextRunnableJobIDParams{RunAt: now.UnixMilli(), LockedUntil: now.UnixMilli()}
-	// Another worker may take the job between the statements; then try the next one.
+func (s *Store) ClaimJob(ctx context.Context, c port.JobClaim) (*domain.Job, error) {
+	next := sqlcgen.NextRunnableJobsParams{Now: c.Now.UnixMilli(), Sort: "other"}
+	if c.Delivery {
+		next.Sort = "delivery"
+	}
+	// Other workers may take the jobs between the statements; then look again.
 	for range 5 {
-		id, err := s.q.NextRunnableJobID(ctx, next)
-		if errors.Is(err, sql.ErrNoRows) {
+		rows, err := s.q.NextRunnableJobs(ctx, next)
+		if err != nil {
+			return nil, err
+		}
+		if c.Skip != nil {
+			rows = slices.DeleteFunc(rows, func(r sqlcgen.NextRunnableJobsRow) bool { return c.Skip(domain.TenantID(r.TenantID)) })
+		}
+		if len(rows) == 0 {
 			return nil, nil
 		}
-		if err != nil {
-			return nil, err
-		}
-		n, err := s.q.ClaimJob(ctx, sqlcgen.ClaimJobParams{LockedBy: lockedBy, LockedUntil: until.UnixMilli(), Now: now.UnixMilli(), ID: id})
-		if err != nil {
-			return nil, err
-		}
-		if n > 0 {
-			row, err := s.q.GetClaimedJob(ctx, sqlcgen.GetClaimedJobParams{ID: id, LockedBy: lockedBy})
-			return one(row, err, jobFromRow)
+		for _, r := range rows {
+			n, err := s.q.ClaimJob(ctx, sqlcgen.ClaimJobParams{LockedBy: c.LockedBy, LockedUntil: c.Until.UnixMilli(), Now: c.Now.UnixMilli(), ID: r.ID})
+			if err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				row, err := s.q.GetClaimedJob(ctx, sqlcgen.GetClaimedJobParams{ID: r.ID, LockedBy: c.LockedBy})
+				return one(row, err, jobFromRow)
+			}
 		}
 	}
 	return nil, nil

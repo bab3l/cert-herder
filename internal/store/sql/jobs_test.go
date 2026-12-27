@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -57,7 +58,26 @@ func checkJobs(t *testing.T, s testStore) {
 	if ok {
 		t.Fatal("second job queued for the same subject")
 	}
-	j, err := s.ClaimJob(ctx, "w1", now, now.Add(time.Minute))
+	// Each target of a subject has a job of its own. They are due later than all jobs below.
+	delivered, target := uuid.New(), uuid.New()
+	for _, tc := range []struct {
+		target *uuid.UUID
+		queued bool
+	}{{nil, true}, {&target, true}, {&target, false}} {
+		j := &domain.Job{Kind: domain.JobDeliver, SubjectID: delivered, TargetID: tc.target, MaxAttempts: 1, RunAt: now.Add(48 * time.Hour)}
+		ok, err := s.EnqueueJobIfNone(ctx, j)
+		must(err)
+		if ok != tc.queued {
+			t.Fatalf("job for target %v queued: %v", tc.target, ok)
+		}
+		if !ok {
+			continue
+		}
+		if got, err := s.GetJob(ctx, j.ID); err != nil || (got.TargetID == nil) != (tc.target == nil) {
+			t.Fatalf("stored job: %+v %v", got, err)
+		}
+	}
+	j, err := s.ClaimJob(ctx, port.JobClaim{LockedBy: "w1", Now: now, Until: now.Add(time.Minute)})
 	must(err)
 	if j != nil {
 		t.Fatal("claimed a job before its time")
@@ -70,7 +90,7 @@ func checkJobs(t *testing.T, s testStore) {
 	if asked.ID != waiting.ID || asked.Kind != domain.JobCertIssue || asked.Baseline != "newer" {
 		t.Fatalf("got %+v", asked)
 	}
-	first, err := s.ClaimJob(ctx, "w1", now, now.Add(time.Minute))
+	first, err := s.ClaimJob(ctx, port.JobClaim{LockedBy: "w1", Now: now, Until: now.Add(time.Minute)})
 	must(err)
 	if first == nil || first.Attempts != 1 || first.State != domain.JobRunning || first.Kind != domain.JobCertIssue {
 		t.Fatalf("got %+v", first)
@@ -80,7 +100,7 @@ func checkJobs(t *testing.T, s testStore) {
 	}
 
 	// The lock is honoured until it expires, and then the first worker can no longer write.
-	j, err = s.ClaimJob(ctx, "w2", now, now.Add(time.Minute))
+	j, err = s.ClaimJob(ctx, port.JobClaim{LockedBy: "w2", Now: now, Until: now.Add(time.Minute)})
 	must(err)
 	if j != nil {
 		t.Fatal("claimed a locked job")
@@ -91,7 +111,7 @@ func checkJobs(t *testing.T, s testStore) {
 		t.Fatal("could not extend")
 	}
 	later := now.Add(3 * time.Minute)
-	second, err := s.ClaimJob(ctx, "w2", later, later.Add(time.Minute))
+	second, err := s.ClaimJob(ctx, port.JobClaim{LockedBy: "w2", Now: later, Until: later.Add(time.Minute)})
 	must(err)
 	if second == nil || second.ID != first.ID || second.Attempts != 2 {
 		t.Fatalf("expired job not taken over: %+v", second)
@@ -127,7 +147,7 @@ func checkJobs(t *testing.T, s testStore) {
 	if n != 1 {
 		t.Fatalf("deleted %d", n)
 	}
-	last, err := s.ClaimJob(ctx, "w1", now, now.Add(time.Minute))
+	last, err := s.ClaimJob(ctx, port.JobClaim{LockedBy: "w1", Now: now, Until: now.Add(time.Minute)})
 	must(err)
 	last.State, last.FinishedAt = domain.JobFailed, &now
 	_, err = s.ReleaseJob(ctx, last)
@@ -144,7 +164,7 @@ func checkJobs(t *testing.T, s testStore) {
 	for range 8 {
 		wg.Go(func() {
 			for idle := 0; idle < 20; {
-				j, err := s.ClaimJob(ctx, uuid.NewString(), now, now.Add(time.Hour))
+				j, err := s.ClaimJob(ctx, port.JobClaim{LockedBy: uuid.NewString(), Now: now, Until: now.Add(time.Hour)})
 				if err != nil {
 					t.Error(err)
 					return
@@ -178,6 +198,8 @@ func checkJobs(t *testing.T, s testStore) {
 		t.Errorf("counts %+v", counts)
 	}
 
+	checkTurns(t, s)
+
 	// Two callers at once, for one subject, still make one job.
 	subject = uuid.New()
 	ids := make([]uuid.UUID, 8)
@@ -195,5 +217,67 @@ func checkJobs(t *testing.T, s testStore) {
 		if id != ids[0] {
 			t.Fatalf("different jobs: %v", ids)
 		}
+	}
+}
+
+// checkTurns shows that tenants take turns at each sort of job.
+func checkTurns(t *testing.T, s testStore) {
+	t.Helper()
+	ctx, at := t.Context(), time.Now().Add(-1000*time.Hour).UTC().Truncate(time.Millisecond) // before all other jobs
+	a, b := &domain.Tenant{Name: "turns-a"}, &domain.Tenant{Name: "turns-b"}
+	for _, tenant := range []*domain.Tenant{a, b} {
+		if err := s.CreateTenant(ctx, tenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := map[domain.TenantID]string{a.ID: "a", b.ID: "b"}
+	add := func(tenant domain.TenantID, kind domain.JobKind, after time.Duration) {
+		t.Helper()
+		if err := s.Tenant(tenant).EnqueueJob(ctx, &domain.Job{Kind: kind, SubjectID: uuid.New(), MaxAttempts: 9, RunAt: at.Add(after)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 3 {
+		add(a.ID, "cert.issue", time.Duration(i))
+		add(a.ID, domain.JobDeliver, time.Duration(i))
+	}
+	add(b.ID, "cert.issue", time.Minute)
+	add(b.ID, domain.JobDeliveryCheck, time.Hour)
+	now := at.Add(2 * time.Hour)
+	claim := func(delivery bool, now time.Time, skip ...domain.TenantID) string {
+		t.Helper()
+		j, err := s.ClaimJob(ctx, port.JobClaim{
+			Delivery: delivery, LockedBy: uuid.NewString(), Now: now, Until: now.Add(time.Minute),
+			Skip: func(id domain.TenantID) bool { return slices.Contains(skip, id) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j == nil {
+			return ""
+		}
+		if j.Kind.IsDelivery() != delivery {
+			t.Fatalf("asked for deliveries %v, got %s", delivery, j.Kind)
+		}
+		return names[j.TenantID]
+	}
+	var got []string
+	for range 5 {
+		got = append(got, claim(false, now))
+	}
+	if want := []string{"a", "b", "a", "a", ""}; !slices.Equal(got, want) {
+		t.Errorf("turns %q, want %q", got, want)
+	}
+	if id := claim(true, now, a.ID); id != "b" {
+		t.Errorf("without tenant a: got %q", id)
+	}
+	if id := claim(true, now, a.ID); id != "" {
+		t.Errorf("without tenant a, a second time: got %q", id)
+	}
+	// Expired locks do not count as running, and their jobs are due again.
+	later := now.Add(time.Hour)
+	got = []string{claim(false, later), claim(false, later), claim(false, later)}
+	if want := []string{"a", "b", "a"}; !slices.Equal(got, want) {
+		t.Errorf("turns after a crash %q, want %q", got, want)
 	}
 }

@@ -1,12 +1,14 @@
 package domain
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-// JobKind says what a job does. The subject is a certificate for every kind so far.
+// JobKind says what a job does. The subject is a certificate, except for
+// [JobDestinationLogin], and the target the destination of a delivery.
 type JobKind string
 
 const (
@@ -14,7 +16,20 @@ const (
 	JobCertRenew JobKind = "cert.renew"
 	// JobCertRenewDue is queued by the scheduler, and does nothing if renewal is no longer due.
 	JobCertRenewDue JobKind = "cert.renew_due"
+	// JobDeliver brings one destination up to date with the certificate's current version.
+	JobDeliver JobKind = "delivery.deliver"
+	// JobDeliveryCheck looks whether a destination still holds what was delivered.
+	JobDeliveryCheck JobKind = "delivery.check"
+	// JobDestinationLogin waits until a destination accepts our login again. Its subject is the destination,
+	// and its baseline the destination's revision. Deliveries there wait for it.
+	JobDestinationLogin JobKind = "delivery.login"
+	// JobLoginAttempt is never queued. It marks stored login attempts; see [LoginAttempt].
+	JobLoginAttempt JobKind = "delivery.login_attempt"
 )
+
+// IsDelivery reports whether the job delivers certificates. Deliveries take seconds and issuing can take
+// many minutes, so each has its own workers.
+func (k JobKind) IsDelivery() bool { return strings.HasPrefix(string(k), "delivery.") }
 
 // JobState is the lifecycle state of a job. A job waiting to be retried is queued.
 type JobState string
@@ -32,6 +47,7 @@ type Job struct {
 	TenantID    TenantID // set by the store
 	Kind        JobKind
 	SubjectID   uuid.UUID
+	TargetID    *uuid.UUID // set only for deliveries
 	State       JobState
 	Attempts    int
 	MaxAttempts int

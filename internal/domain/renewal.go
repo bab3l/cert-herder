@@ -6,24 +6,39 @@ import (
 	"github.com/google/uuid"
 )
 
-// RenewalCandidate is one ACME-managed certificate with its latest certificate expiry and policy fields.
+// RenewalCandidate is one ACME-managed certificate with its latest version and policy fields.
 type RenewalCandidate struct {
-	TenantID           TenantID
-	CertificateID      uuid.UUID
-	Status             CertificateStatus
+	TenantID      TenantID
+	CertificateID uuid.UUID
+	Status        CertificateStatus
+	// IssuerID, ACMEProvider and CustomACMEURL say where the certificate is ordered from now.
+	IssuerID           *uuid.UUID
 	ACMEProvider       ACMEProviderName
-	NotBefore          time.Time
-	NotAfter           time.Time
+	CustomACMEURL      string
 	SunsetAt           *time.Time
 	RenewalLeadSeconds *int
+	ProfileLeadSeconds *int // used if RenewalLeadSeconds is nil
 	RenewalStartedAt   *time.Time
 	NextAttemptAt      *time.Time
+
+	VersionID uuid.UUID
+	NotBefore time.Time
+	NotAfter  time.Time
+	// RenewAfter and RenewCheckAt are those of [CertificateVersion].
+	RenewAfter   *time.Time
+	RenewCheckAt *time.Time
+	// VersionProvider and VersionURL say where the version was ordered from. VersionProvider is empty for
+	// one that was imported.
+	VersionProvider  ACMEProviderName
+	VersionURL       string
+	VersionCreatedAt time.Time
 }
 
-// ShouldRenewACME returns true if the row is due for renewal at now using defaultLead when RenewalLeadSeconds is nil.
+// ShouldRenewACME returns true if the certificate is due for renewal at now. defaultLead applies when
+// neither the certificate nor its profile sets a lead.
 func ShouldRenewACME(r RenewalCandidate, now time.Time, defaultLead time.Duration, staleRenewalBefore time.Time) bool {
 	// The first attempt shows the user what is wrong. More cannot succeed until someone changes it.
-	if r.Status == StatusFailed && !KnownACMEProvider(r.ACMEProvider) {
+	if r.Status == StatusFailed && r.IssuerID == nil && !KnownACMEProvider(r.ACMEProvider) {
 		return false
 	}
 	if r.SunsetAt != nil && !now.Before(*r.SunsetAt) {
@@ -32,8 +47,7 @@ func ShouldRenewACME(r RenewalCandidate, now time.Time, defaultLead time.Duratio
 	if r.NextAttemptAt != nil && now.Before(*r.NextAttemptAt) {
 		return false
 	}
-	threshold := now.Add(renewalLead(r, defaultLead))
-	if r.NotAfter.After(threshold) {
+	if now.Before(renewalTime(r, now, defaultLead)) {
 		return false
 	}
 	if r.RenewalStartedAt != nil && !r.RenewalStartedAt.IsZero() {
@@ -44,18 +58,57 @@ func ShouldRenewACME(r RenewalCandidate, now time.Time, defaultLead time.Duratio
 	return true
 }
 
-// renewalLead returns how long before expiry to renew. The lead never covers the whole
-// lifetime, because a new certificate would then be due again immediately.
-func renewalLead(r RenewalCandidate, defaultLead time.Duration) time.Duration {
-	lifetime := r.NotAfter.Sub(r.NotBefore)
-	if r.RenewalLeadSeconds != nil && *r.RenewalLeadSeconds > 0 {
-		lead := time.Duration(*r.RenewalLeadSeconds) * time.Second
-		if lead < lifetime {
-			return lead
+// renewalTime returns when to renew: at the moment the CA advises, or else a lead before expiry.
+//
+// A lead that someone has set is kept even if the CA advises a later moment. Without one, the CA's advice
+// may be later than the default, but not so late that less than half the default lead is left for retries.
+func renewalTime(r RenewalCandidate, now time.Time, defaultLead time.Duration) time.Time {
+	lead, set := renewalLead(r, defaultLead)
+	at := r.NotAfter.Add(-lead)
+	if r.RenewAfter != nil {
+		latest := at
+		if !set {
+			latest = r.NotAfter.Add(-lead / 2)
 		}
-		return lifetime / 3
+		if at = *r.RenewAfter; at.After(latest) {
+			at = latest
+		}
 	}
-	return min(defaultLead, lifetime/3)
+	if earliest := minimumAge(r, now); at.Before(earliest) {
+		return earliest
+	}
+	return at
+}
+
+const minRenewalAge = 15 * time.Minute
+
+// minimumAge returns the earliest time to renew a version that we ordered: a day after that, or after a
+// third of the time it had left. Without this, a new version that is due at once would be replaced by
+// another one like it, without end. That happens with a long lead, a backdated certificate, a wrong clock or
+// a CA that always advises to renew.
+func minimumAge(r RenewalCandidate, now time.Time) time.Time {
+	// A version from the future was stored while the clock was wrong, so its age says nothing.
+	if r.VersionProvider == "" || r.VersionCreatedAt.After(now.Add(minRenewalAge)) {
+		return time.Time{}
+	}
+	return r.VersionCreatedAt.Add(max(minRenewalAge, min(24*time.Hour, r.NotAfter.Sub(r.VersionCreatedAt)/3)))
+}
+
+// renewalLead returns how long before expiry to renew, and whether someone has set it. The lead never
+// covers the whole lifetime, because a new certificate would then be due immediately.
+func renewalLead(r RenewalCandidate, defaultLead time.Duration) (lead time.Duration, set bool) {
+	lifetime := r.NotAfter.Sub(r.NotBefore)
+	seconds := r.RenewalLeadSeconds
+	if seconds == nil {
+		seconds = r.ProfileLeadSeconds
+	}
+	if seconds != nil && *seconds > 0 {
+		if lead := time.Duration(*seconds) * time.Second; lead < lifetime {
+			return lead, true
+		}
+		return lifetime / 3, true
+	}
+	return min(defaultLead, lifetime/3), false
 }
 
 const (

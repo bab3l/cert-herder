@@ -84,6 +84,15 @@ func certificateJSON(c *domain.Certificate) (domains string, metadata sql.NullSt
 }
 
 func (t *tenantStore) CreateCertificate(ctx context.Context, c *domain.Certificate) error {
+	insert, err := t.prepareCertificate(ctx, c)
+	if err != nil {
+		return err
+	}
+	return t.inTx(ctx, insert)
+}
+
+// prepareCertificate returns what stores a new certificate, to be run in a transaction.
+func (t *tenantStore) prepareCertificate(ctx context.Context, c *domain.Certificate) (func(q *sqlcgen.Queries) error, error) {
 	now := time.Now().UTC()
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = now
@@ -92,16 +101,17 @@ func (t *tenantStore) CreateCertificate(ctx context.Context, c *domain.Certifica
 		c.Source = domain.CertificateSource(c.ProviderKind)
 	}
 	if err := domain.CheckTime("sunset_at", c.SunsetAt); err != nil {
-		return err
+		return nil, err
 	}
 	c.TenantID, c.UpdatedAt, c.Revision = t.id, now, 1
 	domains, metadata, err := certificateJSON(c)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+	id := newID(&c.ID)
+	return func(q *sqlcgen.Queries) error {
 		if err := q.InsertCertificate(ctx, sqlcgen.InsertCertificateParams{
-			TenantID: t.tenant, ID: newID(&c.ID), Name: c.Name, ProviderKind: string(c.ProviderKind),
+			TenantID: t.tenant, ID: id, Name: c.Name, ProviderKind: string(c.ProviderKind),
 			AcmeProvider: nullString(string(c.ACMEProvider)), CustomAcmeUrl: nullString(c.CustomACMEURL),
 			ChallengeType: nullString(string(c.ChallengeType)), DomainsJson: domains, MetadataJson: metadata,
 			ConsumerID: nullID(c.ConsumerID), ProfileID: nullID(c.ProfileID), IssuerID: nullID(c.IssuerID),
@@ -112,7 +122,7 @@ func (t *tenantStore) CreateCertificate(ctx context.Context, c *domain.Certifica
 			return writeError(err)
 		}
 		return t.insertDestinations(ctx, q, c)
-	})
+	}, nil
 }
 
 func (t *tenantStore) UpdateCertificate(ctx context.Context, c *domain.Certificate) error {
@@ -178,12 +188,12 @@ func (t *tenantStore) DeleteCertificate(ctx context.Context, id uuid.UUID) error
 		if err := q.DeleteQueuedJobs(ctx, sqlcgen.DeleteQueuedJobsParams{TenantID: t.tenant, SubjectID: id.String()}); err != nil {
 			return err
 		}
-		_, err := q.GetActiveJob(ctx, sqlcgen.GetActiveJobParams{TenantID: t.tenant, SubjectID: id.String()})
-		if err == nil {
-			return port.ErrJobRunning
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		n, err := q.CountActiveJobs(ctx, sqlcgen.CountActiveJobsParams{TenantID: t.tenant, SubjectID: id.String()})
+		if err != nil {
 			return err
+		}
+		if n > 0 {
+			return port.ErrJobRunning
 		}
 		return deleted(q.DeleteCertificate(ctx, sqlcgen.DeleteCertificateParams{TenantID: t.tenant, ID: id.String()}))
 	})
@@ -236,6 +246,12 @@ func statsFromRows(rows []sqlcgen.TenantCertificateStatsRow, err error) (domain.
 	return out, err
 }
 
+// RepairAbandonedRenewals releases locks older than staleBefore and ends the status "renewing" that they
+// were for.
+func (s *Store) RepairAbandonedRenewals(ctx context.Context, staleBefore time.Time) (int64, error) {
+	return s.q.RepairAbandonedRenewals(ctx, sqlcgen.RepairAbandonedRenewalsParams{UpdatedAt: formatTime(time.Now()), StaleBefore: nullTime(&staleBefore)})
+}
+
 // ListRenewalCandidates returns the ACME certificates of every tenant with their latest expiry. One
 // that cannot be read must not stop the renewal of the others.
 func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error) {
@@ -249,9 +265,13 @@ func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCand
 		c := domain.RenewalCandidate{
 			TenantID: domain.TenantID(r.TenantID), CertificateID: p.id(r.ID),
 			Status: domain.CertificateStatus(r.Status), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
-			NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter), SunsetAt: p.nullTime(r.SunsetAt),
-			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), RenewalStartedAt: p.nullTime(r.RenewalStartedAt),
-			NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),
+			CustomACMEURL: r.CustomAcmeUrl.String, IssuerID: p.nullID(r.IssuerID), SunsetAt: p.nullTime(r.SunsetAt),
+			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), ProfileLeadSeconds: fromNullInt(r.ProfileLeadSeconds),
+			RenewalStartedAt: p.nullTime(r.RenewalStartedAt), NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),
+			VersionID: p.id(r.VersionID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
+			RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
+			VersionProvider: domain.ACMEProviderName(r.VersionProvider.String), VersionURL: r.VersionUrl.String,
+			VersionCreatedAt: p.time(r.VersionCreatedAt),
 		}
 		if err := p.named("certificate", r.ID); err != nil {
 			slog.Error("certificate left out of renewal", "tenant_id", r.TenantID, "error", err)
@@ -267,7 +287,7 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 	return domain.CertificateVersion{
 		ID: p.id(r.ID), CertificateID: p.id(r.CertificateID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
 		LeafPEM: []byte(r.LeafPem), ChainPEM: []byte(r.ChainPem), HasPrivateKey: r.PrivateKeyPem != "",
-		Fingerprint: r.Fingerprint, Serial: r.Serial, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter),
+		Fingerprint: r.Fingerprint, Serial: r.Serial, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
 		ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 		CustomACMEURL: r.CustomAcmeUrl.String, ChallengeType: domain.ChallengeType(r.ChallengeType.String),
 		CreatedAt: p.time(r.CreatedAt),
@@ -275,21 +295,30 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 }
 
 func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error {
+	insert, err := t.prepareVersion(ctx, v)
+	if err != nil {
+		return err
+	}
+	return t.inTx(ctx, insert)
+}
+
+// prepareVersion returns what stores a new version, to be run in a transaction.
+func (t *tenantStore) prepareVersion(ctx context.Context, v *domain.CertificateVersion) (func(q *sqlcgen.Queries) error, error) {
 	if v.CreatedAt.IsZero() {
 		v.CreatedAt = time.Now().UTC()
 	}
 	if err := errors.Join(domain.CheckTime("not_before", &v.NotBefore), domain.CheckTime("not_after", &v.NotAfter)); err != nil {
-		return err
+		return nil, err
 	}
 	id := newID(&v.ID)
 	key, err := t.sealKey(ctx, v.PrivateKeyPEM, labelVersionKey, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	v.HasPrivateKey = key != ""
 	v.Fingerprint, v.Serial = domain.LeafIdentity(v.LeafPEM)
 	certificate := v.CertificateID.String()
-	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+	return func(q *sqlcgen.Queries) error {
 		n, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: certificate})
 		if err != nil {
 			return err
@@ -301,6 +330,15 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 		if err != nil {
 			return err
 		}
+		if v.NewKey {
+			if err := q.ClearKeyExposed(ctx, sqlcgen.ClearKeyExposedParams{TenantID: t.tenant, ID: certificate}); err != nil {
+				return err
+			}
+		}
+		// In the same transaction, so that a crash cannot leave a stored version with the status "renewing".
+		if err := q.MarkCertificateIssued(ctx, sqlcgen.MarkCertificateIssuedParams{UpdatedAt: formatTime(time.Now()), TenantID: t.tenant, ID: certificate}); err != nil {
+			return err
+		}
 		return writeError(q.InsertCertificateVersion(ctx, sqlcgen.InsertCertificateVersionParams{
 			TenantID: t.tenant, ID: id, CertificateID: certificate, Sequence: v.Sequence,
 			NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter),
@@ -309,7 +347,7 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 			CustomAcmeUrl: nullString(v.CustomACMEURL), ChallengeType: nullString(string(v.ChallengeType)),
 			Fingerprint: v.Fingerprint, Serial: v.Serial, RenewAfter: nullMillis(v.RenewAfter), CreatedAt: formatTime(v.CreatedAt),
 		}))
-	})
+	}, nil
 }
 
 func (t *tenantStore) ListVersions(ctx context.Context, certificateID uuid.UUID) ([]domain.CertificateVersion, error) {
@@ -344,30 +382,13 @@ func (t *tenantStore) GetVersionKey(ctx context.Context, certificateID, versionI
 	return t.openKey(ctx, row.PrivateKeyPem, labelVersionKey, row.ID)
 }
 
-func (t *tenantStore) SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at *time.Time) error {
-	if err := domain.CheckTime("renew_after", at); err != nil {
+func (t *tenantStore) SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at, checkAgainAt *time.Time) error {
+	if err := errors.Join(domain.CheckTime("renew_after", at), domain.CheckTime("renew_check_at", checkAgainAt)); err != nil {
 		return err
 	}
 	return updated(t.q.SetVersionRenewAfter(ctx, sqlcgen.SetVersionRenewAfterParams{
-		RenewAfter: nullMillis(at), TenantID: t.tenant, ID: versionID.String(),
+		RenewAfter: nullMillis(at), RenewCheckAt: nullMillis(checkAgainAt), TenantID: t.tenant, ID: versionID.String(),
 	}))
-}
-
-func (t *tenantStore) SaveDelivery(ctx context.Context, d *domain.Delivery) error {
-	now := time.Now().UTC()
-	if err := t.q.UpsertDelivery(ctx, sqlcgen.UpsertDeliveryParams{
-		TenantID: t.tenant, ID: uuid.NewString(), VersionID: d.VersionID.String(), DestinationID: d.DestinationID.String(),
-		State: string(d.State), Revision: d.Revision, LastError: d.LastError, DeliveredAt: nullMillis(d.DeliveredAt),
-		CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
-	}); err != nil {
-		return writeError(err)
-	}
-	row, err := t.q.GetDelivery(ctx, sqlcgen.GetDeliveryParams{TenantID: t.tenant, VersionID: d.VersionID.String(), DestinationID: d.DestinationID.String()})
-	if err != nil {
-		return err
-	}
-	*d, err = deliveryFromRow(row)
-	return err
 }
 
 func (t *tenantStore) ListDeliveries(ctx context.Context, certificateID uuid.UUID) ([]domain.Delivery, error) {
@@ -380,6 +401,7 @@ func deliveryFromRow(r sqlcgen.Delivery) (domain.Delivery, error) {
 	return domain.Delivery{
 		ID: p.id(r.ID), VersionID: p.id(r.VersionID), DestinationID: p.id(r.DestinationID),
 		State: domain.DeliveryState(r.State), Revision: r.Revision, LastError: r.LastError,
+		Path: r.Path, DestinationRevision: r.DestinationRevision, CheckedAt: fromNullMillis(r.CheckedAt),
 		DeliveredAt: fromNullMillis(r.DeliveredAt), CreatedAt: fromMillis(r.CreatedAt), UpdatedAt: fromMillis(r.UpdatedAt),
 	}, p.err
 }

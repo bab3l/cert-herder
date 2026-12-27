@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/service/delivery"
+	"github.com/cert-herder/cert-herder/internal/service/importer"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 )
 
@@ -31,8 +34,12 @@ type Handlers struct {
 	Tenants port.TenantRepository
 	Audit   *audit.Logger
 	ACME    *acmesvc.Service
+	// Delivery is told about changes. Without it they are found later.
+	Delivery *delivery.Service
 	// DevMode permits plain HTTP addresses.
 	DevMode bool
+	// Import stores certificates that were not issued here.
+	Import *importer.Service
 }
 
 // call is one authorized request. All data access goes through store, which is limited to the
@@ -42,6 +49,8 @@ type call struct {
 	w      http.ResponseWriter
 	caller domain.Principal
 	store  port.TenantStore
+	// onBehalfOf is the tenant that store belongs to, if that is not the caller's own. See inTenant.
+	onBehalfOf domain.TenantID
 }
 
 type route struct {
@@ -70,6 +79,7 @@ func (h *Handlers) Routes() chi.Router {
 		{"POST", cert + "/csr", apiauth.CertificatesWrite, h.generateCSR},
 		{"GET", cert + "/jobs", apiauth.CertificatesRead, h.listJobs},
 		{"GET", cert + "/deliveries", apiauth.CertificatesRead, h.listDeliveries},
+		{"POST", cert + "/deliver", apiauth.CertificatesWrite, h.deliver},
 		{"GET", cert + "/versions", apiauth.CertificatesRead, h.listVersions},
 		{"GET", version, apiauth.CertificatesRead, h.getVersion},
 		{"GET", version + "/private-key", apiauth.PrivateKeysRead, h.getPrivateKey},
@@ -84,11 +94,13 @@ func (h *Handlers) Routes() chi.Router {
 		{"POST", "/tenants", apiauth.TenantsManage, h.createTenant},
 		{"POST", "/tenants/{id}/credentials", apiauth.TenantsManage, h.createTenantCredential},
 	}
+	routes = append(routes, h.importRoutes()...)
 	routes = append(routes, consumers.routes(h, "/consumers")...)
 	routes = append(routes, profiles.routes(h, "/profiles")...)
 	routes = append(routes, issuers.routes(h, "/issuers")...)
 	routes = append(routes, zones.routes(h, "/dns-zones")...)
 	routes = append(routes, destinations.routes(h, "/destinations")...)
+	routes = append(routes, h.tenantZoneRoutes()...)
 
 	r := chi.NewRouter()
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { apierr.Write(w, apierr.ErrNotFound) })
@@ -105,7 +117,7 @@ func (h *Handlers) serve(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, err := apiauth.Authorize(r.Context(), rt.perm)
 		if err == nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(rt.path))
 			err = rt.handle(&call{Request: r, w: w, caller: p, store: h.Stores.Tenant(p.TenantID)})
 		}
 		if err != nil {
@@ -137,10 +149,8 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 		return apierr.New(http.StatusConflict, "in_use", err.Error())
 	case errors.Is(err, port.ErrJobRunning), errors.Is(err, acmesvc.ErrInProgress):
 		return apierr.New(http.StatusConflict, "in_progress", err.Error())
-	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual):
+	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
-	case errors.Is(err, acmesvc.ErrIssuerUnsupported):
-		return apierr.New(http.StatusNotImplemented, "not_implemented", err.Error())
 	}
 	slog.ErrorContext(r.Context(), "API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	return apierr.ErrInternal
@@ -169,7 +179,7 @@ func (c *call) decode(v any) error {
 	var wrongType *json.UnmarshalTypeError
 	msg := "invalid JSON"
 	switch {
-	case errors.As(err, &tooLarge):
+	case errors.As(err, &tooLarge), errors.Is(err, os.ErrDeadlineExceeded):
 		return err
 	case errors.As(err, &wrongType) && wrongType.Field != "":
 		msg = wrongType.Field + " has the wrong type"

@@ -2,13 +2,17 @@ package vaultclient
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +35,7 @@ type fakeVault struct {
 	renewTTL  int  // ttl granted by a renewal
 	explicit  bool // name the invalid token in errors, as newer Vault versions do
 	noLookup  bool // the policy denies lookup-self
+	noMounts  bool // a proxy denies sys/internal/ui/mounts
 	loginFail func(w http.ResponseWriter) bool
 	renewFail func(w http.ResponseWriter) bool
 }
@@ -77,6 +82,8 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		auth(token, f.renewTTL)
 	case path == "auth/token/lookup-self" && !f.noLookup:
 		_, _ = fmt.Fprintf(w, `{"data":{"ttl":%d,"renewable":true}}`, f.ttl)
+	case path == "sys/internal/ui/mounts" && !f.noMounts:
+		_, _ = io.WriteString(w, `{"data":{"auth":{},"secret":{}}}`)
 	case path == "secret/ok":
 		_, _ = io.WriteString(w, `{"data":{"value":"v"}}`)
 	default:
@@ -279,10 +286,10 @@ func TestRevokedToken(t *testing.T) {
 }
 
 func TestDeniedByPolicy_NoLoginStorm(t *testing.T) {
-	for _, noLookup := range []bool{false, true} {
-		t.Run(fmt.Sprintf("noLookup=%v", noLookup), func(t *testing.T) {
+	for _, noMounts := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noMounts=%v", noMounts), func(t *testing.T) {
 			f, c, clk := newFake(t)
-			f.noLookup = noLookup
+			f.noLookup, f.noMounts = true, noMounts
 			var wg sync.WaitGroup
 			for range 20 {
 				wg.Go(func() {
@@ -292,7 +299,7 @@ func TestDeniedByPolicy_NoLoginStorm(t *testing.T) {
 				})
 			}
 			wg.Wait()
-			if !noLookup {
+			if !noMounts {
 				wantCounts(t, f, 1, 0)
 				return
 			}
@@ -369,6 +376,11 @@ func TestStaticToken(t *testing.T) {
 	if err := get(c, "secret/other"); !errors.Is(err, port.ErrRejected) || errors.Is(err, ErrLogin) {
 		t.Fatalf("denied by policy: got %v", err)
 	}
+	f.noLookup = true
+	restricted := mustNew(t, Config{Address: roleClient.base.String(), AllowHTTP: true, Token: "fixed"})
+	if err := get(restricted, "secret/other"); !errors.Is(err, port.ErrRejected) || errors.Is(err, ErrLogin) {
+		t.Fatalf("denied by policy, without lookup-self: got %v", err)
+	}
 	f.revokeAll()
 	err := get(c, "secret/ok")
 	if !errors.Is(err, ErrLogin) || errors.Is(err, port.ErrRejected) || strings.Contains(err.Error(), "fixed") {
@@ -404,7 +416,7 @@ func TestErrorClassification(t *testing.T) {
 			t.Errorf("login, %d: the status looks like an answer about the path", tc.status)
 		}
 		err = get(token, "secret/ok")
-		if tc.status == 403 { // this server denies lookup-self too, so it is the token
+		if tc.status == 403 { // this server denies everything, so it is the token
 			if !errors.Is(err, ErrLogin) || errors.Is(err, port.ErrRejected) {
 				t.Errorf("invalid token: got %v", err)
 			}
@@ -539,5 +551,119 @@ func TestPathsAreCheckedAndEscaped(t *testing.T) {
 	}
 	if got != "/prefix/v1/a/b%3Fc%23d%252e" {
 		t.Fatalf("request URI %q", got)
+	}
+}
+
+// The secret ID is replaced or expires while the token still works.
+func TestLoginRefused_KeepsValidToken(t *testing.T) {
+	f, c, clk := newFake(t)
+	f.renewFail = func(w http.ResponseWriter) bool { vaultError(w, 403, "permission denied"); return true }
+	wantOK(t, c)
+	f.loginFail = func(w http.ResponseWriter) bool { vaultError(w, 400, "invalid secret id"); return true }
+	var at []int // minutes of the refusals
+	for minute := 1; minute < 60; minute++ {
+		clk.advance(time.Minute)
+		before, _ := f.counts()
+		wantOK(t, c)
+		if after, _ := f.counts(); after > before {
+			at = append(at, minute)
+		}
+	}
+	if len(at) != 2 || at[1]-at[0] < 16 {
+		t.Errorf("refused after %v minutes", at)
+	}
+	clk.advance(time.Minute)
+	if err := get(c, "secret/ok"); !errors.Is(err, ErrLogin) {
+		t.Errorf("without a token: %v", err)
+	}
+}
+
+func TestLoginGate(t *testing.T) {
+	f, c, _ := newFake(t)
+	closed := errors.New("not now")
+	gate := closed
+	var results []error
+	c.gate = func(context.Context) (func(error), error) {
+		return func(err error) { results = append(results, err) }, gate
+	}
+	if err := get(c, "secret/ok"); !errors.Is(err, closed) {
+		t.Errorf("got %v", err)
+	}
+	wantCounts(t, f, 0, 0)
+	gate = nil
+	f.loginFail = func(w http.ResponseWriter) bool { vaultError(w, 400, "no"); return true }
+	for range 2 { // the gate alone decides how soon
+		if err := get(c, "secret/ok"); !errors.Is(err, ErrLogin) {
+			t.Errorf("got %v", err)
+		}
+	}
+	wantCounts(t, f, 2, 0)
+	f.loginFail = func(w http.ResponseWriter) bool { vaultError(w, 503, "sealed"); return true }
+	if err := get(c, "secret/ok"); !Unavailable(err) {
+		t.Errorf("got %v", err)
+	}
+	f.loginFail = nil
+	wantOK(t, c)
+	if len(results) != 4 || !errors.Is(results[0], ErrLogin) || results[3] != nil {
+		t.Errorf("results %v", results)
+	}
+}
+
+func TestErrorsAreShort(t *testing.T) {
+	answer := make([]string, 5000)
+	for i := range answer {
+		answer[i] = strings.Repeat("x", 2000)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(500)
+		_ = json.NewEncoder(w).Encode(map[string]any{"errors": answer})
+	}))
+	defer srv.Close()
+	// A server that does not speak HTTP is quoted too.
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	go func() {
+		conn, err := raw.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, strings.Repeat("y", 4000)+"\r\n\r\n")
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	for _, address := range []string{srv.URL, "http://" + raw.Addr().String()} {
+		err := get(mustNew(t, Config{Address: address, AllowHTTP: true, Token: "t0ken"}), "x")
+		if err == nil || len(err.Error()) > 2000 || !Unavailable(err) {
+			t.Errorf("%s: %d bytes, unavailable %v", address, len(fmt.Sprint(err)), Unavailable(err))
+		}
+	}
+}
+
+func TestUnavailable(t *testing.T) {
+	refused := &url.Error{Op: "Get", Err: errors.New("connection refused")}
+	untrusted := &url.Error{Op: "Get", Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}}
+	for err, want := range map[error]struct{ unavailable, down bool }{
+		&Error{Status: 503}: {true, true}, &Error{Status: 500}: {true, false}, &Error{Status: 504}: {true, false}, &Error{Status: 429}: {true, false},
+		&Error{Status: 403}: {}, &Error{Status: 404}: {}, errors.New("other"): {},
+		context.DeadlineExceeded: {true, true}, io.ErrUnexpectedEOF: {true, true}, refused: {true, true}, untrusted: {true, false},
+	} {
+		err = fmt.Errorf("wrapped: %w", err)
+		if Unavailable(err) != want.unavailable || Down(err) != want.down {
+			t.Errorf("%v: unavailable %v, down %v", err, Unavailable(err), Down(err))
+		}
+	}
+	// A server that stops in the middle of its answer.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"data":`)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	c := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"})
+	c.http.Timeout = 50 * time.Millisecond
+	if err := get(c, "x"); !Down(err) {
+		t.Errorf("stalled: %v", err)
 	}
 }

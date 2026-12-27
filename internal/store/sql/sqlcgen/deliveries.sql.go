@@ -10,8 +10,147 @@ import (
 	"database/sql"
 )
 
+const countDeliveries = `-- name: CountDeliveries :many
+
+SELECT CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state <> 'superseded' THEN d.state ELSE 'pending' END AS TEXT) AS state,
+       CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state = 'pending' AND d.last_error <> '' THEN 1 ELSE 0 END AS BIGINT) AS retrying,
+       COUNT(*) AS total
+FROM certificate_destinations cd
+INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
+INNER JOIN certificate_versions v ON v.tenant_id = cd.tenant_id AND v.certificate_id = cd.certificate_id
+    AND v.sequence = (SELECT MAX(m.sequence) FROM certificate_versions m WHERE m.tenant_id = cd.tenant_id AND m.certificate_id = cd.certificate_id)
+LEFT JOIN deliveries d ON d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.destination_id = cd.destination_id
+GROUP BY 1, 2 ORDER BY 1, 2
+`
+
+type CountDeliveriesRow struct {
+	State    string
+	Retrying int64
+	Total    int64
+}
+
+// The queries below cover every tenant.
+func (q *Queries) CountDeliveries(ctx context.Context) ([]CountDeliveriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, countDeliveries)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountDeliveriesRow{}
+	for rows.Next() {
+		var i CountDeliveriesRow
+		if err := rows.Scan(&i.State, &i.Retrying, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteDeliveryChecks = `-- name: DeleteDeliveryChecks :exec
+DELETE FROM jobs WHERE kind = 'delivery.check' AND state = 'succeeded' AND finished_at < ?1
+`
+
+func (q *Queries) DeleteDeliveryChecks(ctx context.Context, finishedBefore int64) error {
+	_, err := q.db.ExecContext(ctx, deleteDeliveryChecks, finishedBefore)
+	return err
+}
+
+const deleteLoginAttempt = `-- name: DeleteLoginAttempt :exec
+DELETE FROM jobs WHERE tenant_id = ?1 AND id = ?2 AND kind = 'delivery.login_attempt'
+`
+
+type DeleteLoginAttemptParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) DeleteLoginAttempt(ctx context.Context, arg DeleteLoginAttemptParams) error {
+	_, err := q.db.ExecContext(ctx, deleteLoginAttempt, arg.TenantID, arg.ID)
+	return err
+}
+
+const deleteOldLoginAttempts = `-- name: DeleteOldLoginAttempts :exec
+DELETE FROM jobs WHERE tenant_id = ?1 AND kind = 'delivery.login_attempt' AND finished_at < ?2
+`
+
+type DeleteOldLoginAttemptsParams struct {
+	TenantID       string
+	FinishedBefore int64
+}
+
+func (q *Queries) DeleteOldLoginAttempts(ctx context.Context, arg DeleteOldLoginAttemptsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteOldLoginAttempts, arg.TenantID, arg.FinishedBefore)
+	return err
+}
+
+const deliverySummaries = `-- name: DeliverySummaries :many
+SELECT cd.certificate_id,
+       CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state <> 'superseded' THEN d.state ELSE 'pending' END AS TEXT) AS state
+FROM certificate_destinations cd
+INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
+LEFT JOIN certificate_versions v ON v.tenant_id = cd.tenant_id AND v.certificate_id = cd.certificate_id
+    AND v.sequence = (SELECT MAX(m.sequence) FROM certificate_versions m WHERE m.tenant_id = cd.tenant_id AND m.certificate_id = cd.certificate_id)
+LEFT JOIN deliveries d ON d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.destination_id = cd.destination_id
+WHERE cd.tenant_id = ?1 AND (CAST(?2 AS TEXT) = '' OR cd.certificate_id = ?2)
+`
+
+type DeliverySummariesParams struct {
+	TenantID      string
+	CertificateID string
+}
+
+type DeliverySummariesRow struct {
+	CertificateID string
+	State         string
+}
+
+func (q *Queries) DeliverySummaries(ctx context.Context, arg DeliverySummariesParams) ([]DeliverySummariesRow, error) {
+	rows, err := q.db.QueryContext(ctx, deliverySummaries, arg.TenantID, arg.CertificateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeliverySummariesRow{}
+	for rows.Next() {
+		var i DeliverySummariesRow
+		if err := rows.Scan(&i.CertificateID, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const forgiveLogins = `-- name: ForgiveLogins :exec
+UPDATE jobs SET state = 'succeeded'
+WHERE tenant_id = ?1 AND subject_id = ?2 AND kind = 'delivery.login_attempt' AND last_error <> ''
+`
+
+type ForgiveLoginsParams struct {
+	TenantID string
+	RoleID   string
+}
+
+func (q *Queries) ForgiveLogins(ctx context.Context, arg ForgiveLoginsParams) error {
+	_, err := q.db.ExecContext(ctx, forgiveLogins, arg.TenantID, arg.RoleID)
+	return err
+}
+
 const getDelivery = `-- name: GetDelivery :one
-SELECT tenant_id, id, version_id, destination_id, state, revision, last_error, delivered_at, created_at, updated_at FROM deliveries
+SELECT tenant_id, id, version_id, destination_id, state, revision, last_error, delivered_at, created_at, updated_at, path, destination_revision, checked_at FROM deliveries
 WHERE tenant_id = ?1 AND version_id = ?2 AND destination_id = ?3
 `
 
@@ -35,12 +174,80 @@ func (q *Queries) GetDelivery(ctx context.Context, arg GetDeliveryParams) (Deliv
 		&i.DeliveredAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Path,
+		&i.DestinationRevision,
+		&i.CheckedAt,
 	)
 	return i, err
 }
 
+const getDestinationPath = `-- name: GetDestinationPath :one
+SELECT path FROM certificate_destinations
+WHERE tenant_id = ?1 AND destination_id = ?2 ORDER BY path LIMIT 1
+`
+
+type GetDestinationPathParams struct {
+	TenantID      string
+	DestinationID string
+}
+
+func (q *Queries) GetDestinationPath(ctx context.Context, arg GetDestinationPathParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getDestinationPath, arg.TenantID, arg.DestinationID)
+	var path string
+	err := row.Scan(&path)
+	return path, err
+}
+
+const getVersionCertificate = `-- name: GetVersionCertificate :one
+SELECT certificate_id FROM certificate_versions WHERE tenant_id = ?1 AND id = ?2
+`
+
+type GetVersionCertificateParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) GetVersionCertificate(ctx context.Context, arg GetVersionCertificateParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getVersionCertificate, arg.TenantID, arg.ID)
+	var certificate_id string
+	err := row.Scan(&certificate_id)
+	return certificate_id, err
+}
+
+const insertLoginAttempt = `-- name: InsertLoginAttempt :exec
+
+INSERT INTO jobs (id, tenant_id, kind, subject_id, target_id, state, attempts, max_attempts, run_at, requested_by, trace_parent, baseline, finished_at, created_at, updated_at)
+VALUES (?1, ?2, 'delivery.login_attempt', ?3, ?4, 'failed', 1, 1,
+        ?5, ?6, '', ?7, ?5, ?5, ?5)
+`
+
+type InsertLoginAttemptParams struct {
+	ID            string
+	TenantID      string
+	RoleID        string
+	DestinationID string
+	At            int64
+	RequestedBy   string
+	Credential    string
+}
+
+// Login attempts are kept as jobs that have already ended. The subject is the role, the target one of the
+// destinations that use it, and the baseline the credential.
+func (q *Queries) InsertLoginAttempt(ctx context.Context, arg InsertLoginAttemptParams) error {
+	_, err := q.db.ExecContext(ctx, insertLoginAttempt,
+		arg.ID,
+		arg.TenantID,
+		arg.RoleID,
+		arg.DestinationID,
+		arg.At,
+		arg.RequestedBy,
+		arg.Credential,
+	)
+	return err
+}
+
 const listDeliveries = `-- name: ListDeliveries :many
-SELECT d.tenant_id, d.id, d.version_id, d.destination_id, d.state, d.revision, d.last_error, d.delivered_at, d.created_at, d.updated_at FROM deliveries d
+SELECT d.tenant_id, d.id, d.version_id, d.destination_id, d.state, d.revision, d.last_error, d.delivered_at, d.created_at, d.updated_at, d.path, d.destination_revision, d.checked_at FROM deliveries d
 INNER JOIN certificate_versions v ON v.tenant_id = d.tenant_id AND v.id = d.version_id
 WHERE d.tenant_id = ?1 AND v.certificate_id = ?2
 ORDER BY d.created_at DESC, d.id
@@ -71,6 +278,9 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 			&i.DeliveredAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Path,
+			&i.DestinationRevision,
+			&i.CheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -85,28 +295,312 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 	return items, nil
 }
 
+const listDeliveryTargets = `-- name: ListDeliveryTargets :many
+SELECT cd.destination_id, cd.path, dst.revision AS destination_revision,
+       COALESCE(j.run_at, 0) AS job_run_at, COALESCE(j.last_error, '') AS job_error,
+       COALESCE(l.run_at, 0) AS login_run_at, COALESCE(l.last_error, '') AS login_error
+FROM certificate_destinations cd
+INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
+LEFT JOIN jobs j ON j.tenant_id = cd.tenant_id AND j.subject_id = cd.certificate_id AND j.target_id = cd.destination_id AND j.state IN ('queued', 'running')
+LEFT JOIN jobs l ON l.tenant_id = cd.tenant_id AND l.subject_id = cd.destination_id AND l.target_id = '' AND l.state IN ('queued', 'running')
+    AND l.baseline = CAST(dst.revision AS TEXT)
+WHERE cd.tenant_id = ?1 AND cd.certificate_id = ?2
+ORDER BY cd.destination_id
+`
+
+type ListDeliveryTargetsParams struct {
+	TenantID      string
+	CertificateID string
+}
+
+type ListDeliveryTargetsRow struct {
+	DestinationID       string
+	Path                string
+	DestinationRevision int64
+	JobRunAt            int64
+	JobError            string
+	LoginRunAt          int64
+	LoginError          string
+}
+
+func (q *Queries) ListDeliveryTargets(ctx context.Context, arg ListDeliveryTargetsParams) ([]ListDeliveryTargetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDeliveryTargets, arg.TenantID, arg.CertificateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDeliveryTargetsRow{}
+	for rows.Next() {
+		var i ListDeliveryTargetsRow
+		if err := rows.Scan(
+			&i.DestinationID,
+			&i.Path,
+			&i.DestinationRevision,
+			&i.JobRunAt,
+			&i.JobError,
+			&i.LoginRunAt,
+			&i.LoginError,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueDeliveries = `-- name: ListDueDeliveries :many
+SELECT cd.tenant_id, cd.certificate_id, cd.destination_id,
+       CAST(CASE WHEN d.path = cd.path AND d.destination_revision = dst.revision AND d.state IN ('delivered', 'failed') THEN 1 ELSE 0 END AS BIGINT) AS only_check
+FROM certificate_destinations cd
+INNER JOIN destinations dst ON dst.tenant_id = cd.tenant_id AND dst.id = cd.destination_id
+INNER JOIN certificate_versions v ON v.tenant_id = cd.tenant_id AND v.certificate_id = cd.certificate_id
+    AND v.sequence = (SELECT MAX(m.sequence) FROM certificate_versions m WHERE m.tenant_id = cd.tenant_id AND m.certificate_id = cd.certificate_id)
+LEFT JOIN deliveries d ON d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.destination_id = cd.destination_id
+WHERE (d.id IS NULL OR d.path <> cd.path OR d.destination_revision <> dst.revision OR d.state IN ('pending', 'superseded')
+       OR ((d.state = 'delivered' OR (d.state = 'failed' AND d.delivered_at IS NOT NULL)) AND COALESCE(d.checked_at, 0) < ?1)
+       OR (d.state = 'drifted' AND COALESCE(d.delivered_at, 0) < ?2))
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs j WHERE j.tenant_id = cd.tenant_id AND j.subject_id = cd.certificate_id AND j.target_id = cd.destination_id
+      AND j.state IN ('queued', 'running'))
+  AND (d.path <> cd.path OR d.destination_revision <> dst.revision OR ?3 > COALESCE((
+    SELECT MAX(f.finished_at) FROM jobs f WHERE f.tenant_id = cd.tenant_id AND f.subject_id = cd.certificate_id AND f.target_id = cd.destination_id
+      AND f.state = 'failed' AND f.last_error NOT LIKE '%vault login failed%'), 0))
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs l WHERE l.tenant_id = cd.tenant_id AND l.subject_id = cd.destination_id AND l.target_id = ''
+      AND l.state IN ('queued', 'running') AND l.baseline = CAST(dst.revision AS TEXT))
+LIMIT ?4
+`
+
+type ListDueDeliveriesParams struct {
+	CheckedBefore sql.NullInt64
+	RepairBefore  sql.NullInt64
+	FailedBefore  int64
+	RowLimit      int64
+}
+
+type ListDueDeliveriesRow struct {
+	TenantID      string
+	CertificateID string
+	DestinationID string
+	OnlyCheck     int64
+}
+
+// A job that failed for good was rejected, which the delivery's state says too, or broke down. Then it is not
+// repeated at once, unless the settings have changed. After a refused login the job of kind delivery.login
+// decides instead.
+func (q *Queries) ListDueDeliveries(ctx context.Context, arg ListDueDeliveriesParams) ([]ListDueDeliveriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDueDeliveries,
+		arg.CheckedBefore,
+		arg.RepairBefore,
+		arg.FailedBefore,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDueDeliveriesRow{}
+	for rows.Next() {
+		var i ListDueDeliveriesRow
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.CertificateID,
+			&i.DestinationID,
+			&i.OnlyCheck,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLoginAttempts = `-- name: ListLoginAttempts :many
+SELECT tenant_id, id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, baseline, created_at, updated_at, finished_at, target_id FROM jobs WHERE tenant_id = ?1 AND kind = 'delivery.login_attempt'
+ORDER BY finished_at DESC, id
+`
+
+func (q *Queries) ListLoginAttempts(ctx context.Context, tenantID string) ([]Job, error) {
+	rows, err := q.db.QueryContext(ctx, listLoginAttempts, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Job{}
+	for rows.Next() {
+		var i Job
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.ID,
+			&i.Kind,
+			&i.SubjectID,
+			&i.State,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAt,
+			&i.LockedBy,
+			&i.LockedUntil,
+			&i.LastError,
+			&i.RequestedBy,
+			&i.TraceParent,
+			&i.Baseline,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FinishedAt,
+			&i.TargetID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLoginJobs = `-- name: ListLoginJobs :many
+SELECT tenant_id, id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, baseline, created_at, updated_at, finished_at, target_id FROM jobs WHERE tenant_id = ?1 AND kind = 'delivery.login' AND state IN ('queued', 'running')
+`
+
+func (q *Queries) ListLoginJobs(ctx context.Context, tenantID string) ([]Job, error) {
+	rows, err := q.db.QueryContext(ctx, listLoginJobs, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Job{}
+	for rows.Next() {
+		var i Job
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.ID,
+			&i.Kind,
+			&i.SubjectID,
+			&i.State,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAt,
+			&i.LockedBy,
+			&i.LockedUntil,
+			&i.LastError,
+			&i.RequestedBy,
+			&i.TraceParent,
+			&i.Baseline,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FinishedAt,
+			&i.TargetID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setLoginRefusal = `-- name: SetLoginRefusal :exec
+UPDATE jobs SET last_error = ?1, updated_at = ?2
+WHERE tenant_id = ?3 AND id = ?4 AND kind = 'delivery.login_attempt'
+`
+
+type SetLoginRefusalParams struct {
+	LastError string
+	UpdatedAt int64
+	TenantID  string
+	ID        string
+}
+
+func (q *Queries) SetLoginRefusal(ctx context.Context, arg SetLoginRefusalParams) error {
+	_, err := q.db.ExecContext(ctx, setLoginRefusal,
+		arg.LastError,
+		arg.UpdatedAt,
+		arg.TenantID,
+		arg.ID,
+	)
+	return err
+}
+
+const supersedeDeliveries = `-- name: SupersedeDeliveries :exec
+UPDATE deliveries SET state = 'superseded', updated_at = ?1
+WHERE deliveries.tenant_id = ?2 AND deliveries.destination_id = ?3 AND deliveries.state <> 'superseded'
+  AND deliveries.version_id IN (SELECT v.id FROM certificate_versions v WHERE v.tenant_id = ?2 AND v.certificate_id = ?4)
+  AND EXISTS (
+    SELECT 1 FROM deliveries newer
+    INNER JOIN certificate_versions nv ON nv.tenant_id = newer.tenant_id AND nv.id = newer.version_id
+    INNER JOIN certificate_versions ov ON ov.tenant_id = nv.tenant_id AND ov.certificate_id = nv.certificate_id AND ov.sequence < nv.sequence
+    WHERE ov.tenant_id = deliveries.tenant_id AND ov.id = deliveries.version_id AND newer.destination_id = deliveries.destination_id
+      AND (newer.state = 'delivered' OR deliveries.state <> 'delivered'))
+`
+
+type SupersedeDeliveriesParams struct {
+	UpdatedAt     int64
+	TenantID      string
+	DestinationID string
+	CertificateID string
+}
+
+// Marks what a newer version at the same destination replaces. One that is in place stays delivered until a
+// newer one is delivered too.
+func (q *Queries) SupersedeDeliveries(ctx context.Context, arg SupersedeDeliveriesParams) error {
+	_, err := q.db.ExecContext(ctx, supersedeDeliveries,
+		arg.UpdatedAt,
+		arg.TenantID,
+		arg.DestinationID,
+		arg.CertificateID,
+	)
+	return err
+}
+
 const upsertDelivery = `-- name: UpsertDelivery :exec
-INSERT INTO deliveries (tenant_id, id, version_id, destination_id, state, revision, last_error, delivered_at, created_at, updated_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+INSERT INTO deliveries (tenant_id, id, version_id, destination_id, state, revision, last_error, delivered_at, path, destination_revision, checked_at, created_at, updated_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
 ON CONFLICT (tenant_id, version_id, destination_id) DO UPDATE SET
     state = excluded.state,
     revision = excluded.revision,
     last_error = excluded.last_error,
     delivered_at = excluded.delivered_at,
+    path = excluded.path,
+    destination_revision = excluded.destination_revision,
+    checked_at = excluded.checked_at,
     updated_at = excluded.updated_at
 `
 
 type UpsertDeliveryParams struct {
-	TenantID      string
-	ID            string
-	VersionID     string
-	DestinationID string
-	State         string
-	Revision      string
-	LastError     string
-	DeliveredAt   sql.NullInt64
-	CreatedAt     int64
-	UpdatedAt     int64
+	TenantID            string
+	ID                  string
+	VersionID           string
+	DestinationID       string
+	State               string
+	Revision            string
+	LastError           string
+	DeliveredAt         sql.NullInt64
+	Path                string
+	DestinationRevision int64
+	CheckedAt           sql.NullInt64
+	CreatedAt           int64
+	UpdatedAt           int64
 }
 
 func (q *Queries) UpsertDelivery(ctx context.Context, arg UpsertDeliveryParams) error {
@@ -119,8 +613,28 @@ func (q *Queries) UpsertDelivery(ctx context.Context, arg UpsertDeliveryParams) 
 		arg.Revision,
 		arg.LastError,
 		arg.DeliveredAt,
+		arg.Path,
+		arg.DestinationRevision,
+		arg.CheckedAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
+	return err
+}
+
+const wakeDestinationJobs = `-- name: WakeDestinationJobs :exec
+UPDATE jobs SET run_at = ?1, attempts = 0, updated_at = ?1
+WHERE tenant_id = ?2 AND target_id = ?3 AND state = 'queued' AND run_at > ?1
+`
+
+type WakeDestinationJobsParams struct {
+	RunAt         int64
+	TenantID      string
+	DestinationID string
+}
+
+// Runs what waits to try the destination again, now that its settings have changed.
+func (q *Queries) WakeDestinationJobs(ctx context.Context, arg WakeDestinationJobsParams) error {
+	_, err := q.db.ExecContext(ctx, wakeDestinationJobs, arg.RunAt, arg.TenantID, arg.DestinationID)
 	return err
 }

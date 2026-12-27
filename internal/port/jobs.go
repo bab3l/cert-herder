@@ -13,23 +13,35 @@ import (
 // ErrJobRunning means the subject's job has already started, so a new one was not queued.
 var ErrJobRunning = errors.New("already in progress")
 
-// JobQueue is one tenant's background jobs. A subject has at most one unfinished job.
+// JobQueue is one tenant's background jobs. A subject and target have at most one unfinished job.
 type JobQueue interface {
-	// EnqueueJob stores j and fills in its ID, tenant, state and times. If a job for the subject is
+	// EnqueueJob stores j and fills in its ID, tenant, state and times. If a job for them is
 	// already waiting, that one takes over j's settings and is returned in j. It returns
 	// [ErrJobRunning] if one has started.
 	EnqueueJob(ctx context.Context, j *domain.Job) error
-	// EnqueueJobIfNone stores j unless the subject has an unfinished job.
+	// EnqueueJobIfNone stores j unless its subject and target have an unfinished job.
 	EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool, error)
 	GetJob(ctx context.Context, id uuid.UUID) (*domain.Job, error)
+	// ListJobs returns the jobs of a subject for every target.
 	ListJobs(ctx context.Context, subjectID uuid.UUID) ([]domain.Job, error)
+}
+
+// JobClaim says which job a worker wants, and until when it locks it.
+type JobClaim struct {
+	// Delivery asks for a delivery, and otherwise for any other kind. See [domain.JobKind.IsDelivery].
+	Delivery bool
+	// Skip, if set, reports whether to leave out a tenant's jobs.
+	Skip       func(domain.TenantID) bool
+	LockedBy   string
+	Now, Until time.Time
 }
 
 // JobRunner is what the worker needs. It covers all tenants; each job names its own.
 type JobRunner interface {
-	// ClaimJob locks the next runnable job until the given time, or returns nil. A job whose
-	// lock has expired is runnable, because its worker must have died.
-	ClaimJob(ctx context.Context, lockedBy string, now, until time.Time) (*domain.Job, error)
+	// ClaimJob locks the next runnable job, or returns nil. Tenants take turns: the one with the fewest
+	// running jobs of the same sort comes first. A job whose lock has expired is runnable, because its
+	// worker must have died.
+	ClaimJob(ctx context.Context, c JobClaim) (*domain.Job, error)
 	// ExtendJob and ReleaseJob return false if the job is no longer locked by j.LockedBy.
 	ExtendJob(ctx context.Context, j *domain.Job, until time.Time) (bool, error)
 	// ReleaseJob unlocks the job and stores its state, attempts, run time and error.

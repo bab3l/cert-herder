@@ -354,6 +354,9 @@ func (t *tenantStore) UpdateDestination(ctx context.Context, d *domain.Destinati
 		})); err != nil {
 			return err
 		}
+		if err := q.WakeDestinationJobs(ctx, sqlcgen.WakeDestinationJobsParams{RunAt: time.Now().UnixMilli(), TenantID: t.tenant, DestinationID: id}); err != nil {
+			return err
+		}
 		if before, err := pathTemplate(old.ConfigJson); err != nil || before == template {
 			return err
 		}

@@ -25,33 +25,45 @@ var (
 	ErrNotFound = errors.New("certificate not found")
 	// ErrNotACME means the certificate is managed by hand.
 	ErrNotACME = errors.New("not an ACME certificate")
-	// ErrIssuerUnsupported means issuing through configured issuers is not built yet.
-	ErrIssuerUnsupported = errors.New("issuing through a configured issuer is not available yet")
 )
 
-// CheckPolicy reports whether the certificate's consumer and profile permit it as they are now. If not,
-// the error is a [domain.InvalidError].
+// CheckPolicy reports whether the certificate's consumer, profile and issuer permit it as they are now. If
+// not, the error is a [domain.InvalidError].
 func CheckPolicy(ctx context.Context, store port.InventoryRepository, cert *domain.Certificate) error {
-	var consumer *domain.Consumer
-	var profile *domain.Profile
-	var err error
-	if cert.ConsumerID != nil {
-		if consumer, err = store.GetConsumer(ctx, *cert.ConsumerID); err != nil {
-			return err
-		}
-		if consumer == nil {
-			return port.ErrBadReference
-		}
+	_, _, err := permitted(ctx, store, cert)
+	return err
+}
+
+// permitted is CheckPolicy, and returns the profile and issuer, which are nil if the certificate has none.
+func permitted(ctx context.Context, store port.InventoryRepository, cert *domain.Certificate) (*domain.Profile, *domain.Issuer, error) {
+	consumer, err := referred(ctx, cert.ConsumerID, store.GetConsumer)
+	if err != nil {
+		return nil, nil, err
 	}
-	if cert.ProfileID != nil {
-		if profile, err = store.GetProfile(ctx, *cert.ProfileID); err != nil {
-			return err
-		}
-		if profile == nil {
-			return port.ErrBadReference
-		}
+	profile, err := referred(ctx, cert.ProfileID, store.GetProfile)
+	if err != nil {
+		return nil, nil, err
 	}
-	return domain.CheckPolicy(cert, consumer, profile)
+	issuer, err := referred(ctx, cert.IssuerID, store.GetIssuer)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := domain.CheckPolicy(cert, consumer, profile); err != nil {
+		return nil, nil, err
+	}
+	return profile, issuer, domain.CheckIssuer(cert, profile, issuer)
+}
+
+// referred gets what an optional ID refers to.
+func referred[T any](ctx context.Context, id *uuid.UUID, get func(context.Context, uuid.UUID) (*T, error)) (*T, error) {
+	if id == nil {
+		return nil, nil
+	}
+	v, err := get(ctx, *id)
+	if err == nil && v == nil {
+		err = port.ErrBadReference
+	}
+	return v, err
 }
 
 // Enqueue queues an issue or renewal requested by the caller. If one is already waiting, such as
@@ -70,9 +82,6 @@ func (s *Service) Enqueue(ctx context.Context, tenant domain.TenantID, id uuid.U
 	}
 	if cert.ProviderKind != domain.ProviderKindACME {
 		return nil, ErrNotACME
-	}
-	if cert.IssuerID != nil {
-		return nil, ErrIssuerUnsupported
 	}
 	latest, err := repo.GetLatestVersion(ctx, id)
 	if err != nil {
@@ -122,11 +131,11 @@ func (s *Service) JobHandlers(defaultLead time.Duration) map[domain.JobKind]jobs
 // obtainOnce makes a job safe to run again: a certificate newer than the job's baseline means an
 // earlier run succeeded, but its worker died or lost the job before saying so.
 func (s *Service) obtainOnce(ctx context.Context, j *domain.Job, renew bool) error {
-	err := s.runObtain(ctx, j.TenantID, j.SubjectID, renew, func(_ *domain.Certificate, latest *domain.CertificateVersion) decision {
+	err := s.runObtain(ctx, j.TenantID, j.SubjectID, renew, func(_ *domain.Certificate, latest *domain.CertificateVersion) (decision, error) {
 		if versionID(latest) != j.Baseline {
-			return alreadyDone
+			return alreadyDone, nil
 		}
-		return proceed
+		return proceed, nil
 	})
 	return s.jobError(ctx, j, err)
 }
@@ -138,7 +147,7 @@ func (s *Service) jobError(ctx context.Context, j *domain.Job, err error) error 
 		return nil
 	case errors.Is(err, ErrInProgress):
 		return jobs.Postpone(err, s.now().Add(busyDelay))
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNotACME), errors.Is(err, ErrIssuerUnsupported), errors.As(err, &invalid):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNotACME), errors.As(err, &invalid):
 		return jobs.Permanent(err)
 	}
 	// Follow the certificate's own backoff, which allows for the current version's expiry.

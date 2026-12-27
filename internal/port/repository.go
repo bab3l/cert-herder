@@ -42,7 +42,8 @@ type TenantStore interface {
 	CertificateRepository
 	JobQueue
 	ACMEAccountRepository
-	ManualStore
+	CSRStore
+	ImportRepository
 	CredentialRepository
 	InventoryRepository
 	DeliveryRepository
@@ -70,7 +71,8 @@ type CertificateRepository interface {
 	GetLatestVersion(ctx context.Context, certificateID uuid.UUID) (*domain.CertificateVersion, error)
 	// GetVersionKey decrypts a version's private key. It returns nil if there is none.
 	GetVersionKey(ctx context.Context, certificateID, versionID uuid.UUID) ([]byte, error)
-	SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at *time.Time) error
+	// SetVersionRenewAfter stores the CA's advice, or nil for none, and when to ask again.
+	SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at, checkAgainAt *time.Time) error
 
 	// ClaimRenewal takes the certificate's issuance lock; false means another worker holds it.
 	ClaimRenewal(ctx context.Context, id uuid.UUID, startedAt, staleBefore time.Time) (bool, error)
@@ -116,24 +118,36 @@ type InventoryRepository interface {
 
 // DeliveryRepository persists the state of certificate versions at destinations.
 type DeliveryRepository interface {
-	// SaveDelivery creates or replaces the delivery of d.VersionID to d.DestinationID.
+	// SaveDelivery creates or replaces the delivery of d.VersionID to d.DestinationID. Those of older
+	// versions become superseded, except that one still in place stays delivered until a newer one is.
 	SaveDelivery(ctx context.Context, d *domain.Delivery) error
 	// ListDeliveries returns those of every version of a certificate, newest first.
 	ListDeliveries(ctx context.Context, certificateID uuid.UUID) ([]domain.Delivery, error)
+	// ListDeliveryTargets returns every place where the certificate should be.
+	ListDeliveryTargets(ctx context.Context, certificateID uuid.UUID) ([]domain.DeliveryTarget, error)
+	// DeliverySummaries returns one entry for each certificate and destination, or only those of one
+	// certificate. What has not been attempted is pending.
+	DeliverySummaries(ctx context.Context, certificateID *uuid.UUID) ([]domain.DeliverySummary, error)
+	// DestinationPath returns the path of any certificate at the destination, or "" if there is none.
+	DestinationPath(ctx context.Context, destinationID uuid.UUID) (string, error)
+	// ReserveLogin stores a, unless allow objects to it. allow gets the earlier attempts at a.Role, newest
+	// first, and must not use the store. Only one reservation of a tenant runs at a time.
+	ReserveLogin(ctx context.Context, a *domain.LoginAttempt, allow func(earlier []domain.LoginAttempt) error) error
+	// ListLoginAttempts returns those of all roles, newest first.
+	ListLoginAttempts(ctx context.Context) ([]domain.LoginAttempt, error)
+	// ListLoginJobs returns the unfinished jobs that wait for a login to work again.
+	ListLoginJobs(ctx context.Context) ([]domain.Job, error)
+	// LoginRefused completes a reserved attempt.
+	LoginRefused(ctx context.Context, id uuid.UUID, reason string) error
+	// LoginEnded removes an attempt that was not refused. If it was accepted, refusals of
+	// credentials that share a part with it go too, and others at the role are forgiven.
+	LoginEnded(ctx context.Context, a *domain.LoginAttempt, accepted bool) error
 }
 
 // ACMEAccountRepository stores encrypted ACME account private keys per CA directory (+ optional EAB kid).
 type ACMEAccountRepository interface {
 	GetACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string) (id uuid.UUID, enc []byte, err error)
 	SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string, enc []byte) error
-}
-
-// ManualStore keeps CSRs, certificates and private keys for manual workflows.
-type ManualStore interface {
-	SaveCSR(ctx context.Context, certificateID uuid.UUID, csrPEM, keyPEM []byte) error
-	GetCSR(ctx context.Context, certificateID uuid.UUID) ([]byte, error)
-	SaveManualCert(ctx context.Context, certificateID uuid.UUID, art domain.ManualCertArtifacts) error
-	GetManualCert(ctx context.Context, certificateID uuid.UUID) (*domain.ManualCertArtifacts, error)
 }
 
 // CredentialRepository persists a tenant's API credentials.
@@ -168,7 +182,24 @@ type AuditRepository interface {
 
 // SystemRepository reads across all tenants, for the scheduler and metrics.
 type SystemRepository interface {
+	// RepairAbandonedRenewals releases issuance locks taken before staleBefore. A certificate left in the
+	// status "renewing" becomes issued if it has a version, and failed if not.
+	RepairAbandonedRenewals(ctx context.Context, staleBefore time.Time) (int64, error)
 	// ListRenewalCandidates leaves out, and logs, a certificate whose data cannot be read.
 	ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error)
 	AllCertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
+	// CountDeliveries covers the current versions of certificates that have one.
+	CountDeliveries(ctx context.Context) ([]domain.DeliveryCount, error)
+}
+
+// DueDeliveries finds work for the delivery service across all tenants.
+type DueDeliveries interface {
+	// ListDueDeliveries returns up to limit certificates and destinations where the current version is not
+	// delivered with the present settings or was last looked at before checkedBefore. It leaves out those
+	// that have a job, whose last job failed after failedBefore, whose destination refuses the login, that
+	// were rejected, or that drifted from what was delivered after repairBefore. It logs, and leaves out,
+	// what cannot be read.
+	ListDueDeliveries(ctx context.Context, checkedBefore, failedBefore, repairBefore time.Time, limit int) ([]domain.DueDelivery, error)
+	// DeleteDeliveryChecks deletes the jobs of checks that succeeded before the given time.
+	DeleteDeliveryChecks(ctx context.Context, before time.Time) error
 }

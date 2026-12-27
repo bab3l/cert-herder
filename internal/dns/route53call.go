@@ -3,7 +3,6 @@ package dns
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
@@ -17,27 +16,34 @@ const (
 // Route 53 allows an account 10 requests a second, with bursts of 50. Staying well below leaves
 // room for other programs, such as Terraform.
 var (
-	apiPace    = &pacer{interval: 250 * time.Millisecond}
+	apiPace    = newPacer(250 * time.Millisecond)
 	apiRetries = retry.NewStandard()
 )
 
 // pacer spaces out requests across the whole process, since separate issuances share an account.
 type pacer struct {
-	mu       sync.Mutex
-	next     time.Time
+	turn     chan struct{} // holds one item while someone waits for next; the others queue for it
+	next     time.Time     // guarded by turn
 	interval time.Duration
 }
 
+func newPacer(interval time.Duration) *pacer {
+	return &pacer{turn: make(chan struct{}, 1), interval: interval}
+}
+
+// wait returns when the caller may make a request. A caller that gives up takes no time from the others.
 func (p *pacer) wait(ctx context.Context) error {
-	p.mu.Lock()
-	now := time.Now()
-	at := now
-	if p.next.After(now) {
-		at = p.next
+	select {
+	case p.turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	p.next = at.Add(p.interval)
-	p.mu.Unlock()
-	return sleep(ctx, at.Sub(now))
+	defer func() { <-p.turn }()
+	if err := sleep(ctx, time.Until(p.next)); err != nil {
+		return err
+	}
+	p.next = time.Now().Add(p.interval)
+	return nil
 }
 
 // call makes a paced request and retries it if that can help. It replaces the SDK's retries,

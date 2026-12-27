@@ -37,6 +37,14 @@ var JobsDesc = prometheus.NewDesc(
 	nil,
 )
 
+// DeliveriesDesc counts the places where a certificate's current version should be.
+var DeliveriesDesc = prometheus.NewDesc(
+	"cert_herder_deliveries",
+	"Current certificate versions at their destinations, by state: delivered, pending, retrying after an error, failed or drifted.",
+	[]string{"state"},
+	nil,
+)
+
 type certStatsCollector struct {
 	jobs   port.JobRunner
 	repo   port.SystemRepository
@@ -52,6 +60,7 @@ func (c *certStatsCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- CertificatesDesc
 	ch <- ACMERenewalWindowDesc
 	ch <- JobsDesc
+	ch <- DeliveriesDesc
 }
 
 func (c *certStatsCollector) Collect(ch chan<- prometheus.Metric) {
@@ -96,6 +105,19 @@ func (c *certStatsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for _, j := range counts {
 		ch <- prometheus.MustNewConstMetric(JobsDesc, prometheus.GaugeValue, float64(j.Total), string(j.Kind), string(j.State))
+	}
+
+	deliveries, err := c.repo.CountDeliveries(ctx)
+	if err != nil {
+		ch <- prometheus.NewInvalidMetric(DeliveriesDesc, err)
+		return
+	}
+	for _, d := range deliveries {
+		state := string(d.State)
+		if d.Retrying {
+			state = "retrying"
+		}
+		ch <- prometheus.MustNewConstMetric(DeliveriesDesc, prometheus.GaugeValue, float64(d.Total), state)
 	}
 }
 

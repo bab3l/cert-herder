@@ -150,8 +150,8 @@ func (h *Handlers) createTenant(c *call) error {
 	return c.json(http.StatusCreated, toTenantDTO(*t))
 }
 
-// createTenantCredential creates an administrator key for another tenant. It is the only route that
-// takes a tenant from the request, and only the default tenant's administrators may use it.
+// createTenantCredential creates an administrator key for another tenant. Only this and the routes in
+// tenant_zones.go take a tenant from the request, and only the default tenant's administrators may use it.
 func (h *Handlers) createTenantCredential(c *call) error {
 	var in struct {
 		Name      string `json:"name"`

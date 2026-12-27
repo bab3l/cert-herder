@@ -1,9 +1,14 @@
 package vaultclient
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/cert-herder/cert-herder/internal/port"
@@ -70,3 +75,47 @@ func isForbidden(err error) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Status == http.StatusForbidden
 }
+
+// Unavailable reports whether err is a fault of the server or the way to it, so that the same request may
+// work later.
+func Unavailable(err error) bool {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status >= 500 || e.Status == http.StatusTooManyRequests || e.Status == http.StatusRequestTimeout
+	}
+	var u *url.Error
+	return Down(err) || errors.As(err, &u)
+}
+
+// Down reports whether err means that no request to the server can work at the moment: it was not reached,
+// did not answer in time, or is sealed. Rejecting its certificate is a matter of the client's settings.
+func Down(err error) bool {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status == http.StatusServiceUnavailable
+	}
+	var n net.Error
+	if (errors.As(err, &n) && n.Timeout()) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var cert *tls.CertificateVerificationError
+	var alert tls.AlertError
+	var record tls.RecordHeaderError
+	var u *url.Error
+	return errors.As(err, &u) && !errors.As(err, &cert) && !errors.As(err, &alert) && !errors.As(err, &record)
+}
+
+// briefError shortens the text of an error that quotes the server, such as the names in its certificate.
+type briefError struct{ error }
+
+func brief(err error) error {
+	if len(err.Error()) <= maxErrorLen {
+		return err
+	}
+	return briefError{err}
+}
+
+func (e briefError) Error() string {
+	return strings.ToValidUTF8(e.error.Error()[:maxErrorLen], "") + "..."
+}
+func (e briefError) Unwrap() error { return e.error }

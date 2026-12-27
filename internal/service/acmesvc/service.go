@@ -2,8 +2,8 @@ package acmesvc
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
@@ -19,13 +20,27 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 )
 
-// Service runs ACME issuance and writes results to the store and optional sinks.
+// Order says what is needed to obtain one certificate.
+type Order struct {
+	Certificate *domain.Certificate
+	// Issuer is nil for a certificate that names an ACME CA itself.
+	Issuer *domain.Issuer
+	// KeyType is that of the new private key, or empty for the default.
+	KeyType string
+	// Key is the PEM private key to use again, or nil for a new one.
+	Key []byte
+}
+
+// Service runs ACME issuance and writes results to the store.
 type Service struct {
 	Store port.Stores
-	// Issuer returns the issuer to use for a tenant, so that CA accounts are never shared.
-	Issuer func(domain.TenantID) port.Issuer
-	Sinks  []port.CertificateSink
+	// Issuer returns the issuer for one order. The certificate says which tenant it is for; CA accounts and
+	// DNS zones are never shared between tenants.
+	Issuer func(context.Context, Order) (port.Issuer, error)
+	// Stored, if set, is called after a new version is stored.
+	Stored port.VersionStored
 	Wake   func() // optional; tells a local worker that a job was queued
+	Advise func() // optional; asks for the CA's renewal advice on new versions soon
 	Audit  *audit.Logger
 	Clock  clock.Clock
 	// StaleAfter is how long an issuance lock is honoured before another worker may take over.
@@ -62,21 +77,34 @@ func (s *Service) RenewACME(ctx context.Context, tenant domain.TenantID, id uuid
 // without error, if another worker has renewed it, is renewing it, or just failed. The scheduler decides from a list that may be
 // out of date by the time it reaches a certificate, so the decision is repeated under the lock.
 func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, defaultLead time.Duration) error {
-	err := s.runObtain(ctx, tenant, id, true, func(cert *domain.Certificate, latest *domain.CertificateVersion) decision {
-		if !cert.RenewalEnabled || cert.ProviderKind != domain.ProviderKindACME || cert.IssuerID != nil || latest == nil {
-			return notDue
+	err := s.runObtain(ctx, tenant, id, true, func(cert *domain.Certificate, latest *domain.CertificateVersion) (decision, error) {
+		if !cert.RenewalEnabled || cert.ProviderKind != domain.ProviderKindACME || latest == nil {
+			return notDue, nil
 		}
-		if domain.ShouldRenewACME(domain.RenewalCandidate{
+		profile, err := referred(ctx, cert.ProfileID, s.Store.Tenant(tenant).GetProfile)
+		if err != nil {
+			return notDue, err
+		}
+		c := domain.RenewalCandidate{
 			CertificateID:      id,
+			IssuerID:           cert.IssuerID,
+			ACMEProvider:       cert.ACMEProvider,
 			NotBefore:          latest.NotBefore,
 			NotAfter:           latest.NotAfter,
+			RenewAfter:         latest.RenewAfter,
 			SunsetAt:           cert.SunsetAt,
 			RenewalLeadSeconds: cert.RenewalLeadSeconds,
 			NextAttemptAt:      cert.RenewalNextAttemptAt,
-		}, s.now(), defaultLead, time.Time{}) {
-			return proceed
+			VersionProvider:    latest.ACMEProvider,
+			VersionCreatedAt:   latest.CreatedAt,
 		}
-		return notDue
+		if profile != nil {
+			c.ProfileLeadSeconds = profile.RenewalLeadSeconds
+		}
+		if domain.ShouldRenewACME(c, s.now(), defaultLead, time.Time{}) {
+			return proceed, nil
+		}
+		return notDue, nil
 	})
 	if errors.Is(err, ErrInProgress) {
 		return nil
@@ -106,7 +134,7 @@ const (
 //
 // A nil check means the caller wants the work done regardless of timing.
 func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid.UUID, renew bool,
-	check func(*domain.Certificate, *domain.CertificateVersion) decision,
+	check func(*domain.Certificate, *domain.CertificateVersion) (decision, error),
 ) (err error) {
 	if s == nil || s.Store == nil || s.Issuer == nil {
 		return fmt.Errorf("acme service not configured")
@@ -156,9 +184,6 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 	if cert.ProviderKind != domain.ProviderKindACME {
 		return ErrNotACME
 	}
-	if cert.IssuerID != nil {
-		return ErrIssuerUnsupported
-	}
 	latest, err := repo.GetLatestVersion(ctx, id)
 	if err != nil {
 		return err
@@ -167,24 +192,58 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 		notAfter = latest.NotAfter
 	}
 	if check != nil {
-		switch check(cert, latest) {
+		what, err := check(cert, latest)
+		if err != nil {
+			return err
+		}
+		switch what {
 		case notDue:
 			return nil
 		case alreadyDone:
 			attempted = true
+			s.announce(ctx, cert)
 			return repo.SetStatus(ctx, id, domain.StatusIssued)
 		}
 	}
-	if err := CheckPolicy(ctx, repo, cert); err != nil {
+	profile, issuer, err := permitted(ctx, repo, cert)
+	if err != nil {
 		// Not counted as an attempt: only a change by someone can help, not waiting.
 		return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
 	}
 	attempted = true
-	return s.obtainSafely(ctx, repo, cert, renew)
+	order := Order{Certificate: cert, Issuer: issuer}
+	if profile != nil {
+		order.KeyType = profile.KeyType
+	}
+	if !renew {
+		return s.obtainSafely(ctx, repo, order, nil)
+	}
+	if profile != nil && profile.ReuseKey && !cert.KeyExposed && latest != nil {
+		if order.Key, err = repo.GetVersionKey(ctx, id, latest.ID); err != nil {
+			return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
+		}
+	}
+	return s.obtainSafely(ctx, repo, order, latest)
+}
+
+// announce tells others about the certificate's newest version.
+func (s *Service) announce(ctx context.Context, cert *domain.Certificate) {
+	if s.Advise != nil {
+		s.Advise()
+	}
+	if s.Stored == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, persistTimeout)
+	defer cancel()
+	if err := s.Stored(ctx, cert.TenantID, cert.ID); err != nil {
+		slog.Error("announce new version; it will be delivered later", "tenant_id", cert.TenantID, "certificate_id", cert.ID, "error", err)
+	}
 }
 
 // obtainSafely turns a panic into an error, so that it counts as a failure and backs off.
-func (s *Service) obtainSafely(ctx context.Context, repo port.CertificateRepository, cert *domain.Certificate, renew bool) (err error) {
+func (s *Service) obtainSafely(ctx context.Context, repo port.CertificateRepository, order Order, replaces *domain.CertificateVersion) (err error) {
+	cert := order.Certificate
 	defer func() {
 		if p := recover(); p != nil {
 			slog.Error("issuance panicked", "tenant_id", cert.TenantID, "certificate_id", cert.ID, "panic", p, "stack", string(debug.Stack()))
@@ -192,7 +251,7 @@ func (s *Service) obtainSafely(ctx context.Context, repo port.CertificateReposit
 			err = errors.New("internal error")
 		}
 	}()
-	return s.obtainLocked(ctx, repo, cert, renew)
+	return s.obtainLocked(ctx, repo, order, replaces)
 }
 
 func (s *Service) recordFailure(ctx context.Context, repo port.CertificateRepository, cert *domain.Certificate, cause error) error {
@@ -206,7 +265,9 @@ func (s *Service) recordFailure(ctx context.Context, repo port.CertificateReposi
 	return repo.SetStatus(ctx, cert.ID, domain.StatusFailed)
 }
 
-func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateRepository, cert *domain.Certificate, renew bool) error {
+// obtainLocked replaces a version, or issues without telling the CA of an older one if replaces is nil.
+func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateRepository, order Order, replaces *domain.CertificateVersion) error {
+	cert, renew := order.Certificate, replaces != nil
 	id := cert.ID
 	prev := cert.Status
 	if err := repo.SetStatus(ctx, id, domain.StatusRenewing); err != nil {
@@ -221,26 +282,25 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		Details:      map[string]string{"renew": fmt.Sprint(renew), "previous_status": string(prev)},
 	})
 
-	// Half the lock lifetime leaves room to store and deliver before the lock goes stale.
+	// Half the lock lifetime leaves room to store the result before the lock goes stale.
 	octx, cancel := context.WithTimeout(ctx, s.staleAfter()/2)
 	defer cancel()
-	issuer := s.Issuer(cert.TenantID)
 	var issued *port.IssuedCertificate
-	var err error
-	if renew {
-		issued, err = issuer.Renew(octx, cert)
-	} else {
+	issuer, err := s.Issuer(octx, order)
+	switch {
+	case err != nil:
+	case renew:
+		issued, err = issuer.RenewReplacing(octx, cert, replaces.LeafPEM)
+	default:
 		issued, err = issuer.Issue(octx, cert)
+	}
+	var leaf *x509.Certificate
+	if err == nil {
+		leaf, err = checkIssued(issued, cert.Domains, s.now())
 	}
 	if err != nil {
 		_ = s.recordFailure(ctx, repo, cert, err)
 		return err
-	}
-
-	leaf, err := x509.ParseCertificate(pemBlockDER(issued.CertificatePEM))
-	if err != nil {
-		_ = repo.SetStatus(ctx, id, domain.StatusFailed)
-		return fmt.Errorf("parse issued leaf: %w", err)
 	}
 
 	iss := &domain.CertificateVersion{
@@ -250,39 +310,22 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		LeafPEM:       issued.CertificatePEM,
 		ChainPEM:      issued.ChainPEM,
 		PrivateKeyPEM: issued.PrivateKeyPEM,
+		NewKey:        order.Key == nil,
 		ProviderKind:  cert.ProviderKind,
 		ACMEProvider:  cert.ACMEProvider,
 		CustomACMEURL: cert.CustomACMEURL,
 		ChallengeType: cert.ChallengeType,
+		CreatedAt:     s.now(),
+	}
+	if cert.IssuerID != nil {
+		// The issuer may be changed later, but its CA must still be asked when to renew this version.
+		iss.ACMEProvider, iss.CustomACMEURL = domain.ACMECustom, issued.DirectoryURL
 	}
 	if err := repo.InsertCertificateVersion(ctx, iss); err != nil {
 		_ = repo.SetStatus(ctx, id, domain.StatusFailed)
 		return err
 	}
-
-	if err := repo.SetStatus(ctx, id, domain.StatusIssued); err != nil {
-		return err
-	}
-
-	st := port.StoredCertificate{
-		CertificatePEM: issued.CertificatePEM,
-		ChainPEM:       issued.ChainPEM,
-		PrivateKeyPEM:  issued.PrivateKeyPEM,
-	}
-	for _, sink := range s.Sinks {
-		if sink == nil {
-			continue
-		}
-		if werr := sink.Write(ctx, id, st); werr != nil {
-			_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
-				Actor:        auth.Actor(ctx),
-				Action:       domain.AuditStorageWrite,
-				ResourceType: "certificate",
-				ResourceID:   id.String(),
-				Details:      map[string]string{"sink": sink.Name(), "error": werr.Error()},
-			})
-		}
-	}
+	s.announce(ctx, cert)
 
 	_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
 		Actor:        auth.Actor(ctx),
@@ -303,10 +346,30 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	return nil
 }
 
-func pemBlockDER(pemBytes []byte) []byte {
-	b, _ := pem.Decode(pemBytes)
-	if b == nil {
-		return nil
+// clockSkew is how far our clock may be behind the CA's.
+const clockSkew = time.Hour
+
+// checkIssued returns the leaf of what the CA sent if it can serve all the names now with its private key.
+// If not, it must not replace a version that can.
+func checkIssued(issued *port.IssuedCertificate, names []string, now time.Time) (*x509.Certificate, error) {
+	pair, err := tls.X509KeyPair(issued.CertificatePEM, issued.PrivateKeyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("the CA's answer is not usable: %w", err)
 	}
-	return b.Bytes
+	leaf := pair.Leaf
+	for _, name := range names {
+		// Certificates from older versions can have names in Unicode, which are ordered in this form.
+		ascii, err := idna.ToASCII(name)
+		if err != nil {
+			return nil, fmt.Errorf("name %q: %w", name, err)
+		}
+		if err := leaf.VerifyHostname(ascii); err != nil {
+			return nil, fmt.Errorf("the CA's certificate lacks a name that was ordered: %w", err)
+		}
+	}
+	if leaf.NotBefore.After(now.Add(clockSkew)) || !leaf.NotAfter.After(now) {
+		return nil, fmt.Errorf("the CA's certificate is valid from %s to %s, but it is now %s; check the clock",
+			leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339), now.Format(time.RFC3339))
+	}
+	return leaf, nil
 }

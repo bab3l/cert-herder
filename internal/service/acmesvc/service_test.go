@@ -18,7 +18,6 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
-	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
@@ -40,7 +39,7 @@ func (f *fakeIssuer) Issue(ctx context.Context, req *domain.Certificate) (*port.
 	return f.issued, nil
 }
 
-func (f *fakeIssuer) Renew(ctx context.Context, req *domain.Certificate) (*port.IssuedCertificate, error) {
+func (f *fakeIssuer) RenewReplacing(ctx context.Context, req *domain.Certificate, _ []byte) (*port.IssuedCertificate, error) {
 	return f.Issue(ctx, req)
 }
 
@@ -78,8 +77,8 @@ type testStore struct {
 	port.TenantStore
 }
 
-func perTenant(i port.Issuer) func(domain.TenantID) port.Issuer {
-	return func(domain.TenantID) port.Issuer { return i }
+func perTenant(i port.Issuer) func(context.Context, Order) (port.Issuer, error) {
+	return func(context.Context, Order) (port.Issuer, error) { return i, nil }
 }
 
 func testSQLiteStore(t *testing.T) (testStore, func()) {
@@ -218,7 +217,7 @@ func TestService_RenewACME_success(t *testing.T) {
 			PrivateKeyPEM:  keyPEM,
 		}}),
 		Audit: &audit.Logger{Repo: st},
-		Clock: clock.Real{},
+		Clock: fixedClock{t: now},
 	}
 	ctx := auth.WithActor(t.Context(), "renewal-scheduler")
 	if err := s.RenewACME(ctx, domain.DefaultTenant, id); err != nil {

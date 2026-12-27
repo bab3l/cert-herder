@@ -43,7 +43,7 @@ func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {
 func TestNewHandler_health(t *testing.T) {
 	cfg, st, cleanup := testAppDeps(t)
 	defer cleanup()
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
+	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	res, err := http.Get(srv.URL + "/health")
@@ -61,7 +61,7 @@ func TestNewHandler_acmeChallenge(t *testing.T) {
 	defer cleanup()
 	tokens := st.Tenant(domain.DefaultTenant).HTTP01Tokens()
 	_ = tokens.Put(t.Context(), "tok123", "keyauth-value")
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
+	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	res, err := http.Get(srv.URL + "/.well-known/acme-challenge/tok123")
@@ -89,7 +89,7 @@ func TestNewHandler_acmeChallenge(t *testing.T) {
 func TestNewHandler_apiRequiresKey(t *testing.T) {
 	cfg, st, cleanup := testAppDeps(t)
 	defer cleanup()
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
+	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	res, err := http.Get(srv.URL + "/api/v1/certificates")
@@ -111,7 +111,7 @@ func TestNewHandler_apiWithValidKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
+	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/certificates", nil)
@@ -141,7 +141,7 @@ func TestNewHandler_metrics(t *testing.T) {
 	if err := st.Tenant(domain.DefaultTenant).CreateCertificate(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, renewal.NewPolicy(cfg.ACME))
+	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil, renewal.NewPolicy(cfg.ACME))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	res, err := http.Get(srv.URL + "/metrics")
@@ -173,7 +173,7 @@ func TestNewHandler_loginRequiredAndLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Auth.Mode = "basic"
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil,
+	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil,
 		renewal.NewPolicy(cfg.ACME), auth.WithBasicUsers(map[string]string{"alice": string(hash)}))
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))

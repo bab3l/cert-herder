@@ -68,3 +68,18 @@ func CheckPolicy(c *Certificate, consumer *Consumer, profile *Profile) error {
 	}
 	return nil
 }
+
+// CheckIssuer reports whether the certificate can come from its issuer, given its profile. profile may be
+// nil, and issuer is nil for a certificate that names an ACME CA itself.
+func CheckIssuer(c *Certificate, profile *Profile, issuer *Issuer) error {
+	if c.ProviderKind != ProviderKindACME {
+		return nil
+	}
+	if issuer != nil && issuer.Type != IssuerACME {
+		return invalidf("issuer %s has the type %s, which is not available yet", issuer.Name, issuer.Type)
+	}
+	if profile != nil && profile.Usage == UsageClient {
+		return invalidf("profile %s is for client certificates, which ACME CAs do not issue", profile.Name)
+	}
+	return nil
+}

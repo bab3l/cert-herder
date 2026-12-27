@@ -14,6 +14,7 @@ const (
 	AuditCertCreate      AuditAction = "certificate.create"
 	AuditCertUpdate      AuditAction = "certificate.update"
 	AuditCertDelete      AuditAction = "certificate.delete"
+	AuditCertImport      AuditAction = "certificate.import"
 	AuditCertIssuance    AuditAction = "certificate.issuance"
 	AuditKeyRead         AuditAction = "certificate.private_key_read"
 	AuditRenewalStart    AuditAction = "renewal.start"
@@ -34,7 +35,10 @@ const (
 )
 
 // Well-known audit actor strings (not interactive users).
-const ActorRenewalScheduler = "renewal-scheduler"
+const (
+	ActorRenewalScheduler = "renewal-scheduler"
+	ActorDelivery         = "delivery"
+)
 
 // AuditEvent is an append-only record for compliance and operations.
 type AuditEvent struct {

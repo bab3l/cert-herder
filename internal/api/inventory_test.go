@@ -346,3 +346,74 @@ func TestAPI_privateKeyDownload(t *testing.T) {
 		t.Fatalf("audit %+v %v", events, err)
 	}
 }
+
+func TestAPI_clientProfileNeedsAnotherIssuer(t *testing.T) {
+	st := apiTestStore(t)
+	srv := serve(t, st)
+	send := func(method, path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		b, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(b)
+	}
+	create := func(path, body string) string {
+		t.Helper()
+		status, text := send("POST", path, body)
+		var out struct{ ID string }
+		if err := json.Unmarshal([]byte(text), &out); err != nil || status != http.StatusCreated {
+			t.Fatalf("%s: %d %s", path, status, text)
+		}
+		return out.ID
+	}
+	profile := create("/profiles", `{"name":"mtls","usage":"client","key_type":"ec256","name_patterns":["**"]}`)
+	issuer := create("/issuers", `{"name":"le","type":"acme","config":{"directory_url":"https://ca.test/dir"}}`)
+	manual := create("/certificates", `{"name":"m","provider_kind":"manual","domains":["a.test"],"profile_id":"`+profile+`"}`)
+	for _, tc := range [][3]string{
+		{"POST", "/certificates", `{"name":"x","provider_kind":"acme","domains":["a.test"],"issuer_id":"` + issuer + `","profile_id":"` + profile + `"}`},
+		{"POST", "/certificates", `{"name":"x","provider_kind":"acme","domains":["a.test"],"acme_provider":"letsencrypt","profile_id":"` + profile + `"}`},
+		{"PATCH", "/certificates/" + manual, `{"provider_kind":"acme","acme_provider":"letsencrypt"}`},
+	} {
+		if status, text := send(tc[0], tc[1], tc[2]); status != http.StatusBadRequest || !strings.Contains(text, "client certificates") {
+			t.Errorf("%s %s %s: %d %s", tc[0], tc[1], tc[2], status, text)
+		}
+	}
+	if status, text := send("PATCH", "/certificates/"+manual, `{"provider_kind":"acme","issuer_id":"`+issuer+`","profile_id":null}`); status != http.StatusOK {
+		t.Errorf("without the profile: %d %s", status, text)
+	}
+}
+
+func TestAPI_issuerOfManualCertificate(t *testing.T) {
+	c, _ := newClient(t)
+	issuer := c.create("/issuers", testIssuer)
+	assign := `{"issuer_id":"` + issuer + `"}`
+	path := "/certificates/" + c.create("/certificates", manualCert("m", ""))
+	expect := func(kind string, issuer any) {
+		t.Helper()
+		if o, _ := c.do("GET", path, "", 200); o["provider_kind"] != kind || o["issuer_id"] != issuer {
+			t.Errorf("provider_kind %v, issuer_id %v", o["provider_kind"], o["issuer_id"])
+		}
+	}
+	c.do("POST", "/certificates", manualCert("x", `,"issuer_id":"`+issuer+`"`), 400)
+	c.do("PATCH", path, `{"provider_kind":"manual","issuer_id":"`+issuer+`"}`, 400)
+	c.do("PATCH", path, `{"name":"m2"}`, 200)
+	c.do("PATCH", path, `{"issuer_id":null}`, 200)
+	expect("manual", nil)
+	c.do("PATCH", path, assign, 200)
+	expect("acme", issuer)
+	c.do("PATCH", path, `{"name":"m3"}`, 200)
+	expect("acme", issuer)
+	c.do("PATCH", path, `{"provider_kind":"manual"}`, 400)
+	c.do("PATCH", path, `{"provider_kind":"manual","issuer_id":null}`, 200)
+	expect("manual", nil)
+}

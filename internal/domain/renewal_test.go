@@ -84,6 +84,62 @@ func TestShouldRenewACME_lifetimeAndBackoff(t *testing.T) {
 	}
 }
 
+func TestShouldRenewACME_advice(t *testing.T) {
+	issued := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	const day = 24 * time.Hour
+	days := func(n int) *int { n *= 24 * 60 * 60; return &n }
+	for name, tc := range map[string]struct {
+		life              time.Duration // 90 days if zero
+		advice            time.Duration // age at which to renew
+		lead, profileLead *int
+		want              time.Duration // age at which it is renewed
+	}{
+		"CA's moment":                     {advice: 50 * day, want: 50 * day},
+		"a little after the default":      {advice: 63 * day, want: 63 * day},
+		"too close to expiry":             {advice: 89 * day, want: 75 * day},
+		"after expiry":                    {advice: 900 * day, want: 75 * day},
+		"short-lived":                     {life: 6 * day, advice: 6 * day, want: 5 * day},
+		"operator wants it earlier":       {advice: 63 * day, lead: days(40), want: 50 * day},
+		"operator allows later":           {advice: 50 * day, lead: days(5), want: 50 * day},
+		"operator's lead is the limit":    {advice: 89 * day, lead: days(5), want: 85 * day},
+		"profile":                         {advice: 63 * day, profileLead: days(40), want: 50 * day},
+		"certificate before profile":      {advice: 63 * day, lead: days(35), profileLead: days(40), want: 55 * day},
+		"at once":                         {advice: -day, want: day},
+		"at once, short-lived":            {life: 3 * time.Hour, advice: -day, want: time.Hour},
+		"unreasonable lead is not obeyed": {advice: 70 * day, lead: days(100), want: 60 * day},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.life == 0 {
+				tc.life = 90 * day
+			}
+			advice := issued.Add(tc.advice)
+			r := RenewalCandidate{
+				NotBefore: issued, NotAfter: issued.Add(tc.life), RenewAfter: &advice,
+				VersionProvider: ACMELetsEncrypt, VersionCreatedAt: issued, RenewalLeadSeconds: tc.lead, ProfileLeadSeconds: tc.profileLead,
+			}
+			at := issued.Add(tc.want)
+			for now, want := range map[time.Time]bool{at.Add(-time.Second): false, at: true} {
+				if got := ShouldRenewACME(r, now, 30*day, now); got != want {
+					t.Errorf("due at %s: %v", now.Sub(issued), got)
+				}
+			}
+		})
+	}
+	lead := days(40)
+	r := RenewalCandidate{NotBefore: issued, NotAfter: issued.Add(90 * day), ProfileLeadSeconds: lead}
+	if now := issued.Add(50 * day); !ShouldRenewACME(r, now, 30*day, now) || ShouldRenewACME(r, now.Add(-1), 30*day, now) {
+		t.Error("the profile's lead does not apply without advice")
+	}
+}
+
+func TestShouldRenewACME_failedWithConfiguredIssuer(t *testing.T) {
+	now, id := time.Now(), uuid.New()
+	r := RenewalCandidate{Status: StatusFailed, NotBefore: now.Add(-time.Hour), NotAfter: now, IssuerID: &id}
+	if !ShouldRenewACME(r, now, time.Hour, now) {
+		t.Error("never tried again because it names no built-in provider")
+	}
+}
+
 func TestRenewalRetryDelay(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -106,6 +162,44 @@ func TestRenewalRetryDelay(t *testing.T) {
 		}
 		if got := RenewalRetryDelay(tc.failures, now, notAfter); got != tc.want {
 			t.Errorf("%d failures, %v left: got %v want %v", tc.failures, tc.left, got, tc.want)
+		}
+	}
+}
+
+// However a new version comes to be due at once, it is not replaced before it reaches a minimum age.
+func TestShouldRenewACME_minimumAge(t *testing.T) {
+	ordered := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	const day = 24 * time.Hour
+	lead := int((90*day - 30*time.Minute).Seconds())
+	past := ordered.Add(-100 * day)
+	for name, tc := range map[string]struct {
+		backdated, left time.Duration
+		advice          *time.Time
+		lead            *int
+		want            time.Duration // age at which it is renewed
+	}{
+		"lead almost the lifetime":  {backdated: time.Hour, left: 90*day - time.Hour, lead: &lead, want: day},
+		"advice always in the past": {backdated: 25 * time.Hour, left: 65 * day, advice: &past, want: day},
+		"short and backdated":       {backdated: 45 * time.Minute, left: 15 * time.Minute, want: 15 * time.Minute},
+		"clock 70 days ahead":       {backdated: 70 * day, left: 20 * day, want: day},
+		"expired on arrival":        {backdated: 91 * day, left: -day, want: 15 * time.Minute},
+		"a third of what was left":  {backdated: 10 * day, left: 30 * time.Hour, want: 10 * time.Hour},
+	} {
+		r := RenewalCandidate{
+			ACMEProvider: ACMELetsEncrypt, VersionProvider: ACMELetsEncrypt, VersionCreatedAt: ordered,
+			NotBefore: ordered.Add(-tc.backdated), NotAfter: ordered.Add(tc.left), RenewAfter: tc.advice, RenewalLeadSeconds: tc.lead,
+		}
+		due := func(age time.Duration) bool { return ShouldRenewACME(r, ordered.Add(age), 30*day, ordered) }
+		if due(tc.want-time.Second) || !due(tc.want) {
+			t.Errorf("%s: not renewed at the age of %s", name, tc.want)
+		}
+		r.VersionProvider = ""
+		if !due(0) {
+			t.Errorf("%s: an imported version had to wait", name)
+		}
+		r.VersionProvider, r.VersionCreatedAt = ACMELetsEncrypt, ordered.Add(70*day)
+		if !due(0) {
+			t.Errorf("%s: a version stored while the clock was ahead had to wait", name)
 		}
 	}
 }

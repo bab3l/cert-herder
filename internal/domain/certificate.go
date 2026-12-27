@@ -123,6 +123,9 @@ type CertificateVersion struct {
 	// PrivateKeyPEM is only for storing a new version. Reading it back is a separate, deliberate call.
 	PrivateKeyPEM []byte
 	HasPrivateKey bool
+	// NewKey is only for storing a version whose private key was made for it, and so is not exposed. The
+	// certificate's KeyExposed is cleared together with storing it.
+	NewKey bool
 	// Fingerprint is the lower-case hex SHA-256 of the leaf's DER bytes, and Serial its lower-case hex
 	// serial number. The store fills them in.
 	Fingerprint string
@@ -130,19 +133,14 @@ type CertificateVersion struct {
 	// Sequence numbers the versions of one certificate from 1. The store assigns it.
 	Sequence int64
 	// RenewAfter is when the CA suggests renewing (ARI), if it does.
-	RenewAfter    *time.Time
+	RenewAfter *time.Time
+	// RenewCheckAt is when to ask the CA again. Nil means it was never asked.
+	RenewCheckAt  *time.Time
 	ProviderKind  ProviderKind
 	ACMEProvider  ACMEProviderName
 	CustomACMEURL string
 	ChallengeType ChallengeType
 	CreatedAt     time.Time
-}
-
-// ManualCertArtifacts holds PEM material managed outside ACME.
-type ManualCertArtifacts struct {
-	CertificatePEM []byte
-	ChainPEM       []byte
-	PrivateKeyPEM  []byte
 }
 
 // CSRBundle is generated for manual submission to an external CA.

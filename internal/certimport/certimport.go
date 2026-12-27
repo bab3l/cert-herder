@@ -17,7 +17,12 @@
 // authentication. RSA and ECDSA certificates are kept apart because servers use both at
 // once. Among versions:
 //
-//   - A valid certificate supersedes every expired one.
+//   - One supersedes the other only if both come from the same CA: their issuers have the
+//     same organisation and country, and both or neither have a word such as "staging" or
+//     "test" in their name. Issuers without an organisation must be equal. Self-signed
+//     certificates are never the same CA as others. These are only names, which anybody
+//     can put in a certificate.
+//   - A valid certificate supersedes an expired one.
 //   - Between two valid or two expired ones, the newer supersedes the older, by start and
 //     then by end of validity, unless only the older has its private key or only the
 //     older allows client authentication.
@@ -33,17 +38,18 @@
 // takes one key with its certificates, or a Java trust store. Old encrypted PEM keys
 // are opened by crypto/x509. Encrypted PKCS#8 keys are only reported.
 //
-// # Remaining risk with PKCS#12
+// # Hostile PKCS#12 files
 //
 // A PKCS#12 file says how often the password is to be hashed, and go-pkcs12 obeys
 // without a limit and cannot be interrupted. [Limits.KDFIterations] refuses files whose
 // visible counts are too high. But a key may be wrapped in a second layer of encryption,
-// where its count cannot be seen beforehand. Somebody who can upload a file with a
-// password of their own choice can so occupy one CPU core until the process restarts.
-// To limit the damage, one PKCS#12 file is decoded at a time in the whole process.
-// Callers still return when their ctx ends, but until that decoding is done no other
-// PKCS#12 file can be opened. Give ctx a deadline, and accept PKCS#12 uploads only from
-// people you trust with that.
+// where its count cannot be seen beforehand. So decode files from others in a process
+// that can be killed: set [Options.PFXProcess], for which package pfxproc has an
+// implementation.
+//
+// Without it, PKCS#12 files are decoded in this process, one at a time. Callers still
+// return when their ctx ends, but a hostile file then occupies a CPU core and keeps
+// every other PKCS#12 file waiting until the process ends.
 package certimport
 
 import (
@@ -53,7 +59,7 @@ import (
 	"time"
 )
 
-// ErrTooLarge is returned by [Parse] when there are too many inputs or one is too big.
+// ErrTooLarge is returned when there are too many inputs or passwords, or one input is too big.
 var ErrTooLarge = errors.New("import input is too large")
 
 const (
@@ -100,11 +106,14 @@ type Options struct {
 	Now         time.Time     // default: the current time
 	ExpiresSoon time.Duration // default: 30 days
 	Limits      Limits
+
+	// PFXProcess opens PKCS#12 files in another process. See the package documentation.
+	PFXProcess PFXProcess
 }
 
 func (o Options) withDefaults(files int, iterations int64) (Options, error) {
 	if n := len(o.Passwords.all()); n > maxPasswords {
-		return o, fmt.Errorf("%d passwords given, at most %d are allowed", n, maxPasswords)
+		return o, fmt.Errorf("%w: %d passwords, at most %d are allowed", ErrTooLarge, n, maxPasswords)
 	}
 	if o.Now.IsZero() {
 		o.Now = time.Now()

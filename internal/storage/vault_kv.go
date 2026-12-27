@@ -119,7 +119,7 @@ func (v *VaultKV) deliver(ctx context.Context, req port.DeliveryRequest) (port.D
 		if written.Version == 0 {
 			return port.DeliveryState{}, errors.New("unexpected response to the write")
 		}
-		return port.DeliveryState{Fingerprint: req.Fingerprint, Revision: strconv.Itoa(written.Version)}, nil
+		return port.DeliveryState{Fingerprint: req.Fingerprint, Revision: strconv.Itoa(written.Version), Written: true}, nil
 	}
 	return port.DeliveryState{}, errors.New("the entry kept changing during the delivery")
 }
@@ -243,6 +243,9 @@ func mayReplace(held, want kvEntry) error {
 		return fmt.Errorf("the entry is another version, %s, with the same sequence %d: %w", held.VersionID, held.Sequence, port.ErrRejected)
 	case held.Sequence > want.Sequence:
 		return fmt.Errorf("sequence %d, delivering %d: %w", held.Sequence, want.Sequence, ErrSuperseded)
+	case held.PrivateKey != nil && *held.PrivateKey != "" && *want.PrivateKey == "":
+		// Consumers that load the pair would break, while the old one still works.
+		return fmt.Errorf("this version has no private key and would replace one that has; delete the entry to deliver it without: %w", port.ErrRejected)
 	}
 	return nil
 }

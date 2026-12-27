@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	"github.com/cert-herder/cert-herder/internal/storage"
 )
 
@@ -34,6 +36,14 @@ type resource[T, In any] struct {
 	meta func(*T) (id uuid.UUID, name string, created, updated time.Time)
 	// secrets is nil if the object has none.
 	secrets func(*T) domain.Secrets
+	// mayWrite, if set, can refuse to create or change an object.
+	mayWrite func(*call) error
+	// param is the path parameter with the object's ID, or empty for "id".
+	param string
+	// updated, if set, runs after an update was stored.
+	updated func(*Handlers)
+	// loginErrors, if set, returns a function that says why an object's credentials were refused, or "".
+	loginErrors func(context.Context, port.TenantStore) (func(*T) string, error)
 }
 
 type inventoryDTO[In any] struct {
@@ -41,6 +51,7 @@ type inventoryDTO[In any] struct {
 	Settings In     `json:"-"`
 	// SecretsSet says which secrets are stored; their values are never returned.
 	SecretsSet map[string]bool `json:"secrets_set,omitempty"`
+	LoginError string          `json:"login_error,omitempty"`
 	CreatedAt  string          `json:"created_at"`
 	UpdatedAt  string          `json:"updated_at"`
 }
@@ -84,16 +95,36 @@ func (rs *resource[T, In]) dto(v *T) (inventoryDTO[In], error) {
 	return d, err
 }
 
+// dtos is for all objects of a response, so that what they share is loaded once.
+func (rs *resource[T, In]) dtos(c *call, list []T) ([]inventoryDTO[In], error) {
+	loginError := func(*T) string { return "" }
+	if rs.loginErrors != nil && len(list) > 0 {
+		var err error
+		if loginError, err = rs.loginErrors(c.Context(), c.store); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]inventoryDTO[In], len(list))
+	for i := range list {
+		var err error
+		if out[i], err = rs.dto(&list[i]); err != nil {
+			return nil, err
+		}
+		out[i].LoginError = loginError(&list[i])
+	}
+	return out, nil
+}
+
 func (rs *resource[T, In]) send(c *call, status int, v *T) error {
-	d, err := rs.dto(v)
+	d, err := rs.dtos(c, []T{*v})
 	if err != nil {
 		return err
 	}
-	return c.json(status, d)
+	return c.json(status, d[0])
 }
 
 func (rs *resource[T, In]) find(c *call) (*T, error) {
-	id, err := c.id("id")
+	id, err := c.id(cmp.Or(rs.param, "id"))
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +137,17 @@ func (rs *resource[T, In]) find(c *call) (*T, error) {
 
 func (rs *resource[T, In]) log(h *Handlers, c *call, action string, v *T) {
 	id, name, _, _ := rs.meta(v)
-	_ = h.audit(c, domain.AuditAction(rs.kind+"."+action), rs.kind, id.String(), map[string]string{"name": name})
+	details := map[string]string{"name": name}
+	if c.onBehalfOf != "" {
+		_ = h.Audit.Log(c.Context(), c.onBehalfOf, domain.AuditEvent{
+			Actor: c.caller.Actor, Action: domain.AuditAction(rs.kind + "." + action), ResourceType: rs.kind, ResourceID: id.String(), Details: details,
+		})
+		if c.onBehalfOf == c.caller.TenantID {
+			return
+		}
+		details = map[string]string{"name": name, "tenant_id": string(c.onBehalfOf)}
+	}
+	_ = h.audit(c, domain.AuditAction(rs.kind+"."+action), rs.kind, id.String(), details)
 }
 
 func (rs *resource[T, In]) handleList(c *call) error {
@@ -114,11 +155,9 @@ func (rs *resource[T, In]) handleList(c *call) error {
 	if err != nil {
 		return err
 	}
-	out := make([]inventoryDTO[In], len(list))
-	for i := range list {
-		if out[i], err = rs.dto(&list[i]); err != nil {
-			return err
-		}
+	out, err := rs.dtos(c, list)
+	if err != nil {
+		return err
 	}
 	return c.json(http.StatusOK, out)
 }
@@ -134,6 +173,11 @@ func (rs *resource[T, In]) handleGet(c *call) error {
 func (rs *resource[T, In]) handleCreate(h *Handlers, c *call) error {
 	var in In
 	var v T
+	if rs.mayWrite != nil {
+		if err := rs.mayWrite(c); err != nil {
+			return err
+		}
+	}
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -149,6 +193,9 @@ func (rs *resource[T, In]) handleCreate(h *Handlers, c *call) error {
 
 func (rs *resource[T, In]) handleUpdate(h *Handlers, c *call) error {
 	v, err := rs.find(c)
+	if err == nil && rs.mayWrite != nil {
+		err = rs.mayWrite(c)
+	}
 	if err != nil {
 		return err
 	}
@@ -166,6 +213,9 @@ func (rs *resource[T, In]) handleUpdate(h *Handlers, c *call) error {
 		return err
 	}
 	rs.log(h, c, "update", v)
+	if rs.updated != nil {
+		rs.updated(h)
+	}
 	return rs.send(c, http.StatusOK, v)
 }
 
@@ -346,7 +396,9 @@ var destinations = &resource[domain.Destination, destinationInput]{
 	meta: func(d *domain.Destination) (uuid.UUID, string, time.Time, time.Time) {
 		return d.ID, d.Name, d.CreatedAt, d.UpdatedAt
 	},
-	secrets: func(d *domain.Destination) domain.Secrets { return d.Secrets },
+	secrets:     func(d *domain.Destination) domain.Secrets { return d.Secrets },
+	updated:     func(h *Handlers) { h.Delivery.DestinationChanged() },
+	loginErrors: delivery.LoginErrors,
 }
 
 type zoneInput struct {
@@ -358,7 +410,7 @@ type zoneInput struct {
 }
 
 var zones = &resource[domain.DNSZone, zoneInput]{
-	kind: "dns_zone",
+	kind: "dns_zone", mayWrite: ownZonesOnly,
 	list: port.TenantStore.ListDNSZones, get: port.TenantStore.GetDNSZone,
 	create: port.TenantStore.CreateDNSZone, update: port.TenantStore.UpdateDNSZone, remove: port.TenantStore.DeleteDNSZone,
 	input: func(z *domain.DNSZone) (zoneInput, error) {

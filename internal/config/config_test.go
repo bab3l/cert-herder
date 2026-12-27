@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -129,5 +130,13 @@ func TestLoad_AuthRules(t *testing.T) {
 				t.Fatalf("port %d", c.Auth.LDAPPort)
 			}
 		})
+	}
+}
+
+func TestLoad_StaleAfterTooShort(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
+	t.Setenv("CERT_HERDER_RENEWAL_STALE_AFTER", "0s")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "STALE_AFTER") {
+		t.Fatalf("got %v", err)
 	}
 }

@@ -49,7 +49,9 @@ type certificateDTO struct {
 	UpdatedAt  string `json:"updated_at"`
 	// DeliveryPaths says where the certificate goes, by destination ID.
 	DeliveryPaths map[string]string `json:"delivery_paths,omitempty"`
-	LatestVersion *versionDTO       `json:"latest_version,omitempty"`
+	// DeliveryState sums up where the current version is; empty without destinations.
+	DeliveryState string      `json:"delivery_state,omitempty"`
+	LatestVersion *versionDTO `json:"latest_version,omitempty"`
 }
 
 type versionDTO struct {
@@ -144,6 +146,14 @@ func (c *call) pathCertificate() (*domain.Certificate, error) {
 	return c.certificate(id)
 }
 
+// checkKind refuses an issuer that would never be used.
+func (in *certificateInput) checkKind() error {
+	if in.ProviderKind == string(domain.ProviderKindManual) && in.IssuerID != nil {
+		return domain.InvalidError("a certificate with an issuer_id cannot have the provider_kind manual")
+	}
+	return nil
+}
+
 // apply checks the input and copies it to the certificate, which is new if it has no ID.
 func (h *Handlers) apply(c *call, in certificateInput, cert *domain.Certificate) error {
 	in.Name = strings.TrimSpace(in.Name)
@@ -153,7 +163,8 @@ func (h *Handlers) apply(c *call, in certificateInput, cert *domain.Certificate)
 			return err
 		}
 	}
-	policy := !sameID(in.ConsumerID, cert.ConsumerID) || !sameID(in.ProfileID, cert.ProfileID) || !sameID(in.IssuerID, cert.IssuerID)
+	policy := !sameID(in.ConsumerID, cert.ConsumerID) || !sameID(in.ProfileID, cert.ProfileID) || !sameID(in.IssuerID, cert.IssuerID) ||
+		in.ProviderKind != string(cert.ProviderKind)
 	if cert.ID == uuid.Nil || !slices.Equal(in.Domains, cert.Domains) {
 		var err error
 		if domains, err = domain.NormalizeNames(in.Domains); err != nil {
@@ -251,12 +262,23 @@ func (h *Handlers) listCertificates(c *call) error {
 		return err
 	}
 	list = slices.DeleteFunc(list, func(cert domain.Certificate) bool { return !c.sees(&cert) })
-	return c.json(http.StatusOK, mapSlice(list, toDTO))
+	states, err := c.deliveryStates(nil)
+	if err != nil {
+		return err
+	}
+	return c.json(http.StatusOK, mapSlice(list, func(cert domain.Certificate) certificateDTO {
+		dto := toDTO(cert)
+		dto.DeliveryState = states[cert.ID]
+		return dto
+	}))
 }
 
 func (h *Handlers) createCertificate(c *call) error {
 	in := certificateInput{RenewalEnabled: true}
 	if err := c.decode(&in); err != nil {
+		return err
+	}
+	if err := in.checkKind(); err != nil {
 		return err
 	}
 	cert := domain.Certificate{Status: domain.StatusDraft}
@@ -267,7 +289,7 @@ func (h *Handlers) createCertificate(c *call) error {
 		return err
 	}
 	_ = h.audit(c, domain.AuditCertCreate, resourceCertificate, cert.ID.String(), certificateDetails(&cert))
-	return c.json(http.StatusCreated, toDTO(cert))
+	return c.certificateJSON(http.StatusCreated, cert)
 }
 
 func certificateDetails(cert *domain.Certificate) map[string]string {
@@ -284,6 +306,11 @@ func (h *Handlers) getCertificate(c *call) error {
 		return err
 	}
 	dto := toDTO(*cert)
+	states, err := c.deliveryStates(&cert.ID)
+	if err != nil {
+		return err
+	}
+	dto.DeliveryState = states[cert.ID]
 	v, err := c.store.GetLatestVersion(c.Context(), cert.ID)
 	if err != nil {
 		return err
@@ -302,8 +329,25 @@ func (h *Handlers) patchCertificate(c *call) error {
 	}
 	in := toInput(*cert)
 	in.Metadata = nil // JSON would be merged into an existing map
+	absent := uuid.New()
+	kept := absent
+	in.ProviderKind, in.IssuerID = "", &kept // to see whether they are given
 	if err := c.decode(&in); err != nil {
 		return err
+	}
+	issuerGiven := in.IssuerID == nil || *in.IssuerID != absent
+	if !issuerGiven {
+		in.IssuerID = clonePtr(cert.IssuerID)
+	}
+	switch {
+	case in.ProviderKind != "":
+		if err := in.checkKind(); err != nil {
+			return err
+		}
+	case issuerGiven && in.IssuerID != nil:
+		in.ProviderKind = string(domain.ProviderKindACME)
+	default:
+		in.ProviderKind = string(cert.ProviderKind)
 	}
 	if in.Metadata == nil {
 		in.Metadata = cert.Metadata
@@ -315,7 +359,8 @@ func (h *Handlers) patchCertificate(c *call) error {
 		return err
 	}
 	_ = h.audit(c, domain.AuditCertUpdate, resourceCertificate, cert.ID.String(), certificateDetails(cert))
-	return c.json(http.StatusOK, toDTO(*cert))
+	h.hintDelivery(c, cert.ID)
+	return c.certificateJSON(http.StatusOK, *cert)
 }
 
 func (h *Handlers) deleteCertificate(c *call) error {
@@ -368,14 +413,14 @@ func (h *Handlers) listVersions(c *call) error {
 	return c.json(http.StatusOK, mapSlice(list, toVersionDTO))
 }
 
-// pathVersion returns the version named in the path, which may be "latest".
+// pathVersion returns the version named in the path, which may be "current" or "latest".
 func (c *call) pathVersion() (*domain.CertificateVersion, error) {
 	cert, err := c.pathCertificate()
 	if err != nil {
 		return nil, err
 	}
 	var v *domain.CertificateVersion
-	if chi.URLParam(c.Request, "version_id") == "latest" {
+	if name := chi.URLParam(c.Request, "version_id"); name == "current" || name == "latest" {
 		v, err = c.store.GetLatestVersion(c.Context(), cert.ID)
 	} else {
 		id, perr := c.id("version_id")
@@ -416,43 +461,16 @@ func (h *Handlers) getPrivateKey(c *call) error {
 	if err := h.audit(c, domain.AuditKeyRead, resourceCertificate, v.CertificateID.String(), map[string]string{"version_id": v.ID.String()}); err != nil {
 		return err
 	}
+	// The current version can change between two requests. This says to which one the key belongs.
+	c.w.Header().Set("X-Certificate-Version", v.ID.String())
 	return c.pem(key)
-}
-
-type deliveryDTO struct {
-	ID            string  `json:"id"`
-	VersionID     string  `json:"version_id"`
-	DestinationID string  `json:"destination_id"`
-	State         string  `json:"state"`
-	Revision      string  `json:"revision,omitempty"`
-	LastError     string  `json:"last_error,omitempty"`
-	DeliveredAt   *string `json:"delivered_at,omitempty"`
-	CreatedAt     string  `json:"created_at"`
-	UpdatedAt     string  `json:"updated_at"`
-}
-
-func (h *Handlers) listDeliveries(c *call) error {
-	cert, err := c.pathCertificate()
-	if err != nil {
-		return err
-	}
-	list, err := c.store.ListDeliveries(c.Context(), cert.ID)
-	if err != nil {
-		return err
-	}
-	return c.json(http.StatusOK, mapSlice(list, func(d domain.Delivery) deliveryDTO {
-		return deliveryDTO{
-			ID: d.ID.String(), VersionID: d.VersionID.String(), DestinationID: d.DestinationID.String(), State: string(d.State),
-			Revision: d.Revision, LastError: d.LastError, DeliveredAt: formatTimePtr(d.DeliveredAt),
-			CreatedAt: formatTime(d.CreatedAt), UpdatedAt: formatTime(d.UpdatedAt),
-		}
-	}))
 }
 
 type jobDTO struct {
 	ID            string `json:"id"`
 	Kind          string `json:"kind"`
 	CertificateID string `json:"certificate_id"`
+	DestinationID string `json:"destination_id,omitempty"`
 	State         string `json:"state"`
 	Attempts      int    `json:"attempts"`
 	MaxAttempts   int    `json:"max_attempts"`
@@ -465,8 +483,12 @@ type jobDTO struct {
 }
 
 func toJobDTO(j domain.Job) jobDTO {
+	var destination string
+	if j.TargetID != nil {
+		destination = j.TargetID.String()
+	}
 	d := jobDTO{
-		ID: j.ID.String(), Kind: string(j.Kind), CertificateID: j.SubjectID.String(), State: string(j.State),
+		ID: j.ID.String(), Kind: string(j.Kind), CertificateID: j.SubjectID.String(), DestinationID: destination, State: string(j.State),
 		Attempts: j.Attempts, MaxAttempts: j.MaxAttempts, LastError: j.LastError, RequestedBy: j.RequestedBy,
 		CreatedAt: formatTime(j.CreatedAt), UpdatedAt: formatTime(j.UpdatedAt),
 	}
@@ -507,7 +529,7 @@ func (h *Handlers) getJob(c *call) error {
 	if err != nil {
 		return err
 	}
-	if j == nil {
+	if j == nil || j.Kind == domain.JobDestinationLogin { // which is about no certificate
 		return apierr.ErrNotFound
 	}
 	if c.caller.Role == domain.RoleConsumer {

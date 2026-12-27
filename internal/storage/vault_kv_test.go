@@ -80,6 +80,8 @@ type fakeKV struct {
 	secrets map[string]*fakeSecret
 	writes  int
 	mount   map[string]any
+	// noMountList makes the server answer 404 when asked for all mounts.
+	noMountList bool
 	// fail, if set, may answer a request in place of the mount.
 	fail func(w http.ResponseWriter, r *http.Request) bool
 	// beforeWrite runs before a write is checked, to simulate another writer.
@@ -124,6 +126,10 @@ func (f *fakeKV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/v1/auth/token/lookup-self" {
 		reply(200, map[string]any{"data": map[string]any{"ttl": 0}})
+		return
+	}
+	if r.URL.Path == "/v1/sys/internal/ui/mounts" && !f.noMountList {
+		reply(200, map[string]any{"data": map[string]any{}})
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/sys/internal/ui/mounts/kv/data/") {
@@ -193,6 +199,7 @@ func mustDeliver(t *testing.T, d *VaultKV, req port.DeliveryRequest, revision st
 	if err != nil {
 		t.Fatal(err)
 	}
+	got.Written = false
 	if want := (port.DeliveryState{Fingerprint: req.Fingerprint, Revision: revision}); got != want {
 		t.Fatalf("deliver: got %+v, want %+v", got, want)
 	}
@@ -294,6 +301,33 @@ func TestVaultKV_RepairsTampering(t *testing.T) {
 	f.put("certs/app", bad)
 	next := testDelivery(t, v1.CertificateID, 2)
 	mustDeliver(t, d, next, itoa(revision+2))
+}
+
+func TestVaultKV_WithoutPrivateKey(t *testing.T) {
+	f, d := newFakeKV(t)
+	id := uuid.New()
+	v1, v2, v3 := testDelivery(t, id, 1), testDelivery(t, id, 2), testDelivery(t, id, 3)
+	v1.Certificate.PrivateKeyPEM, v3.Certificate.PrivateKeyPEM = nil, nil
+	mustDeliver(t, d, v1, "1")
+	if key := f.entry("certs/app")["private_key"]; key != "" {
+		t.Fatalf("private_key %v", key)
+	}
+	mustDeliver(t, d, v2, "2")
+	// A working pair is not replaced by a certificate that nobody can use without its key.
+	if _, err := d.Deliver(context.Background(), v3); !errors.Is(err, port.ErrRejected) || errors.Is(err, ErrSuperseded) {
+		t.Fatalf("got %v", err)
+	}
+	wantState(t, d, v2.Fingerprint, "2")
+}
+
+func TestVaultKV_SaysWhetherItWrote(t *testing.T) {
+	_, d := newFakeKV(t)
+	req := testDelivery(t, uuid.New(), 1)
+	for _, want := range []bool{true, false} {
+		if got, err := d.Deliver(context.Background(), req); err != nil || got.Written != want {
+			t.Errorf("got %+v %v", got, err)
+		}
+	}
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
@@ -504,6 +538,7 @@ func TestVaultKV_ServerErrors(t *testing.T) {
 	}{{403, true}, {429, false}, {500, false}, {503, false}} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			f, d := newFakeKV(t)
+			f.noMountList = method == http.MethodGet
 			req := testDelivery(t, uuid.New(), 1)
 			f.fail = func(w http.ResponseWriter, r *http.Request) bool {
 				if r.Method != method || !strings.HasPrefix(r.URL.Path, "/v1/kv/") {

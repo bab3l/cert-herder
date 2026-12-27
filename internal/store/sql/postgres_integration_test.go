@@ -43,6 +43,7 @@ func TestIntegration_Postgres_MigrateAndCertificate(t *testing.T) {
 		t.Fatalf("get: %v %+v", err, got)
 	}
 	checkRenewalLock(t, s)
+	checkRenewalCandidates(t, s)
 }
 
 // privateSchema returns a connection to an empty schema, separate from other tests' data.
@@ -81,6 +82,60 @@ func TestIntegration_Postgres_Jobs(t *testing.T) {
 	checkJobs(t, newTestStore(db, dialectPostgres))
 }
 
+func TestIntegration_Postgres_LoginErrorEnds(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkLoginErrorEnds(t, newTestStore(db, dialectPostgres))
+}
+
+func TestIntegration_Postgres_Deliveries(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestStore(db, dialectPostgres)
+	checkDeliveries(t, s)
+	checkLoginAttempts(t, s)
+
+	// Deliveries of two versions of a certificate take turns, or neither would see that it replaces the other.
+	c := &domain.Certificate{Name: "locked", ProviderKind: domain.ProviderKindManual, Domains: []string{"x.test"}, Status: domain.StatusIssued}
+	d := &domain.Destination{Name: "locked", Type: domain.DestinationVaultKV, Config: []byte(`{}`)}
+	v := &domain.CertificateVersion{}
+	if err := errors.Join(s.CreateCertificate(t.Context(), c), s.CreateDestination(t.Context(), d)); err != nil {
+		t.Fatal(err)
+	}
+	v.CertificateID = c.ID
+	if err := s.InsertCertificateVersion(t.Context(), v); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec("UPDATE certificates SET name = name WHERE id = $1", c.ID.String()); err != nil {
+		t.Fatal(err)
+	}
+	saved := make(chan error, 1)
+	go func() {
+		saved <- s.SaveDelivery(context.WithoutCancel(t.Context()), &domain.Delivery{VersionID: v.ID, DestinationID: d.ID, State: domain.DeliveryDelivered})
+	}()
+	select {
+	case err := <-saved:
+		t.Errorf("did not wait for the other delivery: %v", err)
+		return
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-saved; err != nil {
+		t.Error(err)
+	}
+}
+
 func TestIntegration_Postgres_Upgrade(t *testing.T) {
 	checkUpgrade(t, privateSchema(t), dialectPostgres)
 }
@@ -95,6 +150,7 @@ func TestIntegration_Postgres_CrossTenant(t *testing.T) {
 	checkInventory(t, s)
 	checkDamagedRow(t, s)
 	checkPathRace(t, s)
+	checkImports(t, s)
 }
 
 func TestIntegration_Postgres_Orphans(t *testing.T) {

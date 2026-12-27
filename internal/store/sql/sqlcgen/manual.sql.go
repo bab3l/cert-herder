@@ -31,29 +31,6 @@ func (q *Queries) GetManualCSR(ctx context.Context, arg GetManualCSRParams) (Man
 	return i, err
 }
 
-const getManualCert = `-- name: GetManualCert :one
-SELECT tenant_id, certificate_id, cert_pem, chain_pem, key_pem, updated_at FROM manual_certs WHERE tenant_id = ?1 AND certificate_id = ?2
-`
-
-type GetManualCertParams struct {
-	TenantID      string
-	CertificateID string
-}
-
-func (q *Queries) GetManualCert(ctx context.Context, arg GetManualCertParams) (ManualCert, error) {
-	row := q.db.QueryRowContext(ctx, getManualCert, arg.TenantID, arg.CertificateID)
-	var i ManualCert
-	err := row.Scan(
-		&i.TenantID,
-		&i.CertificateID,
-		&i.CertPem,
-		&i.ChainPem,
-		&i.KeyPem,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const upsertManualCSR = `-- name: UpsertManualCSR :exec
 INSERT INTO manual_csrs (tenant_id, certificate_id, csr_pem, private_key_pem, updated_at)
 VALUES (?1, ?2, ?3, ?4, ?5)
@@ -77,37 +54,6 @@ func (q *Queries) UpsertManualCSR(ctx context.Context, arg UpsertManualCSRParams
 		arg.CertificateID,
 		arg.CsrPem,
 		arg.PrivateKeyPem,
-		arg.UpdatedAt,
-	)
-	return err
-}
-
-const upsertManualCert = `-- name: UpsertManualCert :exec
-INSERT INTO manual_certs (tenant_id, certificate_id, cert_pem, chain_pem, key_pem, updated_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-ON CONFLICT (tenant_id, certificate_id) DO UPDATE SET
-    cert_pem = excluded.cert_pem,
-    chain_pem = excluded.chain_pem,
-    key_pem = excluded.key_pem,
-    updated_at = excluded.updated_at
-`
-
-type UpsertManualCertParams struct {
-	TenantID      string
-	CertificateID string
-	CertPem       string
-	ChainPem      string
-	KeyPem        string
-	UpdatedAt     string
-}
-
-func (q *Queries) UpsertManualCert(ctx context.Context, arg UpsertManualCertParams) error {
-	_, err := q.db.ExecContext(ctx, upsertManualCert,
-		arg.TenantID,
-		arg.CertificateID,
-		arg.CertPem,
-		arg.ChainPem,
-		arg.KeyPem,
 		arg.UpdatedAt,
 	)
 	return err

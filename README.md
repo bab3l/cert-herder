@@ -1,8 +1,8 @@
 # cert-herder
 
-Issues, renews and will deliver TLS certificates. Early development: see
-[ROADMAP.md](ROADMAP.md) for what works. HTTP-01 is currently the only usable validation method,
-and issued certificates are not yet delivered anywhere.
+Issues and renews TLS certificates and delivers them to HashiCorp Vault or OpenBao. Early development: see
+[ROADMAP.md](ROADMAP.md) for what works. Names are validated with DNS-01 through
+Route 53, or with HTTP-01.
 
 ## Run it locally
 
@@ -50,6 +50,29 @@ a stop timeout of a minute (`docker stop -t 60`, or `stop_grace_period: 1m` in C
 job interrupted by a restart is picked up again. Posting again while a job waits for a retry runs
 it immediately.
 
+## Importing
+
+`cert-herder-cli` imports a directory of PEM and PFX files, such as the Git repository that
+cert-herder is to replace. See [docs/import.md](docs/import.md). It is in the container image, at
+`/usr/local/bin/cert-herder-cli`.
+
+For a certificate that you request from a CA yourself, create it with `provider_kind` `manual`, get
+a CSR from `POST /api/v1/certificates/{id}/csr`, and upload the result to
+`POST /api/v1/certificates/{id}/versions`. The key made with the CSR is added to it.
+
+## Delivery and download
+
+Create a destination with `POST /api/v1/destinations` and name it in a certificate's
+`destination_ids`. Every version is then delivered there, and entries that are missing or were changed
+are repaired. [docs/vault.md](docs/vault.md) describes the setup and what happens after errors.
+
+A certificate can also be downloaded, for example with a `consumer` key:
+
+1. `GET /api/v1/certificates/{id}/versions/current` returns the certificate, its chain and the
+   version's `id`.
+2. `GET /api/v1/certificates/{id}/versions/{version_id}/private-key`, with that `id`, returns the key
+   that belongs to it, even if the certificate was renewed in between.
+
 ## Access
 
 Each API key has a role:
@@ -64,8 +87,19 @@ Each API key has a role:
 Create keys in the web interface, or a consumer's key with `POST /api/v1/credentials`. Everyone who
 can log in to the web interface is an administrator. Every private key download is audited.
 
-The API also manages consumers, profiles, issuers, DNS zones and destinations. Issuing does not use
-them yet, apart from the names a consumer or profile permits.
+## Issuers, profiles and DNS zones
+
+A certificate either names an ACME CA itself or has an `issuer_id`. A configured issuer has its own
+directory, contact and external account, and does not use the `CERT_HERDER_ACME_*` settings for them.
+
+A profile sets the type of new private keys, whether a renewal keeps the key, and when to renew. The
+lifetime is up to the CA. Unless a certificate or profile says how long before expiry to renew, the
+CA's suggestion (ACME Renewal Information) decides, or else 30 days or a third of the lifetime,
+whichever is shorter.
+
+The dns-01 challenge needs a DNS zone in Route 53: see [docs/route53.md](docs/route53.md).
+
+Consumers restrict who gets which names.
 
 ## Settings
 
@@ -90,7 +124,7 @@ them yet, apart from the names a consumer or profile permits.
 | `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA, for the default tenant only; see `.env.example` |
 | `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/1.0` | Sent to the CA |
 | `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
-| `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried |
+| `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried; at least `10m` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | off | OTLP gRPC `host:port` (unencrypted) |
 | `OTEL_SERVICE_NAME` | `cert-herder` | Service name in telemetry |
 

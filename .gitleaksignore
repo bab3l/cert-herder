@@ -1,0 +1,3 @@
+# Reviewed false positives, by fingerprint.
+# A test that sets two PrivateKeyPEM fields to nil.
+d142483ce5d5c70373a9847d906c1377f534ad8c:internal/storage/vault_kv_test.go:generic-api-key:310

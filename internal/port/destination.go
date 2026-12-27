@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
 // ErrRejected marks a failure that retrying cannot fix, such as a denied permission or a wrong
@@ -33,7 +35,14 @@ type DeliveryState struct {
 	Fingerprint string
 	// Revision is the destination's own version of the entry, such as a Vault KV version.
 	Revision string
+	// Written is set by Deliver if it changed what is there.
+	Written bool
 }
+
+// VersionStored tells whoever delivers that a certificate has a new current version, or new
+// destinations. It returns quickly. It is only a hint: what was missed is found later, so callers log an
+// error rather than fail.
+type VersionStored func(ctx context.Context, tenant domain.TenantID, certificateID uuid.UUID) error
 
 // Destination receives certificates. Both methods are safe to repeat and for concurrent use, stop
 // when ctx ends, and never put key material or credentials in errors.

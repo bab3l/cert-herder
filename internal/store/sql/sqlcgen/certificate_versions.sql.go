@@ -11,7 +11,7 @@ import (
 )
 
 const getCertificateVersion = `-- name: GetCertificateVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2 AND id = ?3
 `
 
@@ -42,12 +42,13 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 		&i.Serial,
 		&i.RenewAfter,
 		&i.CreatedAt,
+		&i.RenewCheckAt,
 	)
 	return i, err
 }
 
 const getLatestVersion = `-- name: GetLatestVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC LIMIT 1
 `
@@ -78,6 +79,7 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 		&i.Serial,
 		&i.RenewAfter,
 		&i.CreatedAt,
+		&i.RenewCheckAt,
 	)
 	return i, err
 }
@@ -131,7 +133,7 @@ func (q *Queries) InsertCertificateVersion(ctx context.Context, arg InsertCertif
 }
 
 const listCertificateVersions = `-- name: ListCertificateVersions :many
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC
 `
@@ -168,6 +170,7 @@ func (q *Queries) ListCertificateVersions(ctx context.Context, arg ListCertifica
 			&i.Serial,
 			&i.RenewAfter,
 			&i.CreatedAt,
+			&i.RenewCheckAt,
 		); err != nil {
 			return nil, err
 		}
@@ -255,18 +258,24 @@ func (q *Queries) SetVersionIdentity(ctx context.Context, arg SetVersionIdentity
 }
 
 const setVersionRenewAfter = `-- name: SetVersionRenewAfter :execrows
-UPDATE certificate_versions SET renew_after = ?1
-WHERE tenant_id = ?2 AND id = ?3
+UPDATE certificate_versions SET renew_after = ?1, renew_check_at = ?2
+WHERE tenant_id = ?3 AND id = ?4
 `
 
 type SetVersionRenewAfterParams struct {
-	RenewAfter sql.NullInt64
-	TenantID   string
-	ID         string
+	RenewAfter   sql.NullInt64
+	RenewCheckAt sql.NullInt64
+	TenantID     string
+	ID           string
 }
 
 func (q *Queries) SetVersionRenewAfter(ctx context.Context, arg SetVersionRenewAfterParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setVersionRenewAfter, arg.RenewAfter, arg.TenantID, arg.ID)
+	result, err := q.db.ExecContext(ctx, setVersionRenewAfter,
+		arg.RenewAfter,
+		arg.RenewCheckAt,
+		arg.TenantID,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}

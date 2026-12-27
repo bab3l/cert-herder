@@ -96,16 +96,21 @@ type vaultRole struct {
 	secretID string
 }
 
-// connect returns a new client that logs in with secretID.
-func (r vaultRole) connect(t *testing.T, secretID string) *vaultclient.Client {
+func (r vaultRole) id(t *testing.T) string {
 	t.Helper()
 	var id struct {
 		RoleID string `json:"role_id"`
 	}
 	vaultDo(t, r.admin, http.MethodGet, "auth/"+r.auth+"/role/cert-herder/role-id", nil, &id)
+	return id.RoleID
+}
+
+// connect returns a new client that logs in with secretID.
+func (r vaultRole) connect(t *testing.T, secretID string) *vaultclient.Client {
+	t.Helper()
 	c, err := vaultclient.New(vaultclient.Config{
 		Address: vaultAddress(), AllowHTTP: true,
-		AppRole: &vaultclient.AppRole{Mount: r.auth, RoleID: id.RoleID, SecretID: secretID},
+		AppRole: &vaultclient.AppRole{Mount: r.auth, RoleID: r.id(t), SecretID: secretID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -209,6 +214,7 @@ func deliverToVault(t *testing.T, d *storage.VaultKV, req port.DeliveryRequest, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	got.Written = false
 	want := port.DeliveryState{Fingerprint: req.Fingerprint, Revision: revision}
 	if got != want {
 		t.Fatalf("deliver: got %+v, want %+v", got, want)
@@ -366,6 +372,33 @@ func TestIntegration_VaultClient_SecretIDIsReplaced(t *testing.T) {
 		}
 	}
 	deliverToVault(t, newKVDestination(t, role.connect(t, role.newSecretID(t)), mount), req, "1")
+}
+
+// Without the default policy a token may not look itself up, which must not look like a refused login.
+func TestIntegration_VaultClient_RestrictedStaticToken(t *testing.T) {
+	SkipUnlessEnabled(t)
+	admin := newVaultAdmin(t)
+	mount := newKVMount(t, admin, "2")
+	role := newVaultRole(t, admin, mount, map[string]any{"token_no_default_policy": true})
+	var token struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		}
+	}
+	vaultJSON(t, vaultAddress(), http.MethodPost, "auth/"+role.auth+"/login", "", map[string]string{"role_id": role.id(t), "secret_id": role.secretID}, &token)
+	c, err := vaultclient.New(vaultclient.Config{Address: vaultAddress(), AllowHTTP: true, Token: token.Auth.ClientToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newKVDestination(t, c, mount)
+	deliverToVault(t, d, vaultDelivery(t, uuid.New(), "certs/app", 1), "1")
+	if _, err := d.Deliver(context.Background(), vaultDelivery(t, uuid.New(), "elsewhere/app", 1)); !errors.Is(err, port.ErrRejected) || errors.Is(err, vaultclient.ErrLogin) {
+		t.Errorf("denied by policy: %v", err)
+	}
+	role.revokeTokens(t)
+	if _, err := d.Inspect(context.Background(), "certs/app"); !errors.Is(err, vaultclient.ErrLogin) || errors.Is(err, port.ErrRejected) {
+		t.Errorf("revoked: %v", err)
+	}
 }
 
 func TestIntegration_VaultClient_InvalidStaticToken(t *testing.T) {

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -147,6 +148,15 @@ func (i *Issuer) ValidateACME(c ACMEIssuerConfig, dev bool) error {
 		}
 	}
 	return setConfig(&i.Config, c)
+}
+
+// ACMEConfig returns the configuration of an ACME issuer.
+func (i *Issuer) ACMEConfig() (ACMEIssuerConfig, error) {
+	var c ACMEIssuerConfig
+	if err := json.Unmarshal(i.Config, &c); err != nil {
+		return c, fmt.Errorf("configuration of issuer %s: %w", i.Name, err)
+	}
+	return c, nil
 }
 
 func setConfig(dst *json.RawMessage, c any) error {

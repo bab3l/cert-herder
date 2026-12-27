@@ -18,6 +18,9 @@ const suspicionInterval = time.Minute
 const (
 	loginPauseRefused = time.Minute
 	loginPauseOther   = 5 * time.Second
+	// loginPauseSpare applies while the present token still works. It is longer than the 15 minutes for
+	// which Vault remembers a refusal.
+	loginPauseSpare = 16 * time.Minute
 )
 
 // session is one token. Sessions are replaced, never changed.
@@ -103,7 +106,14 @@ func (c *Client) refreshAppRole(ctx context.Context, old *session) (*session, er
 	}
 	s, err := c.login(ctx)
 	if err != nil && usable {
-		return c.postpone(old), nil
+		next := c.postpone(old)
+		if errors.Is(err, ErrLogin) {
+			next.refreshAt = c.now().Add(loginPauseSpare)
+			if next.refreshAt.After(old.expiresAt) {
+				next.refreshAt = old.expiresAt
+			}
+		}
+		return next, nil
 	}
 	return s, err
 }
@@ -149,12 +159,23 @@ func (c *Client) login(ctx context.Context) (*session, error) {
 	if c.loginErr != nil && c.now().Before(c.loginAfter) {
 		return nil, c.loginErr
 	}
+	done := func(error) {}
+	if c.gate != nil {
+		var err error
+		if done, err = c.gate(ctx); err != nil {
+			return nil, err
+		}
+	}
 	s, err := c.tryLogin(ctx)
 	pause := loginPauseOther
 	if errors.Is(err, port.ErrRejected) {
 		err = loginError(err)
 		pause = loginPauseRefused
 	}
+	if c.gate != nil {
+		pause = 0
+	}
+	done(err)
 	c.loginErr, c.loginAfter = err, c.now().Add(pause)
 	return s, err
 }
@@ -194,11 +215,16 @@ func (c *Client) tokenLost(ctx context.Context, s *session, denied error) (bool,
 	var e *Error
 	certain := errors.As(denied, &e) && e.Has("invalid token")
 	if !certain {
-		_, err := c.send(ctx, s.token, http.MethodGet, "auth/token/lookup-self", nil, nil)
-		if err == nil {
+		// Vault and OpenBao answer this for every valid token, whatever its policies say. Without the
+		// default policy a token may not even look itself up.
+		_, err := c.send(ctx, s.token, http.MethodGet, "sys/internal/ui/mounts", nil, nil)
+		switch {
+		case err == nil:
 			return false, nil
-		}
-		if !isForbidden(err) {
+		case isForbidden(err):
+		case errors.Is(err, port.ErrRejected):
+			return false, nil // not a question this server knows; its status says nothing about the caller's path
+		default:
 			return false, err
 		}
 	}
@@ -213,7 +239,7 @@ func (c *Client) tokenLost(ctx context.Context, s *session, denied error) (bool,
 		return true, nil
 	}
 	if !certain {
-		// A policy can forbid lookup-self too, and then every denied request ends up here.
+		// Something in between, such as a proxy, may forbid that too, and then every denied request ends up here.
 		now := c.now()
 		if !c.suspected.IsZero() && now.Sub(c.suspected) < suspicionInterval {
 			return false, nil

@@ -7,13 +7,13 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 ## Current state
 
 Working: SQLite/PostgreSQL store with isolated tenants, JSON API with scoped credentials, basic web
-pages, basic/LDAP login, audit log, HTTP-01 issuing through ACME with a durable job queue, CSR
-generation, renewal scheduler. Consumers, issuers, profiles, zones and destinations can be managed
-through the API, but issuing does not use them yet.
+pages, basic/LDAP login, audit log. Public certificates through ACME with DNS-01 (Route 53) or HTTP-01,
+configured issuers and profiles, and renewal when the CA advises. Delivery to Vault KV with retries,
+drift checks and download by consumers. Import of PEM and PFX files through the API and
+`cert-herder-cli`, and upload of certificates made from a CSR.
 
-Written and tested as packages, but **not connected to the running service**: DNS-01 through Route 53,
-ACME Renewal Information, delivery to Vault KV, PEM and PFX import, and the older Azure DNS, Azure Key
-Vault, AWS Secrets Manager and ACM code.
+Written and tested as packages, but **not connected to the running service**: the older Azure DNS, Azure
+Key Vault, AWS Secrets Manager and ACM code.
 
 See [docs/design.md](docs/design.md) for the target design.
 
@@ -39,15 +39,18 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 ### Phase 2: Public certificates and import (first usable release)
 
-- [ ] Route 53 zones, including several zones and apex plus wildcard in one certificate
-- [ ] Vault KV delivery with AppRole login; built-in store with authorised download
-- [ ] ACME Renewal Information
+- [x] Route 53 zones, including several zones and apex plus wildcard in one certificate
+- [x] Vault KV delivery with AppRole login; built-in store with authorised download
+- [x] ACME Renewal Information
 - [x] Remove Buypass, which no longer issues certificates
-- [ ] PEM and PFX import; bulk import from a directory with dry run and exposed-key tracking
-- [ ] Decode uploaded PFX files in a separate process with a time limit
-- [ ] Limit which hosted zones and roles a tenant's DNS zones may name
-- [ ] Share job workers fairly, so that one tenant's slow CA or destination cannot hold up the others
+- [x] PEM and PFX import; bulk import from a directory with dry run and exposed-key tracking
+- [x] Decode uploaded PFX files in a separate process with a time limit
+- [x] Limit which hosted zones and roles a tenant's DNS zones may name
+- [x] Share job workers fairly, so that one tenant's slow CA or destination cannot hold up the others
 - [ ] End-to-end CI test with a local ACME server and Vault
+- [ ] Leave out paused destinations when claiming jobs, so that thousands of certificates waiting for one dead
+  server cannot hold up others; tell a dead mount from a dead server
+- [ ] Master key rotation; rate limits and sessions behind a proxy
 - [ ] Web pages for certificates, import and failures
 - [ ] Tagged release and container image
 
@@ -69,6 +72,8 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 - [ ] Consumers, issuers, destinations, audit log and expiry overview
 - [ ] OIDC login and roles
+- [ ] Before tenants from outside the organisation: let the operator limit which networks destinations and
+      issuers may reach, and say less in network errors
 
 ### Phase 6: Breadth
 

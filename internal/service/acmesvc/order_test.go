@@ -1,0 +1,380 @@
+package acmesvc
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/jobs"
+	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/provider/acme/acmetest"
+)
+
+// orderLog is an issuer that records what it was asked for.
+type orderLog struct {
+	issued   *port.IssuedCertificate
+	orders   []Order
+	replaced []string
+	err      error // from building the issuer
+}
+
+func (l *orderLog) build(_ context.Context, o Order) (port.Issuer, error) {
+	l.orders = append(l.orders, o)
+	return l, l.err
+}
+
+func (l *orderLog) Issue(context.Context, *domain.Certificate) (*port.IssuedCertificate, error) {
+	l.replaced = append(l.replaced, "")
+	return l.issued, nil
+}
+
+func (l *orderLog) RenewReplacing(_ context.Context, _ *domain.Certificate, leafPEM []byte) (*port.IssuedCertificate, error) {
+	l.replaced = append(l.replaced, string(leafPEM))
+	return l.issued, nil
+}
+
+type orderFixture struct {
+	*testing.T
+	st   testStore
+	id   uuid.UUID
+	log  *orderLog
+	svc  *Service
+	told []uuid.UUID
+}
+
+func newOrderFixture(t *testing.T) *orderFixture {
+	now := time.Now().UTC()
+	f := &orderFixture{T: t, log: &orderLog{}}
+	f.st, f.id, f.log.issued = lockingFixture(t, now)
+	f.log.issued.DirectoryURL = "https://ca.test/dir"
+	f.svc = &Service{Store: f.st, Clock: fixedClock{t: now}, Issuer: f.log.build, Stored: func(ctx context.Context, tenant domain.TenantID, id uuid.UUID) error {
+		if v, err := f.st.Tenant(tenant).GetLatestVersion(ctx, id); err != nil || v == nil {
+			t.Errorf("told of a version that is not stored: %v", err)
+		}
+		f.told = append(f.told, id)
+		return errors.New("queue full")
+	}}
+	return f
+}
+
+func (f *orderFixture) must(err error) {
+	f.Helper()
+	if err != nil {
+		f.Fatal(err)
+	}
+}
+
+func (f *orderFixture) cert() *domain.Certificate {
+	f.Helper()
+	c, err := f.st.GetCertificate(f.Context(), f.id)
+	f.must(err)
+	return c
+}
+
+func (f *orderFixture) edit(change func(*domain.Certificate)) {
+	f.Helper()
+	c := f.cert()
+	change(c)
+	f.must(f.st.UpdateCertificate(f.Context(), c))
+}
+
+func (f *orderFixture) latest() *domain.CertificateVersion {
+	f.Helper()
+	v, err := f.st.GetLatestVersion(f.Context(), f.id)
+	f.must(err)
+	return v
+}
+
+func TestService_keys(t *testing.T) {
+	f := newOrderFixture(t)
+	profile := &domain.Profile{Name: "p", Usage: domain.UsageBoth, NamePatterns: []string{"**"}, KeyType: "rsa2048", ReuseKey: true}
+	f.must(f.st.CreateProfile(t.Context(), profile))
+	f.edit(func(c *domain.Certificate) { c.ProfileID, c.KeyExposed = &profile.ID, true })
+	for i, tc := range []struct {
+		do      func(context.Context, domain.TenantID, uuid.UUID) error
+		exposed bool
+		reused  bool
+		clears  bool
+	}{
+		{f.svc.RenewACME, true, false, true}, // nothing to use again
+		{f.svc.RenewACME, false, true, false},
+		{f.svc.RenewACME, true, false, true},
+		{f.svc.IssueACME, false, false, false},
+	} {
+		f.edit(func(c *domain.Certificate) { c.KeyExposed = tc.exposed })
+		f.must(tc.do(t.Context(), domain.DefaultTenant, f.id))
+		o := f.log.orders[i]
+		if o.KeyType != "rsa2048" || (o.Key != nil) != tc.reused || tc.reused && string(o.Key) != string(f.log.issued.PrivateKeyPEM) {
+			t.Errorf("order %d: type %s, key used again: %v", i, o.KeyType, o.Key != nil)
+		}
+		if f.cert().KeyExposed {
+			t.Errorf("order %d: still marked as exposed", i)
+		}
+	}
+	leaf := string(f.log.issued.CertificatePEM)
+	if want := []string{"", leaf, leaf, ""}; !slices.Equal(f.log.replaced, want) {
+		t.Errorf("replaced %q", f.log.replaced)
+	}
+	if len(f.told) != 4 {
+		t.Errorf("told of %d versions", len(f.told))
+	}
+}
+
+func TestService_exposedWhileUsingTheKeyAgain(t *testing.T) {
+	f := newOrderFixture(t)
+	profile := &domain.Profile{Name: "p", NamePatterns: []string{"**"}, KeyType: "ec256", ReuseKey: true}
+	f.must(f.st.CreateProfile(t.Context(), profile))
+	f.edit(func(c *domain.Certificate) { c.ProfileID = &profile.ID })
+	f.must(f.svc.IssueACME(t.Context(), domain.DefaultTenant, f.id))
+	f.svc.Issuer = func(context.Context, Order) (port.Issuer, error) {
+		f.edit(func(c *domain.Certificate) { c.KeyExposed = true })
+		return f.log, nil
+	}
+	f.must(f.svc.RenewACME(t.Context(), domain.DefaultTenant, f.id))
+	if !f.cert().KeyExposed {
+		t.Error("the mark was lost although the key is the same")
+	}
+}
+
+func TestService_configuredIssuer(t *testing.T) {
+	f := newOrderFixture(t)
+	issuer := &domain.Issuer{Name: "ca", Type: domain.IssuerACME, Config: []byte(`{}`), Secrets: domain.Secrets{domain.SecretEABHMAC: "hmac"}}
+	f.must(f.st.CreateIssuer(t.Context(), issuer))
+	f.edit(func(c *domain.Certificate) { c.IssuerID, c.ACMEProvider = &issuer.ID, "" })
+	j, err := f.svc.Enqueue(t.Context(), domain.DefaultTenant, f.id, domain.JobCertIssue)
+	f.must(err)
+	run := f.svc.JobHandlers(time.Hour)
+	f.must(run[j.Kind](t.Context(), j))
+	if o := f.log.orders[0]; o.Issuer == nil || o.Issuer.Secrets[domain.SecretEABHMAC] != "hmac" {
+		t.Errorf("order %+v", o)
+	}
+	if v := f.latest(); v.ACMEProvider != domain.ACMECustom || v.CustomACMEURL != "https://ca.test/dir" {
+		t.Errorf("the version does not say where it came from: %q %q", v.ACMEProvider, v.CustomACMEURL)
+	}
+	// As after a crash: the work is done, but nobody was told.
+	f.told = nil
+	f.must(run[j.Kind](t.Context(), j))
+	if len(f.log.orders) != 1 || len(f.told) != 1 {
+		t.Errorf("%d orders, told %d times", len(f.log.orders), len(f.told))
+	}
+}
+
+func TestService_refusesBeforeOrdering(t *testing.T) {
+	for name, setup := range map[string]func(*orderFixture, *domain.Certificate) string{
+		"client profile": func(f *orderFixture, c *domain.Certificate) string {
+			p := &domain.Profile{Name: "mtls", Usage: domain.UsageClient, NamePatterns: []string{"**"}, KeyType: "ec256"}
+			f.must(f.st.CreateProfile(f.Context(), p))
+			c.ProfileID = &p.ID
+			return "client certificates"
+		},
+		"issuer that is not built yet": func(f *orderFixture, c *domain.Certificate) string {
+			i := &domain.Issuer{Name: "ca", Type: domain.IssuerVaultPKI, Config: []byte(`{}`)}
+			f.must(f.st.CreateIssuer(f.Context(), i))
+			c.IssuerID = &i.ID
+			return "vault_pki"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, want := newOrderFixture(t), ""
+			f.edit(func(c *domain.Certificate) { want = setup(f, c) })
+			err := f.svc.JobHandlers(time.Hour)[domain.JobCertRenew](t.Context(), &domain.Job{TenantID: domain.DefaultTenant, SubjectID: f.id})
+			if err == nil || reflect.TypeOf(err) != reflect.TypeOf(jobs.Permanent(err)) || !strings.Contains(err.Error(), want) {
+				t.Errorf("got %v", err)
+			}
+			if c := f.cert(); len(f.log.orders) != 0 || c.Status != domain.StatusFailed || c.RenewalStartedAt != nil {
+				t.Errorf("%d orders, status %s, lock %v", len(f.log.orders), c.Status, c.RenewalStartedAt)
+			}
+		})
+	}
+}
+
+func TestService_noIssuer_countsAsFailure(t *testing.T) {
+	f := newOrderFixture(t)
+	f.log.err = errors.New("no zone")
+	if err := f.svc.IssueACME(t.Context(), domain.DefaultTenant, f.id); !errors.Is(err, f.log.err) {
+		t.Fatalf("got %v", err)
+	}
+	if c := f.cert(); c.RenewalFailures != 1 || c.Status != domain.StatusFailed || c.RenewalNextAttemptAt == nil {
+		t.Errorf("got %+v", c)
+	}
+}
+
+// The advice and the profile's lead are looked up again under the lock. The certificate was imported and
+// then given an issuer.
+func TestService_RenewACMEIfDue_adviceAndProfile(t *testing.T) {
+	const day = 24 * time.Hour
+	for name, tc := range map[string]struct {
+		advised     time.Duration // from now; zero for no advice
+		profileLead time.Duration
+		want        int
+	}{
+		"not due":        {0, 0, 0},
+		"CA says now":    {-time.Hour, 0, 1},
+		"CA says later":  {day, 0, 0},
+		"profile's lead": {day, 60 * day, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOrderFixture(t)
+			ctx, now := t.Context(), f.svc.now()
+			issuer := &domain.Issuer{Name: "ca", Type: domain.IssuerACME, Config: []byte(`{}`)}
+			f.must(f.st.CreateIssuer(ctx, issuer))
+			profile := &domain.Profile{Name: "p", NamePatterns: []string{"**"}, KeyType: "ec256"}
+			if tc.profileLead > 0 {
+				seconds := int(tc.profileLead.Seconds())
+				profile.RenewalLeadSeconds = &seconds
+			}
+			f.must(f.st.CreateProfile(ctx, profile))
+			cert := &domain.Certificate{
+				Name: "imported", ProviderKind: domain.ProviderKindACME, IssuerID: &issuer.ID, ProfileID: &profile.ID, Source: domain.SourceImported,
+				Domains: []string{"acmesvc.test"}, Status: domain.StatusIssued, RenewalEnabled: true,
+			}
+			f.must(f.st.CreateCertificate(ctx, cert))
+			v := &domain.CertificateVersion{CertificateID: cert.ID, NotBefore: now.Add(-40 * day), NotAfter: now.Add(50 * day), LeafPEM: []byte("old")}
+			f.must(f.st.InsertCertificateVersion(ctx, v))
+			if tc.advised != 0 {
+				at := now.Add(tc.advised)
+				f.must(f.st.SetVersionRenewAfter(ctx, v.ID, &at, &at))
+			}
+			f.must(f.svc.RenewACMEIfDue(ctx, domain.DefaultTenant, cert.ID, 30*day))
+			if len(f.log.orders) != tc.want {
+				t.Errorf("%d orders, want %d", len(f.log.orders), tc.want)
+			}
+			if tc.want == 1 && f.log.replaced[0] != "old" {
+				t.Errorf("replaced %q", f.log.replaced)
+			}
+		})
+	}
+}
+
+// A CA whose certificates are always due must not cause an order at every poll. An explicit request is
+// not limited.
+func TestService_RenewACMEIfDue_minimumAge(t *testing.T) {
+	const day = 24 * time.Hour
+	f := newOrderFixture(t)
+	f.svc.Stored = nil
+	start := f.svc.now()
+	lead := int((90*day - 30*time.Minute).Seconds())
+	f.edit(func(c *domain.Certificate) { c.RenewalLeadSeconds = &lead })
+	f.must(f.svc.IssueACME(t.Context(), domain.DefaultTenant, f.id))
+	poll := func(age time.Duration, orders int) {
+		t.Helper()
+		f.svc.Clock = fixedClock{t: start.Add(age)}
+		f.must(f.svc.RenewACMEIfDue(t.Context(), domain.DefaultTenant, f.id, 30*day))
+		if len(f.log.orders) != orders {
+			t.Errorf("after %s: %d orders, want %d", age, len(f.log.orders), orders)
+		}
+	}
+	poll(time.Hour, 1)
+	poll(23*time.Hour, 1)
+	f.must(f.svc.RenewACME(t.Context(), domain.DefaultTenant, f.id))
+	poll(24*time.Hour, 2) // counted from the newest version
+	poll(47*time.Hour, 3)
+}
+
+func TestService_unusableAnswerIsNotStored(t *testing.T) {
+	now := time.Now().UTC()
+	good, key, _ := testECCertPEM(t, now)
+	_, otherKey, _ := testECCertPEM(t, now)
+	early, earlyKey, _ := testECCertPEM(t, now.Add(2*time.Hour))
+	expired, expiredKey, _ := testECCertPEM(t, now.Add(-91*24*time.Hour))
+	skewed, skewedKey, _ := testECCertPEM(t, now.Add(50*time.Minute))
+	for name, tc := range map[string]struct {
+		cert, key []byte
+		names     []string
+		want      string // empty if it is fine
+	}{
+		"good":            {good, key, nil, ""},
+		"clock behind":    {skewed, skewedKey, nil, ""},
+		"another key":     {good, otherKey, nil, "private key"},
+		"no certificate":  {[]byte("junk"), key, nil, "not usable"},
+		"name missing":    {good, key, []string{"acmesvc.test", "www.acmesvc.test"}, "www.acmesvc.test"},
+		"not valid yet":   {early, earlyKey, nil, "check the clock"},
+		"already expired": {expired, expiredKey, nil, "check the clock"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOrderFixture(t)
+			f.svc.Clock = fixedClock{t: now}
+			f.must(f.svc.IssueACME(t.Context(), domain.DefaultTenant, f.id))
+			before := f.latest()
+			if tc.names != nil {
+				f.edit(func(c *domain.Certificate) { c.Domains = tc.names })
+			}
+			f.log.issued = &port.IssuedCertificate{CertificatePEM: tc.cert, PrivateKeyPEM: tc.key}
+			err := f.svc.RenewACME(t.Context(), domain.DefaultTenant, f.id)
+			c, kept := f.cert(), f.latest().ID == before.ID
+			if tc.want == "" {
+				if err != nil || kept {
+					t.Errorf("got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "BEGIN") {
+				t.Errorf("got %v", err)
+			}
+			if !kept || c.Status != domain.StatusFailed || c.RenewalFailures != 1 {
+				t.Errorf("replaced: %v, status %s, %d failures", !kept, c.Status, c.RenewalFailures)
+			}
+		})
+	}
+}
+
+func TestCheckIssued_names(t *testing.T) {
+	ca := acmetest.New(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := &port.IssuedCertificate{
+		CertificatePEM: ca.Sign([]string{"*.a.test", "xn--mnchen-3ya.test"}, &key.PublicKey), PrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
+	}
+	if _, err := checkIssued(issued, []string{"*.a.test", "münchen.test"}, time.Now()); err != nil {
+		t.Errorf("got %v", err)
+	}
+	if _, err := checkIssued(issued, []string{"*.a.test", "a.test"}, time.Now()); err == nil {
+		t.Error("the missing apex was not noticed")
+	}
+}
+
+// The process dies right after the version is stored.
+func TestService_crashAfterStoring(t *testing.T) {
+	f := newOrderFixture(t)
+	f.svc.Stored = func(context.Context, domain.TenantID, uuid.UUID) error {
+		if c := f.cert(); c.Status != domain.StatusIssued {
+			t.Errorf("a crash now would leave the status %s", c.Status)
+		}
+		return nil
+	}
+	f.must(f.svc.IssueACME(t.Context(), domain.DefaultTenant, f.id))
+}
+
+// A certificate about to expire is tried again sooner than the usual backoff.
+func TestService_retryDelayFollowsExpiry(t *testing.T) {
+	f := newOrderFixture(t)
+	now := f.svc.now()
+	f.must(f.st.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{CertificateID: f.id, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(time.Hour)}))
+	f.log.err = errors.New("CA down")
+	for range 4 {
+		if err := f.svc.RenewACME(t.Context(), domain.DefaultTenant, f.id); err == nil {
+			t.Fatal("expected a failure")
+		}
+	}
+	if next := f.cert().RenewalNextAttemptAt; next == nil || next.Sub(now) > 16*time.Minute {
+		t.Errorf("an hour before expiry, the next attempt is at %v, now %v", next, now)
+	}
+}

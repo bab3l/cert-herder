@@ -149,10 +149,10 @@ func checkUpgrade(t *testing.T, db *sqlx.DB, dialect string) {
 	newKey, err1 := s.GetVersionKey(ctx, ids[0], versions[0].ID)
 	oldKey, err2 := s.GetVersionKey(ctx, ids[0], versions[1].ID)
 	_, csrKey, err3 := s.GetCSRKey(ctx, ids[1])
-	manual, err4 := s.GetManualCert(ctx, ids[1])
+	manualKey, err4 := oldManualKey(t, s, ids[1])
 	_, accountKey, err5 := s.GetACMEAccountKeyEnc(ctx, "https://ca.test", "")
 	must(errors.Join(err1, err2, err3, err4, err5))
-	for want, got := range map[string][]byte{"new-key": newKey, "old-key": oldKey, "csr-key": csrKey, "manual-key": manual.PrivateKeyPEM, "account-key": accountKey} {
+	for want, got := range map[string][]byte{"new-key": newKey, "old-key": oldKey, "csr-key": csrKey, "manual-key": manualKey, "account-key": accountKey} {
 		if string(got) != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
@@ -241,7 +241,6 @@ func checkCrossTenant(t *testing.T, a testStore) {
 		"consumer, issuer":     b.CreateConsumer(ctx, &domain.Consumer{Name: "2", NamePatterns: all, IssuerIDs: []uuid.UUID{issuer.ID}}),
 		"version, certificate": b.InsertCertificateVersion(ctx, &domain.CertificateVersion{CertificateID: cert.ID}),
 		"CSR, certificate":     b.SaveCSR(ctx, cert.ID, nil, nil),
-		"manual, certificate":  b.SaveManualCert(ctx, cert.ID, domain.ManualCertArtifacts{}),
 		"delivery, version":    b.SaveDelivery(ctx, &domain.Delivery{VersionID: version.ID, DestinationID: dest.ID, State: domain.DeliveryPending}),
 		"unknown tenant":       a.Tenant("nobody").CreateCertificate(ctx, newCert()),
 		"empty tenant":         a.Tenant("").CreateCertificate(ctx, newCert()),

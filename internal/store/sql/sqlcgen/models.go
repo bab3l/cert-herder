@@ -87,6 +87,7 @@ type CertificateVersion struct {
 	Serial        string
 	RenewAfter    sql.NullInt64
 	CreatedAt     string
+	RenewCheckAt  sql.NullInt64
 }
 
 type Consumer struct {
@@ -135,16 +136,19 @@ type DataKey struct {
 }
 
 type Delivery struct {
-	TenantID      string
-	ID            string
-	VersionID     string
-	DestinationID string
-	State         string
-	Revision      string
-	LastError     string
-	DeliveredAt   sql.NullInt64
-	CreatedAt     int64
-	UpdatedAt     int64
+	TenantID            string
+	ID                  string
+	VersionID           string
+	DestinationID       string
+	State               string
+	Revision            string
+	LastError           string
+	DeliveredAt         sql.NullInt64
+	CreatedAt           int64
+	UpdatedAt           int64
+	Path                string
+	DestinationRevision int64
+	CheckedAt           sql.NullInt64
 }
 
 type Destination struct {
@@ -209,6 +213,7 @@ type Job struct {
 	CreatedAt   int64
 	UpdatedAt   int64
 	FinishedAt  int64
+	TargetID    string
 }
 
 type ManualCert struct {

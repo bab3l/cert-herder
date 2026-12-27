@@ -35,6 +35,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revision = sqlc.
 -- Makes other transactions that do the same wait until this one ends.
 UPDATE certificates SET name = name WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
+-- name: ClearKeyExposed :exec
+-- Raises the revision, so that an update based on the old state cannot set the mark again.
+UPDATE certificates SET key_exposed = 0, revision = revision + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND key_exposed = 1;
+
 -- name: CountNameConflicts :one
 SELECT COUNT(*) FROM certificates WHERE name_conflict <> '';
 
@@ -45,6 +50,24 @@ DELETE FROM certificates WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg
 UPDATE certificates SET status = sqlc.arg(status), updated_at = sqlc.arg(updated_at)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
+-- name: MarkCertificateIssued :exec
+UPDATE certificates SET status = 'issued', updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: RepairAbandonedRenewals :execrows
+-- Covers every tenant. Clears what a worker that died left behind: its lock, and the status 'renewing'.
+UPDATE certificates SET
+    status = CASE
+        WHEN status <> 'renewing' THEN status
+        WHEN EXISTS (
+            SELECT 1 FROM certificate_versions v WHERE v.tenant_id = certificates.tenant_id AND v.certificate_id = certificates.id
+        ) THEN 'issued'
+        ELSE 'failed'
+    END,
+    renewal_started_at = NULL,
+    updated_at = sqlc.arg(updated_at)
+WHERE (renewal_started_at IS NULL AND status = 'renewing') OR renewal_started_at < sqlc.arg(stale_before);
+
 -- name: ClaimCertificateRenewal :execrows
 -- Takes the certificate's lock unless another worker holds one newer than stale_before.
 UPDATE certificates SET
@@ -54,14 +77,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
   AND (renewal_started_at IS NULL OR renewal_started_at < sqlc.arg(stale_before));
 
 -- name: FinishCertificateRenewal :execrows
--- Releases the lock only if it is still the one this worker took.
+-- Releases the lock unless another worker has it now. If it was released meanwhile, the outcome still counts.
 UPDATE certificates SET
     renewal_started_at = NULL,
     renewal_failures = sqlc.arg(failures),
     renewal_next_attempt_at = sqlc.arg(next_attempt_at),
     updated_at = sqlc.arg(updated_at)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
-  AND renewal_started_at = sqlc.arg(started_at);
+  AND (renewal_started_at IS NULL OR renewal_started_at = sqlc.arg(started_at));
 
 -- name: ListCertificateDestinations :many
 SELECT certificate_id, destination_id, path FROM certificate_destinations
@@ -98,9 +121,11 @@ GROUP BY provider_kind, status, acme_provider, challenge_type;
 
 -- name: ListRenewalCandidates :many
 -- Covers every tenant. 'renewing' is included so that work abandoned by a crash is retried once its lock is
--- stale. Whether renewal is due is decided in Go. Certificates with a configured issuer cannot be renewed yet.
-SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.sunset_at, c.renewal_lead_seconds, c.renewal_started_at,
-       c.renewal_next_attempt_at, v.not_before, v.not_after
+-- stale. Whether renewal is due is decided in Go.
+SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.custom_acme_url, c.issuer_id, c.sunset_at, c.renewal_lead_seconds,
+       c.renewal_started_at, c.renewal_next_attempt_at, p.renewal_lead_seconds AS profile_lead_seconds,
+       v.id AS version_id, v.not_before, v.not_after, v.renew_after, v.renew_check_at,
+       v.acme_provider AS version_provider, v.custom_acme_url AS version_url, v.created_at AS version_created_at
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
 INNER JOIN (
@@ -108,7 +133,7 @@ INNER JOIN (
     FROM certificate_versions
     GROUP BY tenant_id, certificate_id
 ) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_sequence = v.sequence
+LEFT JOIN profiles p ON p.tenant_id = c.tenant_id AND p.id = c.profile_id
 WHERE c.provider_kind = 'acme'
-  AND c.issuer_id IS NULL
   AND c.renewal_enabled = 1
-  AND c.status IN ('issued', 'failed', 'renewing');
+  AND c.status <> 'revoked';
