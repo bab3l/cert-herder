@@ -89,6 +89,13 @@ templ overviewView(o overview) {
 	}
 }
 
+func withComma(s string, more bool) string {
+	if more {
+		return s + ","
+	}
+	return s
+}
+
 templ attentionGroup(g group) {
 	<section class={ "group", g.level.class() }>
 		<h3><span aria-hidden="true">{ g.level.symbol() }</span> { g.heading } <span class="number">{ strconv.Itoa(g.total) }</span></h3>
@@ -144,10 +151,10 @@ templ results(o overview) {
 							<td role="cell" data-label="Domains">
 								for i, d := range h.Domains[:min(3, len(h.Domains))] {
 									if i > 0 {
-										{ ", " }
+										{ " " }
 									}
 									<span class="domain">
-										@dotted(d)
+										@dotted(withComma(d, i < min(3, len(h.Domains))-1))
 									</span>
 								}
 								if len(h.Domains) > 3 {
