@@ -65,6 +65,15 @@ func (m *MasterKey) NewWrappedDataKey(dataKeyID string) (string, error) {
 	return seal(m.aead, k, "data-key:"+dataKeyID)
 }
 
+// Rewrap returns a data key that m has wrapped, wrapped by another master key instead.
+func (m *MasterKey) Rewrap(dataKeyID, wrapped string, to *MasterKey) (string, error) {
+	raw, err := open(m.aead, wrapped, "data-key:"+dataKeyID)
+	if err != nil {
+		return "", ErrWrongMasterKey
+	}
+	return seal(to.aead, raw, "data-key:"+dataKeyID)
+}
+
 // Sealer encrypts and decrypts values with one active data key.
 type Sealer struct {
 	id   string

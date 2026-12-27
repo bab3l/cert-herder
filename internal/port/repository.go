@@ -142,7 +142,8 @@ type DeliveryRepository interface {
 	// LoginRefused completes a reserved attempt.
 	LoginRefused(ctx context.Context, id uuid.UUID, reason string) error
 	// LoginEnded removes an attempt that was not refused. If it was accepted, refusals of
-	// credentials that share a part with it go too, and others at the role are forgiven.
+	// credentials that share a part with it go too, others at the role are forgiven, and
+	// its destinations' jobs that wait to log in run at once.
 	LoginEnded(ctx context.Context, a *domain.LoginAttempt, accepted bool) error
 }
 

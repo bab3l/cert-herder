@@ -74,12 +74,28 @@ func TestIntegration_Postgres_Encryption(t *testing.T) {
 	checkEncryption(t, privateSchema(t), dialectPostgres)
 }
 
+func TestIntegration_Postgres_MasterKeyRotation(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkMasterKeyRotation(t, db, dialectPostgres)
+}
+
 func TestIntegration_Postgres_Jobs(t *testing.T) {
 	db := privateSchema(t)
 	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
 		t.Fatal(err)
 	}
 	checkJobs(t, newTestStore(db, dialectPostgres))
+}
+
+func TestIntegration_Postgres_HeldDeliveries(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkHeldDeliveries(t, newTestStore(db, dialectPostgres))
 }
 
 func TestIntegration_Postgres_CountsForMetrics(t *testing.T) {

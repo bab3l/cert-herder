@@ -112,6 +112,7 @@ func (s *Service) loginDone(tenant domain.TenantID, a *domain.LoginAttempt, resu
 		err = st.LoginRefused(ctx, a.ID, errorText(result))
 	} else {
 		err = st.LoginEnded(ctx, a, result == nil)
+		s.wake() // other destinations may have waited for a login that works
 	}
 	if err != nil {
 		slog.Error("record a login; it counts as refused", "tenant_id", tenant, "destination_id", a.DestinationID, "error", err)
@@ -141,7 +142,7 @@ func nextLogin(earlier []domain.LoginAttempt, credential string, now time.Time) 
 		previous = a.At
 	}
 	if tries > 0 {
-		until = last.At.Add(loginDelay(tries))
+		until = last.At.Add(max(loginDelay(tries), loginRound(earlier)))
 		why = fmt.Errorf("%w%s", vaultclient.ErrLogin, strings.TrimPrefix(last.Refusal, vaultclient.ErrLogin.Error()))
 	}
 
@@ -169,6 +170,22 @@ func nextLogin(earlier []domain.LoginAttempt, credential string, now time.Time) 
 		return at, reason
 	}
 	return until, why
+}
+
+// loginRound is how long it takes until each of the role's refused credentials had a turn. Those that wait for
+// less would come before the others every time.
+func loginRound(earlier []domain.LoginAttempt) time.Duration {
+	refused := map[string]bool{}
+	for _, a := range earlier {
+		if a.Refusal != "" {
+			refused[a.Credential] = true
+		}
+	}
+	const turns = maxRefusals - 1
+	if len(refused) <= turns {
+		return 0
+	}
+	return time.Duration((len(refused)+turns-1)/turns) * loginRetry
 }
 
 // covers reports whether the attempt used what every destination in credential still has.
@@ -208,7 +225,7 @@ func (s *Service) loginAt(ctx context.Context, st port.TenantStore, d *domain.De
 	attempts = slices.DeleteFunc(attempts, func(a domain.LoginAttempt) bool { return a.Role != role })
 	credential, _ := l.credential(list)
 	until, _ := nextLogin(attempts, credential, now)
-	if len(attempts) == 0 {
+	if len(attempts) == 0 && l.roleID == "" {
 		until = now.Add(loginDelay(refusals))
 	}
 	if until.Before(now) {

@@ -342,6 +342,12 @@ SELECT q.id, q.tenant_id FROM (
     FROM jobs j
     WHERE ((j.state = 'queued' AND j.run_at <= ?1) OR (j.state = 'running' AND j.locked_until <= ?1))
       AND CASE WHEN j.kind LIKE 'delivery.%' THEN 'delivery' ELSE 'other' END = ?2
+      AND CASE WHEN j.target_id = '' THEN j.subject_id ELSE j.target_id END NOT IN (
+        SELECT d.id FROM destinations d WHERE CAST(?3 AS TEXT) LIKE '%' || d.id || ':' || CAST(d.revision AS TEXT) || ',%')
+      AND j.target_id NOT IN (
+        SELECT l.subject_id FROM jobs l
+        INNER JOIN destinations ld ON ld.tenant_id = l.tenant_id AND ld.id = l.subject_id AND l.baseline = CAST(ld.revision AS TEXT)
+        WHERE l.kind = 'delivery.login' AND l.state IN ('queued', 'running'))
 ) q
 LEFT JOIN (
     SELECT r.tenant_id, COUNT(*) AS total FROM jobs r
@@ -356,6 +362,7 @@ ORDER BY COALESCE(busy.total, 0), q.run_at, q.tenant_id
 type NextRunnableJobsParams struct {
 	Now  int64
 	Sort string
+	Held string
 }
 
 type NextRunnableJobsRow struct {
@@ -364,9 +371,9 @@ type NextRunnableJobsRow struct {
 }
 
 // The next job of each tenant that has one, those with the fewest running jobs first. sort is
-// 'delivery' or 'other'.
+// 'delivery' or 'other'. held has "id:revision," for each destination that must wait.
 func (q *Queries) NextRunnableJobs(ctx context.Context, arg NextRunnableJobsParams) ([]NextRunnableJobsRow, error) {
-	rows, err := q.db.QueryContext(ctx, nextRunnableJobs, arg.Now, arg.Sort)
+	rows, err := q.db.QueryContext(ctx, nextRunnableJobs, arg.Now, arg.Sort, arg.Held)
 	if err != nil {
 		return nil, err
 	}

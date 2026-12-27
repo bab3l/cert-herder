@@ -64,7 +64,7 @@ These are read from the database, at most every 10 seconds, and **every replica 
 | `cert_herder_next_expiry_timestamp_seconds` | `renewal` | When the next certificate that is still valid expires |
 | `cert_herder_acme_in_renewal_window` | | Due for renewal and not being renewed now |
 | `cert_herder_jobs` | `kind`, `state` | Stored jobs |
-| `cert_herder_jobs_due` | `kind` | Could run, but were not started yet |
+| `cert_herder_jobs_due` | `kind` | Could run, but were not started yet. Includes deliveries that wait for a server that is down |
 | `cert_herder_jobs_oldest_due_age_seconds` | `kind` | How long the oldest of these has waited; 0 without any |
 | `cert_herder_deliveries` | `state` | Current versions at their destinations |
 

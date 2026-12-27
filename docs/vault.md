@@ -126,26 +126,29 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
 - **Errors** are retried after 1, 2, 4 minutes and so on up to an hour, or up to 5 minutes if Vault is
   sealed or cannot be reached, for as long as it takes, and at once when the destination is changed.
 - **A slow or unavailable server** gets at most two of a tenant's certificates at a time from each
-  replica. After a timeout or a 503 answer it gets none for 30 seconds, and after further ones for up to
-  5 minutes. After a 429, another 5xx answer or a TLS error only that destination waits. Other servers do
-  not wait, except that two bad ones can take all of a tenant's four places for up to 2 minutes.
-  If a single mount answers 503 or does not answer at all, the others on its server wait with it, possibly
-  for hours. With thousands of certificates waiting for one dead server, deliveries to other servers can
-  take minutes on PostgreSQL and much longer on SQLite.
+  replica. After a timeout or a 503 answer cert-herder asks `sys/health`. Unless the server says that it is
+  active and unsealed, it gets nothing for 30 seconds, then one certificate to find out whether it is back,
+  and after further failures nothing for up to 5 minutes at a time. If the server is well, or after a 429,
+  another 5xx answer or a TLS error, only that destination waits like this. Certificates that wait have
+  no `last_error` of their own if they were never tried. However many there are, they do not delay other
+  servers, except that two servers that do not answer can take all of a tenant's four places until the
+  first requests time out, for up to 2 minutes.
 - **A refused login** holds up everything for that destination, so that many certificates do not
   lock the role out. cert-herder tries again after 90 seconds, after 4 more minutes and then every
   16 minutes, and at once when the destination is changed. All of a tenant's destinations with the same
   address, namespace, auth mount and role ID count together, on every replica. Secret IDs that were refused
   before use at most three of the four attempts that are safe, so that a new one can be tried at once. If
   that is refused too, the next new one waits until 16 minutes after the last refusal.
+  If more than three secret IDs of a role are wrong, they take turns, three every 16 minutes.
+  When a login works, all destinations with the same credentials go on at once.
   Logins that others make with the role are not counted, nor is a server recognised under a second name.
 - **Existing entries are checked** every 6 hours. A changed or deleted entry is written again, but at
   most once in 24 hours: if something else keeps writing there, the state stays `drifted`.
 
 `POST /api/v1/certificates/{id}/deliver` delivers at once, also after `failed`. It does not hurry a
 refused login. To retry that, and everything else at the destination, without changing anything, send
-`PATCH /api/v1/destinations/{id}` with `{}`. Do that after repairing a role in Vault: otherwise it can take
-up to a day until the login is tried, if several other secret IDs of the role are wrong.
+`PATCH /api/v1/destinations/{id}` with `{}`. Do that after repairing a role in Vault, or wait for the next
+attempt.
 
 After a path changes, or a certificate or destination is removed, the old entry stays in Vault.
 cert-herder may not delete entries, so do that yourself.

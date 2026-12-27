@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -210,7 +211,8 @@ func checkDeliveries(t *testing.T, s testStore) {
 
 	// Only finished checks are deleted early.
 	for _, kind := range []domain.JobKind{domain.JobDeliveryCheck, domain.JobDeliver} {
-		j := &domain.Job{Kind: kind, SubjectID: uuid.New(), TargetID: &dest.ID, MaxAttempts: 1, RunAt: now}
+		target := uuid.New() // no login is refused there
+		j := &domain.Job{Kind: kind, SubjectID: uuid.New(), TargetID: &target, MaxAttempts: 1, RunAt: now}
 		must(s.EnqueueJob(ctx, j))
 		c, err := s.ClaimJob(ctx, port.JobClaim{Delivery: true, LockedBy: "w", Now: now, Until: now.Add(time.Minute)})
 		must(err)
@@ -308,6 +310,70 @@ func checkLoginAttempts(t *testing.T, s testStore) {
 }
 
 // The error of a login with a destination's old secret says nothing about the new one.
+func TestStore_heldDeliveries(t *testing.T) { checkHeldDeliveries(t, openTestDB(t)) }
+
+// checkHeldDeliveries shows which jobs a worker gets while some destinations have to wait.
+func checkHeldDeliveries(t *testing.T, s testStore) {
+	t.Helper()
+	ctx, now := t.Context(), time.Now().UTC().Truncate(time.Millisecond)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var dests []*domain.Destination
+	for _, name := range []string{"dead", "busy", "refused", "fine"} {
+		d := &domain.Destination{Name: name, Type: domain.DestinationVaultKV, Config: []byte("{}")}
+		must(s.CreateDestination(ctx, d))
+		dests = append(dests, d)
+		for i := range 3 {
+			must(s.EnqueueJob(ctx, &domain.Job{
+				Kind: domain.JobDeliver, SubjectID: uuid.New(), TargetID: &d.ID, MaxAttempts: 9, RunAt: now.Add(time.Duration(len(dests)*10+i) * time.Millisecond),
+			}))
+		}
+	}
+	dead, busy, refused, fine := dests[0], dests[1], dests[2], dests[3]
+	login := func(d *domain.Destination, at time.Time) *domain.Job {
+		return &domain.Job{Kind: domain.JobDestinationLogin, SubjectID: d.ID, MaxAttempts: 9, RunAt: at, Baseline: fmt.Sprint(d.Revision)}
+	}
+	must(s.EnqueueJob(ctx, login(dead, now)))
+	must(s.EnqueueJob(ctx, login(refused, now.Add(time.Hour))))
+	held := []port.HeldDestination{{ID: dead.ID, Revision: dead.Revision}, {ID: busy.ID, Revision: busy.Revision}}
+	later := now.Add(time.Second)
+	claim := func() *domain.Job {
+		t.Helper()
+		j, err := s.ClaimJob(ctx, port.JobClaim{Delivery: true, Held: held, LockedBy: uuid.NewString(), Now: later, Until: later.Add(time.Hour)})
+		must(err)
+		return j
+	}
+	want := func(d *domain.Destination) {
+		t.Helper()
+		if j := claim(); j == nil || j.TargetID == nil || *j.TargetID != d.ID {
+			t.Fatalf("got %+v, want a delivery to %s", j, d.Name)
+		}
+	}
+	want(fine)
+	must(s.UpdateDestination(ctx, dead)) // the settings that had to wait are gone
+	if j := claim(); j == nil || j.Kind != domain.JobDestinationLogin || j.SubjectID != dead.ID {
+		t.Fatalf("got %+v, want the login", j)
+	}
+	want(dead)
+	must(s.UpdateDestination(ctx, refused))
+	want(dead)
+	want(dead)
+	want(refused)
+	want(refused)
+	want(refused)
+	want(fine)
+	want(fine)
+	if j := claim(); j != nil {
+		t.Fatalf("got %+v, want nothing", j)
+	}
+	held = nil
+	want(busy)
+}
+
 func checkLoginErrorEnds(t *testing.T, s testStore) {
 	t.Helper()
 	ctx, subject, now := t.Context(), uuid.New(), time.Now().UTC().Truncate(time.Millisecond)

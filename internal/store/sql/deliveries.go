@@ -187,6 +187,12 @@ func (t *tenantStore) LoginEnded(ctx context.Context, a *domain.LoginAttempt, ac
 			return err
 		}
 		uses := strings.Split(a.Credential, ",")
+		for _, u := range uses { // all of them have the login that works
+			id, revision, _ := strings.Cut(u, ":")
+			if err := q.WakeLoginJob(ctx, sqlcgen.WakeLoginJobParams{RunAt: a.At.UnixMilli(), TenantID: t.tenant, DestinationID: id, Revision: revision}); err != nil {
+				return err
+			}
+		}
 		for _, r := range rows {
 			same := slices.ContainsFunc(strings.Split(r.Baseline, ","), func(u string) bool { return slices.Contains(uses, u) })
 			if r.SubjectID != role || r.LastError == "" || !same {
