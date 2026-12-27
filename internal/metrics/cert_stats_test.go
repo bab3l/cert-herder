@@ -9,6 +9,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/metrics"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 )
 
 func TestDeliveries(t *testing.T) {
@@ -17,9 +18,7 @@ func TestDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
+	sqltest.Migrate(t, db, sqlstore.Migrate)
 	store := sqlstore.New(db, "sqlite")
 	st := store.Tenant(domain.DefaultTenant)
 	must := func(err error) {
