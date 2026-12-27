@@ -6,8 +6,8 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 
 ## Current state
 
-Working: SQLite/PostgreSQL store with isolated tenants, JSON API with scoped credentials, basic web
-pages, basic/LDAP login, audit log. Public certificates through ACME with DNS-01 (Route 53) or HTTP-01,
+Working: SQLite/PostgreSQL store with isolated tenants, JSON API with scoped credentials, web interface,
+basic/LDAP login, audit log, OpenTelemetry. Public certificates through ACME with DNS-01 (Route 53) or HTTP-01,
 configured issuers and profiles, and renewal when the CA advises. Delivery to Vault KV with retries,
 drift checks and download by consumers. Import of PEM and PFX files through the API and
 `cert-herder-cli`, and upload of certificates made from a CSR.
@@ -34,7 +34,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 - [x] Login required by default; LDAP over TLS; login rate limit
 - [x] Tenants, consumers, scoped credentials, issuers, profiles, zones, destinations
 - [x] Durable job queue for issuing
-- [ ] Traces, metrics and logs for jobs and outgoing calls
+- [x] Traces, metrics and logs for jobs and outgoing calls
 - [x] README and configuration reference
 
 ### Phase 2: Public certificates and import (first usable release)
@@ -47,11 +47,11 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 - [x] Decode uploaded PFX files in a separate process with a time limit
 - [x] Limit which hosted zones and roles a tenant's DNS zones may name
 - [x] Share job workers fairly, so that one tenant's slow CA or destination cannot hold up the others
-- [ ] End-to-end CI test with a local ACME server and Vault
-- [ ] Leave out paused destinations when claiming jobs, so that thousands of certificates waiting for one dead
+- [x] End-to-end CI test with a local ACME server and Vault
+- [x] Leave out paused destinations when claiming jobs, so that thousands of certificates waiting for one dead
   server cannot hold up others; tell a dead mount from a dead server
-- [ ] Master key rotation; rate limits and sessions behind a proxy
-- [ ] Web pages for certificates, import and failures
+- [x] Master key replacement; login limits behind a proxy
+- [x] Web pages for certificates, import, failures, issuers, destinations, zones, profiles and the audit log
 - [ ] Tagged release and container image
 
 ### Phase 3: Internal CAs and client certificates
@@ -70,7 +70,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 ### Phase 5: Full web interface and access control
 
-- [ ] Consumers, issuers, destinations, audit log and expiry overview
+- [ ] Consumers and tenants
 - [ ] OIDC login and roles
 - [ ] Before tenants from outside the organisation: let the operator limit which networks destinations and
       issuers may reach, and say less in network errors
