@@ -59,7 +59,6 @@ type change struct {
 // Server is a fake Route 53. Like the IAM policy in docs/route53.md, it refuses everything but
 // listing records, reading changes, and changing TXT records named _acme-challenge.*.
 type Server struct {
-	URL string
 	// Delay is how long a change stays PENDING. Set it before use.
 	Delay time.Duration
 	// Publish, if set, gets a set's values once its change is INSYNC; none means it was deleted.
@@ -89,22 +88,56 @@ type Server struct {
 	done    chan struct{}
 }
 
-// New starts a server holding zones, a map of hosted zone ID to domain.
+// New returns a server holding zones, a map of hosted zone ID to domain. It works in a [synctest] bubble unless
+// [Server.Listen] is called.
 func New(t testing.TB, zones map[string]string) *Server {
 	s := &Server{zones: map[string]string{}, sets: map[string][]RecordSet{}, changes: map[string]time.Time{}, last: map[string]int{}, busy: map[string]bool{}, done: make(chan struct{})}
 	for id, domain := range zones {
 		s.zones[id] = strings.TrimSuffix(domain, ".") + "."
 	}
-	srv := httptest.NewServer(s)
-	s.URL = srv.URL
-	t.Cleanup(func() { srv.Close(); close(s.done); s.wg.Wait() })
+	t.Cleanup(func() { close(s.done); s.wg.Wait() })
 	return s
+}
+
+// Listen makes the server reachable over the network too, and returns its URL.
+func (s *Server) Listen(t testing.TB) string {
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// RoundTrip answers a request without a network.
+func (s *Server) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body == nil {
+		r.Body = http.NoBody
+	}
+	reply := make(chan *http.Response, 1)
+	go func() {
+		defer close(reply)
+		defer func() {
+			if v := recover(); v != nil && v != http.ErrAbortHandler {
+				panic(v)
+			}
+		}()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		reply <- w.Result()
+	}()
+	select {
+	case res := <-reply:
+		if res == nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return res, nil
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
 }
 
 // Config returns an AWS config for the server.
 func (s *Server) Config() aws.Config {
 	return aws.Config{
-		Region: "us-east-1", BaseEndpoint: aws.String(s.URL),
+		Region: "us-east-1", BaseEndpoint: aws.String("http://route53.test"), HTTPClient: &http.Client{Transport: s},
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return aws.Credentials{AccessKeyID: "BASE", SecretAccessKey: "secret"}, nil
 		}),
