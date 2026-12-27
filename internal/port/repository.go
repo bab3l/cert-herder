@@ -63,6 +63,8 @@ type CertificateRepository interface {
 	DeleteCertificate(ctx context.Context, id uuid.UUID) error
 	SetStatus(ctx context.Context, id uuid.UUID, status domain.CertificateStatus) error
 	CertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
+	// CertificateOverviews returns all certificates by name, or only the one with the given ID.
+	CertificateOverviews(ctx context.Context, id *uuid.UUID) ([]domain.CertificateOverview, error)
 
 	InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error
 	// ListVersions returns the newest first.

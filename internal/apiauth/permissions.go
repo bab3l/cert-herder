@@ -23,6 +23,8 @@ const (
 	InventoryRead
 	InventoryWrite
 	CredentialsManage
+	// AuditRead covers the audit log, which names everyone who did something.
+	AuditRead
 	// TenantsManage applies only in the default tenant.
 	TenantsManage
 )
@@ -31,7 +33,7 @@ const (
 // certificates.
 var granted = map[domain.Role][]Permission{
 	domain.RoleAdmin: {
-		CertificatesRead, PrivateKeysRead, CertificatesWrite, InventoryRead, InventoryWrite, CredentialsManage, TenantsManage,
+		CertificatesRead, PrivateKeysRead, CertificatesWrite, InventoryRead, InventoryWrite, CredentialsManage, AuditRead, TenantsManage,
 	},
 	domain.RoleOperator: {CertificatesRead, CertificatesWrite, InventoryRead},
 	domain.RoleViewer:   {CertificatesRead, InventoryRead},
