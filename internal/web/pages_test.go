@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -307,6 +308,12 @@ func TestEdit_fromAnOldPage(t *testing.T) {
 		s.post(http.StatusConflict, e.path, e.second...) // without a revision
 		// After seeing that, saving again is a decision.
 		s.post(http.StatusSeeOther, e.path, append(e.second, "revision", revisionField.FindStringSubmatch(answer)[1])...)
+		// The second request of a double click finds everything as it was sent, except that nobody can tell for secrets.
+		twice := http.StatusSeeOther
+		if slices.Contains(e.second, accountKey) {
+			twice = http.StatusConflict
+		}
+		s.post(twice, e.path, append(e.second, "revision", old)...)
 	}
 }
 

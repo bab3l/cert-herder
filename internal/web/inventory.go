@@ -370,6 +370,12 @@ func (k *kind) refused(c *call, item object, err error) error {
 			return err
 		}
 		shown = conflict(settings, k.values(item), v)
+		if len(shown.changes) == 0 && again == "" { // as after a double click
+			return c.done(k.of(item), "saved")
+		}
+		if again != "" {
+			shown.Error += " The stored secret may have changed too, which is not shown."
+		}
 	}
 	shown.Error += again
 	return k.form(c, e.Status, item, shown)

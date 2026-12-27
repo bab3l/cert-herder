@@ -448,7 +448,11 @@ func (c *call) certificateConflict() error {
 		{"destination_ids", "Destinations", showChoice(objectLinks("", ch.destinations))}, {"renewal_enabled", "Renew automatically", showBox},
 		{"lead_days", "Days before expiry", showText}, {"sunset_at", "Stop renewing after (UTC)", showText},
 	}
-	return c.certificateForm(http.StatusConflict, cert, conflict(settings, cert.values(), c.PostForm))
+	shown := conflict(settings, cert.values(), c.PostForm)
+	if len(shown.changes) == 0 { // as after a double click
+		return c.done(cert.path(), "saved")
+	}
+	return c.certificateForm(http.StatusConflict, cert, shown)
 }
 
 // issueCertificate issues the first version, or renews.

@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// bodyTime is how long a request's body may take to arrive.
-const bodyTime = 60 * time.Second
+// bodyTime is how long a request's body may take to arrive. It leaves time to answer before the request's own
+// time limit.
+const bodyTime = 45 * time.Second
 
 // limitBodyTime cuts off clients that keep a connection by sending slowly. It comes before anything that could
 // answer without reading the body, because the server then reads the rest itself.

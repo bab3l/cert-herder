@@ -27,7 +27,8 @@ managing consumers and tenants, the API can: see [api/openapi.yaml](../api/opena
 With `CERT_HERDER_AUTH_MODE=disabled`, everyone who reaches the pages is an administrator, so use it only for trying
 things out. The pages then answer only at `localhost`, loopback addresses such as `127.0.0.1`, and the host in
 `CERT_HERDER_PUBLIC_URL`, because another website could otherwise use them through a visitor's browser. The HTTP
-API, which needs a key, and ACME challenges answer at every address.
+API, which needs a key, and ACME challenges answer at every address. A reverse proxy must pass on the `Host`
+header, or this protection does not work.
 
 ## Behind a reverse proxy
 

@@ -48,7 +48,7 @@ func TestSlowBodies(t *testing.T) {
 		want  string
 	}{
 		"login":               {"/web/login", 0, "HTTP/1.1 303"},
-		"login, in time":      {"/web/login", 50 * time.Second, "HTTP/1.1 303"},
+		"login, in time":      {"/web/login", bodyTime - time.Second, "HTTP/1.1 303"},
 		"login, too slow":     {"/web/login", 140 * time.Second, "HTTP/1.1 400"},
 		"logout, too slow":    {"/web/logout", 140 * time.Second, "HTTP/1.1 303"},
 		"page, not signed in": {"/web/issuers", 140 * time.Second, "HTTP/1.1 303"},
