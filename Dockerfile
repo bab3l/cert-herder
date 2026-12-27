@@ -11,8 +11,10 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/cert-herder ./cmd/cert-herder-cli
+    go build -trimpath -ldflags="-s -w -X github.com/cert-herder/cert-herder/internal/version.Version=${VERSION}" \
+    -o /out/ ./cmd/cert-herder ./cmd/cert-herder-cli
 
 FROM gcr.io/distroless/base-debian12:nonroot
 WORKDIR /data

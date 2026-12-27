@@ -20,6 +20,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/keystore"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/cert-herder/cert-herder/internal/version"
 )
 
 // RunDeps are injectable boundaries for [run]. Nil function fields use production defaults.
@@ -154,7 +155,7 @@ func defaultRunHTTPServer(cfg config.Config, h http.Handler, drain func()) error
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", cfg.ListenAddr)
+		slog.Info("listening", "addr", cfg.ListenAddr, "version", version.Version)
 		errCh <- srv.ListenAndServe()
 	}()
 

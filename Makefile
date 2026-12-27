@@ -1,4 +1,4 @@
-.PHONY: help setup-dev fmt vet lint gosec test test-integration openapi-check compose-up compose-down integration-up integration-down integration-test hooks-help templ
+.PHONY: help setup-dev fmt vet lint gosec test test-integration openapi-check compose-up compose-down integration-up integration-down integration-test e2e hooks-help templ
 
 help:
 	@echo "cert-herder Makefile"
@@ -6,6 +6,7 @@ help:
 	@echo "  make setup-dev         - Python .venv + pre-commit install (commit + push hooks)"
 	@echo "  make test              - unit tests (race); does NOT use -tags=integration"
 	@echo "  make test-integration  - alias for integration-test (-tags=integration)"
+	@echo "  make e2e               - whole service with PostgreSQL, Pebble and Vault in Docker (about a minute)"
 	@echo "  make openapi-check     - validate api/openapi.yaml and match /api/v1 Chi routes"
 	@echo "  make compose-up        - docker compose: app + Postgres + Redis (docker-compose.yml)"
 	@echo "  make compose-down      - tear down compose stack + volumes"
@@ -43,6 +44,9 @@ gosec:
 
 test:
 	go test ./... -race -count=1
+
+e2e:
+	bash scripts/e2e.sh
 
 openapi-check:
 	go test ./internal/openapi/... -count=1

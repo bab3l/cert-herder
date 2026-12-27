@@ -13,6 +13,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/keystore"
 	"github.com/cert-herder/cert-herder/internal/pfxproc"
+	"github.com/cert-herder/cert-herder/internal/version"
 )
 
 func main() {
@@ -43,6 +44,8 @@ func command(args []string) error {
 	switch name {
 	case "generate-master-key":
 		out, err = keystore.GenerateMasterKey()
+	case "version":
+		out = version.Version
 	case "hash-password":
 		out, err = hashPassword(os.Stdin)
 	default:
@@ -51,6 +54,7 @@ func command(args []string) error {
 Without a command, runs the server.
 
   generate-master-key   print a new key for CERT_HERDER_MASTER_KEY
+  version               print the version
   hash-password         read a password from standard input and print its hash
                         for CERT_HERDER_BASIC_USERS_FILE (lines of username:hash)`)
 	}

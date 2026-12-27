@@ -122,7 +122,7 @@ Consumers restrict who gets which names.
 | `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create once; see `.env.example` |
 | `CERT_HERDER_ACME_CONTACT_EMAIL` | | Contact given to the CA |
 | `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA, for the default tenant only; see `.env.example` |
-| `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/1.0` | Sent to the CA |
+| `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/` and the version | Sent to the CA |
 | `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
 | `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried; at least `10m` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | off | OTLP gRPC `host:port` (unencrypted) |
