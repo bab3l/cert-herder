@@ -211,10 +211,12 @@ func (w *Worker) run(ctx context.Context, j *domain.Job) {
 		))
 	defer span.End()
 
+	began := time.Now()
 	stop := w.keepLease(ctx, j)
 	err := w.handle(auth.WithActor(ctx, j.RequestedBy), j)
 	stop()
 
+	telemetry.JobRan(ctx, began, string(j.Kind), result(j, err))
 	settle(j, err, time.Now().UTC())
 	lg := slog.With("job_id", j.ID, "kind", j.Kind, "tenant_id", j.TenantID, "subject_id", j.SubjectID, "attempt", j.Attempts, "state", j.State)
 	var retry retryError

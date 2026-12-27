@@ -61,12 +61,20 @@ func (h exported) WithGroup(name string) slog.Handler {
 	return exported{h.Handler.WithGroup(name), h.local}
 }
 
-func plain(a slog.Attr) slog.Attr {
+func plain(a slog.Attr) (out slog.Attr) {
+	defer func() {
+		if recover() != nil {
+			out = slog.String(a.Key, "(cannot be written)")
+		}
+	}()
 	v := a.Value.Resolve()
 	switch v.Kind() {
 	case slog.KindTime:
 		return slog.String(a.Key, v.Time().Format(time.RFC3339Nano))
 	case slog.KindAny:
+		if p := reflect.ValueOf(v.Any()); p.Kind() == reflect.Pointer && p.IsNil() {
+			return slog.String(a.Key, "<nil>")
+		}
 		switch x := v.Any().(type) {
 		case error: // the bridge has attributes for these
 		case encoding.TextMarshaler:

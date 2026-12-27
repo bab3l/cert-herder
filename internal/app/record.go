@@ -37,23 +37,33 @@ func record(next http.Handler) http.Handler {
 		defer span.End()
 		r = r.WithContext(ctx)
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		aborted := true // unless next returns
+		defer func() {
+			route, status := chi.RouteContext(ctx).RoutePattern(), ww.Status()
+			if status == 0 {
+				status = http.StatusOK
+				if aborted {
+					status = http.StatusInternalServerError
+				}
+			}
+			if route == "" {
+				route = "none"
+			}
+			span.SetName(method + " " + route)
+			span.SetAttributes(attribute.String("http.request.method", method), attribute.String("http.route", route), attribute.Int("http.response.status_code", status))
+			level := slog.LevelInfo
+			if status >= 500 || aborted {
+				level = slog.LevelWarn
+				span.SetStatus(codes.Error, "")
+			}
+			telemetry.Served(ctx, began, method, route, status)
+			attrs := []any{"method", method, "route", route, "status", status, "duration_ms", time.Since(began).Milliseconds()}
+			if aborted {
+				attrs = append(attrs, "aborted", true)
+			}
+			slog.Log(ctx, level, "request", attrs...)
+		}()
 		next.ServeHTTP(ww, r)
-
-		route, status := chi.RouteContext(ctx).RoutePattern(), ww.Status()
-		if status == 0 {
-			status = http.StatusOK
-		}
-		if route == "" {
-			route = "none"
-		}
-		span.SetName(method + " " + route)
-		span.SetAttributes(attribute.String("http.request.method", method), attribute.String("http.route", route), attribute.Int("http.response.status_code", status))
-		level := slog.LevelInfo
-		if status >= 500 {
-			level = slog.LevelWarn
-			span.SetStatus(codes.Error, "")
-		}
-		telemetry.Served(ctx, began, method, route, status)
-		slog.Log(ctx, level, "request", "method", method, "route", route, "status", status, "duration_ms", time.Since(began).Milliseconds())
+		aborted = false
 	})
 }

@@ -71,6 +71,10 @@ func TestObserve(t *testing.T) {
 	}
 	must(st.EnqueueJob(t.Context(), &domain.Job{Kind: domain.JobCertRenew, SubjectID: uuid.New(), RunAt: time.Now().Add(-time.Hour), MaxAttempts: 3}))
 
+	// A login under way is stored like a failed job, but must not look like one.
+	_, err = db.Exec("INSERT INTO jobs (id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_until, requested_by, created_at, updated_at) VALUES ('x', ?, 'delivery.login_attempt', 's', 'failed', 1, 1, 0, 0, '', 0, 0)", string(domain.DefaultTenant))
+	must(err)
+
 	stop, err := telemetry.Setup(t.Context())
 	must(err)
 	defer func() { _ = stop(context.WithoutCancel(t.Context())) }()
@@ -91,12 +95,16 @@ func TestObserve(t *testing.T) {
 		`cert_herder_certificates_by_expiry{expires_in="1-7d",renewal="manual"} 1`,
 		`cert_herder_next_expiry_timestamp_seconds{renewal="automatic"} `, `cert_herder_next_expiry_timestamp_seconds{renewal="manual"} `,
 		`cert_herder_jobs{kind="cert.renew",state="queued"} 1`,
+		`cert_herder_jobs{kind="cert.issue",state="failed"} 0`, `cert_herder_destination_login_refusals_total{target="vault"} 0`,
 		`cert_herder_jobs_due{kind="cert.renew"} 1`, `cert_herder_jobs_due{kind="cert.issue"} 0`,
 		`cert_herder_jobs_oldest_due_age_seconds{kind="cert.renew"} 3600.`, `cert_herder_jobs_oldest_due_age_seconds{kind="cert.issue"} 0`,
 	} {
 		if !strings.Contains(got, "\n"+want) {
 			t.Errorf("no %s in %s", want, got)
 		}
+	}
+	if strings.Contains(got, "login_attempt") {
+		t.Error("counts login attempts as jobs")
 	}
 	// A second collection does not reach the database.
 	_ = db.Close()

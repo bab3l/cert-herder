@@ -1,0 +1,75 @@
+# Run with: promtool test rules docs/alerts_test.yaml
+rule_files: [alerts.yaml]
+evaluation_interval: 1m
+tests:
+  - name: CertificateNotRenewed
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_certificates_by_expiry{renewal="automatic",expires_in="1-7d"}', values: '_x10 1x120'}
+      - {series: 'cert_herder_certificates_by_expiry{renewal="automatic",expires_in="14-30d"}', values: '5x130'}
+      - {series: 'cert_herder_certificates_by_expiry{renewal="manual",expires_in="1-7d"}', values: '1x130'}
+    alert_rule_test:
+      - {eval_time: 60m, alertname: CertificateNotRenewed, exp_alerts: []}
+      - {eval_time: 80m, alertname: CertificateNotRenewed, exp_alerts: [{exp_labels: {expires_in: 1-7d}}]}
+  - name: CertificateNeedsAttention
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_certificates_by_expiry{renewal="manual",expires_in="0-1d"}', values: '_x10 1x20 _x60'}
+      - {series: 'cert_herder_certificates_by_expiry{renewal="manual",expires_in="expired"}', values: '_x31 1x60'}
+      - {series: 'cert_herder_certificates_by_expiry{renewal="manual",expires_in="30-90d"}', values: '1x90'}
+      - {series: 'cert_herder_certificates_by_expiry{renewal="automatic",expires_in="7-14d"}', values: '1x90'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: CertificateNeedsAttention, exp_alerts: []}
+      - {eval_time: 20m, alertname: CertificateNeedsAttention, exp_alerts: [{exp_labels: {expires_in: 0-1d}}]}
+      - {eval_time: 60m, alertname: CertificateNeedsAttention, exp_alerts: [{exp_labels: {expires_in: expired}}]}
+  - name: OrdersFail
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_issuance_duration_seconds_count{kind="renew",challenge="dns-01",result="failed"}', values: '_x10 1x29 2x29 3x29 4x100'}
+      - {series: 'cert_herder_issuance_duration_seconds_count{kind="issue",challenge="dns-01",result="issued"}', values: '0+1x200'}
+    alert_rule_test:
+      - {eval_time: 60m, alertname: OrdersFail, exp_alerts: []}
+      - {eval_time: 120m, alertname: OrdersFail, exp_alerts: [{exp_labels: {kind: renew}}]}
+  - name: JobFailedForGood
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_jobs{kind="cert.renew",state="failed"}', values: '0x9 1x150 0x30'}
+      - {series: 'cert_herder_jobs{kind="cert.issue",state="failed"}', values: '3x190'}
+      - {series: 'cert_herder_jobs{kind="cert.issue",state="succeeded"}', values: '0+1x190'}
+    alert_rule_test:
+      - {eval_time: 9m, alertname: JobFailedForGood, exp_alerts: []}
+      - {eval_time: 11m, alertname: JobFailedForGood, exp_alerts: [{exp_labels: {kind: cert.renew}}]}
+      - {eval_time: 80m, alertname: JobFailedForGood, exp_alerts: []}
+      - {eval_time: 170m, alertname: JobFailedForGood, exp_alerts: []}
+  - name: QueueStuck
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_jobs_oldest_due_age_seconds{kind="cert.renew"}', values: '0x9 0+60x40'}
+      - {series: 'cert_herder_jobs_oldest_due_age_seconds{kind="cert.issue"}', values: '600x50'}
+    alert_rule_test:
+      - {eval_time: 24m, alertname: QueueStuck, exp_alerts: []}
+      - {eval_time: 35m, alertname: QueueStuck, exp_alerts: [{exp_labels: {kind: cert.renew}}]}
+  - name: DestinationRefusesLogin
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_destination_login_refusals_total{target="vault"}', values: '0x9 1x120'}
+    alert_rule_test:
+      - {eval_time: 9m, alertname: DestinationRefusesLogin, exp_alerts: []}
+      - {eval_time: 11m, alertname: DestinationRefusesLogin, exp_alerts: [{exp_labels: {target: vault}}]}
+      - {eval_time: 90m, alertname: DestinationRefusesLogin, exp_alerts: []}
+  - name: DeliveriesNotDone
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_deliveries{state="failed"}', values: '_x10 1x120'}
+      - {series: 'cert_herder_deliveries{state="delivered"}', values: '9x130'}
+      - {series: 'cert_herder_deliveries{state="pending"}', values: '1x130'}
+    alert_rule_test:
+      - {eval_time: 60m, alertname: DeliveriesNotDone, exp_alerts: []}
+      - {eval_time: 80m, alertname: DeliveriesNotDone, exp_alerts: [{exp_labels: {state: failed}}]}
+  - name: NoNumbers
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_acme_in_renewal_window{instance="a"}', values: '0x20'}
+    alert_rule_test:
+      - {eval_time: 20m, alertname: NoNumbers, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoNumbers, exp_alerts: [{exp_labels: {}}]}

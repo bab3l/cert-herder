@@ -30,8 +30,7 @@ func main() {
 	}
 	slog.SetDefault(slog.New(telemetry.WithTraceIDs(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))))
 	if err := run(RunDeps{}); err != nil {
-		slog.Error("fatal", "err", err)
-		os.Exit(1)
+		os.Exit(1) // run has logged it
 	}
 }
 
