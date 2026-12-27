@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -93,6 +94,23 @@ func TestLoad_MasterKey(t *testing.T) {
 	t.Setenv("CERT_HERDER_MASTER_KEY", "from-env")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected an error when both are set")
+	}
+}
+
+func TestLoad_OtherMasterKeys(t *testing.T) {
+	t.Setenv("CERT_HERDER_DEV_MODE", "true")
+	t.Setenv("CERT_HERDER_MASTER_KEY", "a")
+	path := filepath.Join(t.TempDir(), "keys")
+	if err := os.WriteFile(path, []byte("b\nc, d\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CERT_HERDER_OTHER_MASTER_KEYS_FILE", path)
+	if c, err := Load(); err != nil || !slices.Equal(c.OtherMasterKeys, []string{"b", "c", "d"}) {
+		t.Errorf("got %q %v", c.OtherMasterKeys, err)
+	}
+	t.Setenv("CERT_HERDER_MASTER_KEY", "")
+	if _, err := Load(); err == nil {
+		t.Error("accepted without a master key")
 	}
 }
 

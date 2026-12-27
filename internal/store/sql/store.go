@@ -24,6 +24,7 @@ type Store struct {
 	q       *sqlcgen.Queries
 
 	master  *keystore.MasterKey // nil stores keys unencrypted; see EnableEncryption
+	others  []*keystore.MasterKey
 	mu      sync.Mutex
 	sealers map[domain.TenantID]*keystore.Sealer
 }

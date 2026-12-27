@@ -106,6 +106,7 @@ Consumers restrict who gets which names.
 | Variable | Default | Purpose |
 |---|---|---|
 | `CERT_HERDER_MASTER_KEY` or `_FILE` | required | Encrypts private keys in the database |
+| `CERT_HERDER_OTHER_MASTER_KEYS` or `_FILE` | | Master keys that are accepted too, only while [replacing the key](docs/operations.md#replace-the-master-key) |
 | `CERT_HERDER_AUTH_MODE` | required | `basic` or `ldap` |
 | `CERT_HERDER_BASIC_USERS_FILE` | | Lines of `username:hash`, for `basic` |
 | `CERT_HERDER_LDAP_HOST`, `_PORT` | port 389 or 636 | LDAP server |

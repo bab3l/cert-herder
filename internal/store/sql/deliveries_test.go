@@ -211,7 +211,8 @@ func checkDeliveries(t *testing.T, s testStore) {
 
 	// Only finished checks are deleted early.
 	for _, kind := range []domain.JobKind{domain.JobDeliveryCheck, domain.JobDeliver} {
-		j := &domain.Job{Kind: kind, SubjectID: uuid.New(), TargetID: &dest.ID, MaxAttempts: 1, RunAt: now}
+		target := uuid.New() // no login is refused there
+		j := &domain.Job{Kind: kind, SubjectID: uuid.New(), TargetID: &target, MaxAttempts: 1, RunAt: now}
 		must(s.EnqueueJob(ctx, j))
 		c, err := s.ClaimJob(ctx, port.JobClaim{Delivery: true, LockedBy: "w", Now: now, Until: now.Add(time.Minute)})
 		must(err)

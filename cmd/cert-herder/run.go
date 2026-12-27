@@ -143,7 +143,15 @@ func enableEncryption(ctx context.Context, st *sqlstore.Store, cfg config.Config
 	if err != nil {
 		return err
 	}
-	n, err := st.EnableEncryption(ctx, master)
+	var others []*keystore.MasterKey
+	for i, k := range cfg.OtherMasterKeys {
+		other, err := keystore.ParseMasterKey(k)
+		if err != nil {
+			return fmt.Errorf("CERT_HERDER_OTHER_MASTER_KEYS, key %d: %w", i+1, err)
+		}
+		others = append(others, other)
+	}
+	n, err := st.EnableEncryption(ctx, master, others...)
 	if err != nil {
 		return err
 	}

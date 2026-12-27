@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type Config struct {
@@ -15,6 +16,8 @@ type Config struct {
 	SessionRedisAddr string
 	// MasterKey encrypts private keys at rest (base64, 32 bytes). Empty only in development mode.
 	MasterKey string
+	// OtherMasterKeys are accepted too, while the master key is being replaced.
+	OtherMasterKeys []string
 	// DevMode allows running without the protections a real deployment needs.
 	DevMode bool
 	Auth    AuthConfig
@@ -65,6 +68,14 @@ func Load() (Config, error) {
 	}
 	if c.MasterKey, err = secretFromEnv("CERT_HERDER_MASTER_KEY"); err != nil {
 		return Config{}, err
+	}
+	others, err := secretFromEnv("CERT_HERDER_OTHER_MASTER_KEYS")
+	if err != nil {
+		return Config{}, err
+	}
+	c.OtherMasterKeys = strings.FieldsFunc(others, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	if c.MasterKey == "" && len(c.OtherMasterKeys) > 0 {
+		return Config{}, fmt.Errorf("CERT_HERDER_OTHER_MASTER_KEYS is set, but not CERT_HERDER_MASTER_KEY")
 	}
 	if c.MasterKey == "" && !c.DevMode {
 		return Config{}, fmt.Errorf("CERT_HERDER_MASTER_KEY or CERT_HERDER_MASTER_KEY_FILE is required to encrypt private keys; " +
