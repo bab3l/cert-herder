@@ -5,8 +5,10 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(kind), sqlc.arg(subject_id),
 ON CONFLICT DO NOTHING;
 
 -- name: ReplaceQueuedJob :execrows
+-- An error that concerns another baseline, such as a destination's old settings, does not apply any more.
 UPDATE jobs SET kind = sqlc.arg(kind), run_at = sqlc.arg(run_at), attempts = 0, max_attempts = sqlc.arg(max_attempts),
-    requested_by = sqlc.arg(requested_by), trace_parent = sqlc.arg(trace_parent), baseline = sqlc.arg(baseline), updated_at = sqlc.arg(updated_at)
+    requested_by = sqlc.arg(requested_by), trace_parent = sqlc.arg(trace_parent), baseline = sqlc.arg(baseline), updated_at = sqlc.arg(updated_at),
+    last_error = CASE WHEN baseline = sqlc.arg(baseline) THEN last_error ELSE '' END
 WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id) AND target_id = sqlc.arg(target_id) AND state = 'queued';
 
 -- name: GetActiveJob :one

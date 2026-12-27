@@ -129,6 +129,9 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
   replica. After a timeout or a 503 answer it gets none for 30 seconds, and after further ones for up to
   5 minutes. After a 429, another 5xx answer or a TLS error only that destination waits. Other servers do
   not wait, except that two bad ones can take all of a tenant's four places for up to 2 minutes.
+  If a single mount answers 503 or does not answer at all, the others on its server wait with it, possibly
+  for hours. With thousands of certificates waiting for one dead server, deliveries to other servers can
+  take minutes on PostgreSQL and much longer on SQLite.
 - **A refused login** holds up everything for that destination, so that many certificates do not
   lock the role out. cert-herder tries again after 90 seconds, after 4 more minutes and then every
   16 minutes, and at once when the destination is changed. All of a tenant's destinations with the same
@@ -141,7 +144,8 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
 
 `POST /api/v1/certificates/{id}/deliver` delivers at once, also after `failed`. It does not hurry a
 refused login. To retry that, and everything else at the destination, without changing anything, send
-`PATCH /api/v1/destinations/{id}` with `{}`.
+`PATCH /api/v1/destinations/{id}` with `{}`. Do that after repairing a role in Vault: otherwise it can take
+up to a day until the login is tried, if several other secret IDs of the role are wrong.
 
 After a path changes, or a certificate or destination is removed, the old entry stays in Vault.
 cert-herder may not delete entries, so do that yourself.

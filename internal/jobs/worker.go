@@ -217,10 +217,14 @@ func (w *Worker) run(ctx context.Context, j *domain.Job) {
 
 	settle(j, err, time.Now().UTC())
 	lg := slog.With("job_id", j.ID, "kind", j.Kind, "tenant_id", j.TenantID, "subject_id", j.SubjectID, "attempt", j.Attempts, "state", j.State)
-	if err != nil {
+	var retry retryError
+	switch {
+	case errors.As(err, &retry) && retry.free:
+		lg.Debug("job postponed", "reason", err, "next_attempt", j.RunAt)
+	case err != nil:
 		span.SetStatus(codes.Error, j.LastError)
 		lg.Warn("job attempt failed", "error", err, "next_attempt", j.RunAt)
-	} else {
+	default:
 		lg.Info("job done")
 	}
 	rctx, cancel := context.WithTimeout(ctx, dbTimeout)

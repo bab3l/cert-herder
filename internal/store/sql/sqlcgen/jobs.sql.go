@@ -425,7 +425,8 @@ func (q *Queries) ReleaseJob(ctx context.Context, arg ReleaseJobParams) (int64, 
 
 const replaceQueuedJob = `-- name: ReplaceQueuedJob :execrows
 UPDATE jobs SET kind = ?1, run_at = ?2, attempts = 0, max_attempts = ?3,
-    requested_by = ?4, trace_parent = ?5, baseline = ?6, updated_at = ?7
+    requested_by = ?4, trace_parent = ?5, baseline = ?6, updated_at = ?7,
+    last_error = CASE WHEN baseline = ?6 THEN last_error ELSE '' END
 WHERE tenant_id = ?8 AND subject_id = ?9 AND target_id = ?10 AND state = 'queued'
 `
 
@@ -442,6 +443,7 @@ type ReplaceQueuedJobParams struct {
 	TargetID    string
 }
 
+// An error that concerns another baseline, such as a destination's old settings, does not apply any more.
 func (q *Queries) ReplaceQueuedJob(ctx context.Context, arg ReplaceQueuedJobParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, replaceQueuedJob,
 		arg.Kind,

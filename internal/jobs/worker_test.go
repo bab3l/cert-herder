@@ -1,8 +1,10 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -318,4 +320,26 @@ func TestWorker_finishedJobMakesRoom(t *testing.T) {
 		counts, err := st.CountJobs(t.Context())
 		return err == nil && len(counts) == 1 && counts[0].State == domain.JobSucceeded && counts[0].Total == total
 	})
+}
+
+// Thousands of jobs can wait for one server, so waiting is not worth a warning.
+func TestWorker_logsNoWarningForPostponedJobs(t *testing.T) {
+	var out bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	defer slog.SetDefault(before)
+	for _, tc := range []struct {
+		err  error
+		warn bool
+	}{{Postpone(errors.New("busy"), time.Now().Add(time.Hour)), false}, {errors.New("busy"), true}} {
+		st := testStore(t)
+		enqueue(t, st, 3)
+		out.Reset()
+		if ok, err := NewWorker(st, map[domain.JobKind]Handler{"test": func(context.Context, *domain.Job) error { return tc.err }}).runNext(t.Context()); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if got := strings.Contains(out.String(), "level=WARN"); got != tc.warn {
+			t.Errorf("%v: warned %v: %s", tc.err, got, out.String())
+		}
+	}
 }

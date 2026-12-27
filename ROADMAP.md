@@ -48,6 +48,8 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 - [x] Limit which hosted zones and roles a tenant's DNS zones may name
 - [x] Share job workers fairly, so that one tenant's slow CA or destination cannot hold up the others
 - [ ] End-to-end CI test with a local ACME server and Vault
+- [ ] Leave out paused destinations when claiming jobs, so that thousands of certificates waiting for one dead
+  server cannot hold up others; tell a dead mount from a dead server
 - [ ] Master key rotation; rate limits and sessions behind a proxy
 - [ ] Web pages for certificates, import and failures
 - [ ] Tagged release and container image

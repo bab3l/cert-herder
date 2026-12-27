@@ -306,3 +306,31 @@ func checkLoginAttempts(t *testing.T, s testStore) {
 		t.Errorf("another tenant sees %v %v", all, err)
 	}
 }
+
+// The error of a login with a destination's old secret says nothing about the new one.
+func checkLoginErrorEnds(t *testing.T, s testStore) {
+	t.Helper()
+	ctx, subject, now := t.Context(), uuid.New(), time.Now().UTC().Truncate(time.Millisecond)
+	job := func(baseline string) *domain.Job {
+		return &domain.Job{Kind: domain.JobDestinationLogin, SubjectID: subject, MaxAttempts: 9, RunAt: now, Baseline: baseline}
+	}
+	if err := s.EnqueueJob(ctx, job("1")); err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.ClaimJob(ctx, port.JobClaim{Delivery: true, LockedBy: "w", Now: now, Until: now.Add(time.Minute)})
+	if err != nil || j == nil {
+		t.Fatal(j, err)
+	}
+	j.State, j.LastError = domain.JobQueued, "refused"
+	if _, err := s.ReleaseJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ baseline, want string }{{"1", "refused"}, {"2", ""}} {
+		next := job(step.baseline)
+		if err := s.EnqueueJob(ctx, next); err != nil || next.ID != j.ID || next.LastError != step.want {
+			t.Errorf("baseline %s: %+v %v", step.baseline, next, err)
+		}
+	}
+}
+
+func TestStore_loginErrorEnds(t *testing.T) { checkLoginErrorEnds(t, openTestDB(t)) }
