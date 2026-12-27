@@ -25,7 +25,7 @@ import (
 
 const (
 	lease        = 2 * time.Minute
-	concurrency  = 4
+	slots        = 8 // for issuing, and as many for delivering
 	pollInterval = 5 * time.Second
 	dbTimeout    = 30 * time.Second
 	maxErrorLen  = 2000
@@ -57,70 +57,141 @@ func RetryAt(err error, at time.Time) error { return retryError{error: err, at: 
 func Postpone(err error, at time.Time) error { return retryError{error: err, at: at, free: true} }
 
 // Worker claims and runs jobs. Several workers, in one process or many, can share a database.
+//
+// Deliveries and all other jobs have separate slots, so that neither waits for the other.
 type Worker struct {
 	repo     port.JobRunner
 	handlers map[domain.JobKind]Handler
-	wake     chan struct{}
+	pools    []*pool
 	id       string
 	lease    time.Duration
 	poll     time.Duration
 }
 
+// pool is a number of slots for one sort of job.
+type pool struct {
+	delivery bool
+	free     chan struct{} // holds one item for each free slot
+	wake     chan struct{}
+
+	mu   sync.Mutex
+	busy map[domain.TenantID]int // slots in use
+}
+
+func newPool(delivery bool) *pool {
+	p := &pool{delivery: delivery, free: make(chan struct{}, slots), wake: make(chan struct{}, 1), busy: map[domain.TenantID]int{}}
+	for range slots {
+		p.free <- struct{}{}
+	}
+	return p
+}
+
+// full reports whether a tenant must leave the free slots to others. It may never use more slots than it
+// leaves free, so it cannot take them all, and one that uses none can always have a free one.
+func (p *pool) full(t domain.TenantID) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	used := 0
+	for _, n := range p.busy {
+		used += n
+	}
+	return p.busy[t] > 0 && p.busy[t] >= slots-used
+}
+
+func (p *pool) count(t domain.TenantID, n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.busy[t] += n; p.busy[t] == 0 {
+		delete(p.busy, t)
+	}
+}
+
+func (p *pool) wakeUp() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
 // NewWorker returns a worker for the given job kinds.
 func NewWorker(repo port.JobRunner, handlers map[domain.JobKind]Handler) *Worker {
 	return &Worker{
-		repo: repo, handlers: handlers, wake: make(chan struct{}, 1), id: uuid.NewString(),
+		repo: repo, handlers: handlers, pools: []*pool{newPool(false), newPool(true)}, id: uuid.NewString(),
 		lease: lease, poll: pollInterval,
 	}
 }
 
 // Wake makes an idle worker look for jobs now instead of at the next poll.
 func (w *Worker) Wake() {
-	select {
-	case w.wake <- struct{}{}:
-	default:
+	for _, p := range w.pools {
+		p.wakeUp()
 	}
 }
 
 // Run processes jobs until ctx is cancelled, then waits for the ones already started.
 func (w *Worker) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	for range concurrency {
-		wg.Go(func() { w.loop(ctx) })
+	for _, p := range w.pools {
+		wg.Go(func() { w.serve(ctx, p) })
 	}
 	wg.Wait()
 }
 
-func (w *Worker) loop(ctx context.Context) {
-	for ctx.Err() == nil {
-		found, err := w.runNext(ctx)
+func (w *Worker) serve(ctx context.Context, p *pool) {
+	var running sync.WaitGroup
+	defer running.Wait()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.free:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		j, err := w.claim(ctx, p)
 		if err != nil && ctx.Err() == nil {
 			slog.Error("claim job", "error", err)
 		}
-		if found {
+		if j != nil {
+			running.Go(func() { w.finish(ctx, p, j) })
 			continue
 		}
+		p.free <- struct{}{}
 		select {
 		case <-ctx.Done():
-		case <-w.wake:
+		case <-p.wake:
 		case <-time.After(w.poll):
 		}
 	}
 }
 
-func (w *Worker) runNext(ctx context.Context) (bool, error) {
+// claim takes a job, if there is one that may run now. The caller holds a slot for it, and must call finish.
+func (w *Worker) claim(ctx context.Context, p *pool) (*domain.Job, error) {
 	now := time.Now()
-	// The lock name is unique per claim, so a worker that lost its lock cannot release a later one.
 	// Not cancelled by shutdown: a claim made but not read back would block the job for a while.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
 	defer cancel()
-	j, err := w.repo.ClaimJob(cctx, w.id+"/"+uuid.NewString(), now, now.Add(w.lease))
+	j, err := w.repo.ClaimJob(cctx, port.JobClaim{
+		Delivery: p.delivery, Skip: p.full, Now: now, Until: now.Add(w.lease),
+		// Unique per claim, so a worker that lost its lock cannot release a later one.
+		LockedBy: w.id + "/" + uuid.NewString(),
+	})
 	if err != nil || j == nil {
-		return false, err
+		return nil, err
 	}
-	w.Wake() // there may be more work for another goroutine
+	p.count(j.TenantID, 1)
+	return j, nil
+}
+
+// finish runs a claimed job and frees its slot.
+func (w *Worker) finish(ctx context.Context, p *pool, j *domain.Job) {
+	defer func() {
+		p.count(j.TenantID, -1)
+		p.free <- struct{}{}
+		p.wakeUp() // the tenant may have been kept waiting
+	}()
 	w.run(context.WithoutCancel(ctx), j)
-	return true, nil
 }
 
 func (w *Worker) run(ctx context.Context, j *domain.Job) {

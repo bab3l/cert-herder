@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,6 +54,19 @@ func get(t *testing.T, st storeAndTenant, id uuid.UUID) domain.Job {
 		t.Fatalf("job %v: %v", j, err)
 	}
 	return *j
+}
+
+// runNext runs one job, if any is due, other than a delivery.
+func (w *Worker) runNext(ctx context.Context) (bool, error) {
+	p := w.pools[0]
+	<-p.free
+	j, err := w.claim(ctx, p)
+	if j == nil {
+		p.free <- struct{}{}
+		return false, err
+	}
+	w.finish(ctx, p, j)
+	return true, nil
 }
 
 func TestWorker_outcomes(t *testing.T) {
@@ -109,7 +123,7 @@ func TestWorker_resumesAfterCrash(t *testing.T) {
 			st := testStore(t)
 			j := enqueue(t, st, tc.maxAttempts)
 			now := time.Now()
-			if _, err := st.ClaimJob(t.Context(), "dead", now, now.Add(-time.Second)); err != nil {
+			if _, err := st.ClaimJob(t.Context(), port.JobClaim{LockedBy: "dead", Now: now, Until: now.Add(-time.Second)}); err != nil {
 				t.Fatal(err)
 			}
 			w := NewWorker(st, map[domain.JobKind]Handler{"test": func(context.Context, *domain.Job) error { return nil }})
@@ -131,7 +145,7 @@ func TestWorker_keepsLockWhileWorking(t *testing.T) {
 	w.handlers = map[domain.JobKind]Handler{"test": func(ctx context.Context, _ *domain.Job) error {
 		time.Sleep(3 * w.lease)
 		now := time.Now()
-		if j, err := st.ClaimJob(ctx, "thief", now, now.Add(time.Minute)); err != nil || j != nil {
+		if j, err := st.ClaimJob(ctx, port.JobClaim{LockedBy: "thief", Now: now, Until: now.Add(time.Minute)}); err != nil || j != nil {
 			t.Errorf("job was taken while running: %v %v", j, err)
 		}
 		return nil
@@ -180,5 +194,105 @@ func TestErrorText(t *testing.T) {
 	got := errorText(errors.New("a\x00b" + strings.Repeat("é", maxErrorLen)))
 	if len(got) > maxErrorLen || !utf8.ValidString(got) || strings.Contains(got, "\x00") || !strings.HasPrefix(got, "abé") {
 		t.Fatalf("got %d bytes", len(got))
+	}
+}
+
+// slowJobs lets a test see which jobs run and decide when they end.
+type slowJobs struct {
+	mu      sync.Mutex
+	running map[domain.TenantID]int
+	most    map[domain.TenantID]int
+	end     chan struct{}
+}
+
+func newSlowJobs() *slowJobs {
+	return &slowJobs{running: map[domain.TenantID]int{}, most: map[domain.TenantID]int{}, end: make(chan struct{})}
+}
+
+func (s *slowJobs) run(_ context.Context, j *domain.Job) error {
+	s.mu.Lock()
+	s.running[j.TenantID]++
+	s.most[j.TenantID] = max(s.most[j.TenantID], s.running[j.TenantID])
+	s.mu.Unlock()
+	<-s.end
+	s.mu.Lock()
+	s.running[j.TenantID]--
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *slowJobs) count(t domain.TenantID) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running[t]
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("never happened: " + what)
+		}
+	}
+}
+
+func TestWorker_slowJobsDoNotBlockOthers(t *testing.T) {
+	st := testStore(t)
+	tenant := func(name string) domain.TenantID {
+		t.Helper()
+		created := &domain.Tenant{Name: name}
+		if err := st.CreateTenant(t.Context(), created); err != nil {
+			t.Fatal(err)
+		}
+		return created.ID
+	}
+	greedy, b, c := tenant("greedy"), tenant("b"), tenant("c")
+	add := func(tenant domain.TenantID, kind domain.JobKind, n int) {
+		t.Helper()
+		for range n {
+			if err := st.Tenant(tenant).EnqueueJob(t.Context(), &domain.Job{Kind: kind, SubjectID: uuid.New(), MaxAttempts: 1, RunAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	finished := func(kind domain.JobKind) int {
+		n := 0
+		counts, err := st.CountJobs(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range counts {
+			if c.Kind == kind && c.State == domain.JobSucceeded {
+				n += int(c.Total)
+			}
+		}
+		return n
+	}
+	issuing, quick := newSlowJobs(), func(context.Context, *domain.Job) error { return nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	var replicas sync.WaitGroup
+	for range 2 {
+		w := NewWorker(st, map[domain.JobKind]Handler{"slow": issuing.run, "quick": quick, domain.JobDeliver: quick})
+		w.poll = 20 * time.Millisecond
+		replicas.Go(func() { w.Run(ctx) })
+	}
+	defer func() { cancel(); replicas.Wait() }()
+
+	// One tenant alone gets half of each replica's slots.
+	const total = 40
+	add(greedy, "slow", total)
+	eventually(t, "a single tenant uses its share", func() bool { return issuing.count(greedy) == slots })
+	add(greedy, domain.JobDeliver, 3)
+	eventually(t, "deliveries pass by slow issuing", func() bool { return finished(domain.JobDeliver) == 3 })
+	// The others come later, with everything the first tenant wants still waiting.
+	add(b, "slow", total)
+	eventually(t, "a second tenant gets slots", func() bool { return issuing.count(b) >= 2 })
+	add(c, "quick", 5)
+	eventually(t, "a third tenant finishes its work", func() bool { return finished("quick") == 5 })
+
+	close(issuing.end)
+	eventually(t, "everything finishes", func() bool { return finished("slow") == 2*total })
+	if got := issuing.most[greedy]; got > slots {
+		t.Errorf("one tenant used %d of %d slots", got, 2*slots)
 	}
 }

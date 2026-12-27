@@ -121,7 +121,7 @@ func TestScheduler_policyViolationIsTriedOnce(t *testing.T) {
 	tick := func() (err error) {
 		t.Helper()
 		s.tick(ctx, slog.Default(), clock.Real{})
-		j, cerr := all.ClaimJob(ctx, "w", time.Now(), time.Now().Add(time.Minute))
+		j, cerr := all.ClaimJob(ctx, port.JobClaim{LockedBy: "w", Now: time.Now(), Until: time.Now().Add(time.Minute)})
 		must(cerr)
 		if j == nil {
 			return nil

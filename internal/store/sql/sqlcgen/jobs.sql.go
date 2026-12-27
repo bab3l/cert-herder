@@ -335,22 +335,57 @@ func (q *Queries) ListJobsForSubject(ctx context.Context, arg ListJobsForSubject
 	return items, nil
 }
 
-const nextRunnableJobID = `-- name: NextRunnableJobID :one
-SELECT id FROM jobs
-WHERE (state = 'queued' AND run_at <= ?1) OR (state = 'running' AND locked_until <= ?2)
-ORDER BY run_at LIMIT 1
+const nextRunnableJobs = `-- name: NextRunnableJobs :many
+SELECT q.id, q.tenant_id FROM (
+    SELECT j.id, j.tenant_id, j.run_at,
+           ROW_NUMBER() OVER (PARTITION BY j.tenant_id ORDER BY j.run_at, j.id) AS place
+    FROM jobs j
+    WHERE ((j.state = 'queued' AND j.run_at <= ?1) OR (j.state = 'running' AND j.locked_until <= ?1))
+      AND CASE WHEN j.kind LIKE 'delivery.%' THEN 'delivery' ELSE 'other' END = ?2
+) q
+LEFT JOIN (
+    SELECT r.tenant_id, COUNT(*) AS total FROM jobs r
+    WHERE r.state = 'running' AND r.locked_until > ?1
+      AND CASE WHEN r.kind LIKE 'delivery.%' THEN 'delivery' ELSE 'other' END = ?2
+    GROUP BY r.tenant_id
+) busy ON busy.tenant_id = q.tenant_id
+WHERE q.place = 1
+ORDER BY COALESCE(busy.total, 0), q.run_at, q.tenant_id
 `
 
-type NextRunnableJobIDParams struct {
-	RunAt       int64
-	LockedUntil int64
+type NextRunnableJobsParams struct {
+	Now  int64
+	Sort string
 }
 
-func (q *Queries) NextRunnableJobID(ctx context.Context, arg NextRunnableJobIDParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, nextRunnableJobID, arg.RunAt, arg.LockedUntil)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+type NextRunnableJobsRow struct {
+	ID       string
+	TenantID string
+}
+
+// The next job of each tenant that has one, those with the fewest running jobs first. sort is
+// 'delivery' or 'other'.
+func (q *Queries) NextRunnableJobs(ctx context.Context, arg NextRunnableJobsParams) ([]NextRunnableJobsRow, error) {
+	rows, err := q.db.QueryContext(ctx, nextRunnableJobs, arg.Now, arg.Sort)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []NextRunnableJobsRow{}
+	for rows.Next() {
+		var i NextRunnableJobsRow
+		if err := rows.Scan(&i.ID, &i.TenantID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const releaseJob = `-- name: ReleaseJob :execrows

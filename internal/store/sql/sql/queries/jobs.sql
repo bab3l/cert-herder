@@ -32,10 +32,24 @@ DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg
 -- name: GetClaimedJob :one
 SELECT * FROM jobs WHERE id = sqlc.arg(id) AND locked_by = sqlc.arg(locked_by);
 
--- name: NextRunnableJobID :one
-SELECT id FROM jobs
-WHERE (state = 'queued' AND run_at <= sqlc.arg(run_at)) OR (state = 'running' AND locked_until <= sqlc.arg(locked_until))
-ORDER BY run_at LIMIT 1;
+-- name: NextRunnableJobs :many
+-- The next job of each tenant that has one, those with the fewest running jobs first. sort is
+-- 'delivery' or 'other'.
+SELECT q.id, q.tenant_id FROM (
+    SELECT j.id, j.tenant_id, j.run_at,
+           ROW_NUMBER() OVER (PARTITION BY j.tenant_id ORDER BY j.run_at, j.id) AS place
+    FROM jobs j
+    WHERE ((j.state = 'queued' AND j.run_at <= sqlc.arg(now)) OR (j.state = 'running' AND j.locked_until <= sqlc.arg(now)))
+      AND CASE WHEN j.kind LIKE 'delivery.%' THEN 'delivery' ELSE 'other' END = sqlc.arg(sort)
+) q
+LEFT JOIN (
+    SELECT r.tenant_id, COUNT(*) AS total FROM jobs r
+    WHERE r.state = 'running' AND r.locked_until > sqlc.arg(now)
+      AND CASE WHEN r.kind LIKE 'delivery.%' THEN 'delivery' ELSE 'other' END = sqlc.arg(sort)
+    GROUP BY r.tenant_id
+) busy ON busy.tenant_id = q.tenant_id
+WHERE q.place = 1
+ORDER BY COALESCE(busy.total, 0), q.run_at, q.tenant_id;
 
 -- name: ClaimJob :execrows
 UPDATE jobs SET state = 'running', attempts = attempts + 1, locked_by = sqlc.arg(locked_by),

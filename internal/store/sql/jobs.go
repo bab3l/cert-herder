@@ -2,8 +2,8 @@ package sqlstore
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -84,24 +84,32 @@ func (t *tenantStore) ListJobs(ctx context.Context, subjectID uuid.UUID) ([]doma
 	return convert(rows, err, jobFromRow)
 }
 
-func (s *Store) ClaimJob(ctx context.Context, lockedBy string, now, until time.Time) (*domain.Job, error) {
-	next := sqlcgen.NextRunnableJobIDParams{RunAt: now.UnixMilli(), LockedUntil: now.UnixMilli()}
-	// Another worker may take the job between the statements; then try the next one.
+func (s *Store) ClaimJob(ctx context.Context, c port.JobClaim) (*domain.Job, error) {
+	next := sqlcgen.NextRunnableJobsParams{Now: c.Now.UnixMilli(), Sort: "other"}
+	if c.Delivery {
+		next.Sort = "delivery"
+	}
+	// Other workers may take the jobs between the statements; then look again.
 	for range 5 {
-		id, err := s.q.NextRunnableJobID(ctx, next)
-		if errors.Is(err, sql.ErrNoRows) {
+		rows, err := s.q.NextRunnableJobs(ctx, next)
+		if err != nil {
+			return nil, err
+		}
+		if c.Skip != nil {
+			rows = slices.DeleteFunc(rows, func(r sqlcgen.NextRunnableJobsRow) bool { return c.Skip(domain.TenantID(r.TenantID)) })
+		}
+		if len(rows) == 0 {
 			return nil, nil
 		}
-		if err != nil {
-			return nil, err
-		}
-		n, err := s.q.ClaimJob(ctx, sqlcgen.ClaimJobParams{LockedBy: lockedBy, LockedUntil: until.UnixMilli(), Now: now.UnixMilli(), ID: id})
-		if err != nil {
-			return nil, err
-		}
-		if n > 0 {
-			row, err := s.q.GetClaimedJob(ctx, sqlcgen.GetClaimedJobParams{ID: id, LockedBy: lockedBy})
-			return one(row, err, jobFromRow)
+		for _, r := range rows {
+			n, err := s.q.ClaimJob(ctx, sqlcgen.ClaimJobParams{LockedBy: c.LockedBy, LockedUntil: c.Until.UnixMilli(), Now: c.Now.UnixMilli(), ID: r.ID})
+			if err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				row, err := s.q.GetClaimedJob(ctx, sqlcgen.GetClaimedJobParams{ID: r.ID, LockedBy: c.LockedBy})
+				return one(row, err, jobFromRow)
+			}
 		}
 	}
 	return nil, nil
