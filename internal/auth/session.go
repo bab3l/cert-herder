@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexedwards/scs/redisstore"
 	"github.com/alexedwards/scs/v2"
 	"github.com/alexedwards/scs/v2/memstore"
 	"github.com/gomodule/redigo/redis"
@@ -45,11 +44,11 @@ func NewSessionManager(cfg config.Config) *scs.SessionManager {
 				return err
 			},
 		}
-		sm.Store = redisstore.New(pool)
+		sm.Store = newRedisStore(pool)
 	} else {
-		sm.Store = memstore.New()
+		sm.Store = newMemoryStore(memstore.New())
 	}
-	sm.Lifetime, sm.IdleTimeout = sessionLifetime, sessionIdle
+	sm.Lifetime = sessionLifetime // see idleStore for sessionIdle
 	sm.HashTokenInStore = true
 	sm.Cookie.Name = "cert_herder_session"
 	sm.Cookie.HttpOnly = true

@@ -3,9 +3,13 @@
 package auth
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/gomodule/redigo/redis"
 
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/integrationtests"
@@ -51,5 +55,20 @@ func TestIntegration_SessionRedis_RoundTrip(t *testing.T) {
 	}
 	if got != "redis-roundtrip-user" {
 		t.Fatalf("session round-trip: got %q", got)
+	}
+
+	checkStaysEnded(t, sm)
+
+	key := func(cookie *http.Cookie) string { // as the session manager hashes it
+		sum := sha256.Sum256([]byte(cookie.Value))
+		return redisPrefix + base64.RawURLEncoding.EncodeToString(sum[:])
+	}(rec1.Result().Cookies()[0])
+	conn, err := redis.Dial("tcp", cfg.SessionRedisAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if left, err := redis.Int(conn.Do("TTL", key)); err != nil || left < 3500 || left > 3600 {
+		t.Errorf("the session ends in %d seconds, want an hour: %v", left, err)
 	}
 }
