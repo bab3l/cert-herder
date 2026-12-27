@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cert-herder/cert-herder/internal/certimport"
+	"github.com/cert-herder/cert-herder/internal/fairslots"
 )
 
 // Command is the argument that makes a program call [Main]. People have no use for it.
@@ -29,9 +30,10 @@ const Command = "decode-pfx"
 const (
 	softMemory = 128 << 20
 	hardMemory = 256 << 20 // more than the child has at its start
-	// maxLife ends a child whose parent died before it could stop it.
-	maxLife = 2 * time.Minute
 )
+
+// maxLife ends a child whose parent died before it could stop it. Only tests change it.
+var maxLife = 2 * time.Minute
 
 // Exit codes of the child. Go itself uses 2 when memory runs out.
 const (
@@ -52,24 +54,29 @@ func Main() {
 
 // Runner starts the children.
 type Runner struct {
-	slots     chan struct{}
+	slots     *fairslots.Slots
 	timeLimit time.Duration
 }
 
-// New returns a runner that has at most the given number of children at a time, and gives each file
-// the given time.
-func New(children int, timeLimit time.Duration) *Runner {
-	return &Runner{slots: make(chan struct{}, children), timeLimit: timeLimit}
+// New returns a runner that has at most the given number of children at a time, in total and for each
+// owner, and gives each file the given time.
+func New(children, perOwner int, timeLimit time.Duration) *Runner {
+	return &Runner{slots: fairslots.New(children, perOwner), timeLimit: timeLimit}
 }
 
-// Run is a [certimport.PFXProcess].
-func (r *Runner) Run(ctx context.Context, request []byte) ([]byte, error) {
-	select {
-	case r.slots <- struct{}{}:
-		defer func() { <-r.slots }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+// For returns what opens the files of one owner, such as a tenant.
+func (r *Runner) For(owner string) certimport.PFXProcess {
+	return func(ctx context.Context, request []byte) ([]byte, error) {
+		release, err := r.slots.Acquire(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return r.run(ctx, request)
 	}
+}
+
+func (r *Runner) run(ctx context.Context, request []byte) ([]byte, error) {
 	path, err := program()
 	if err != nil {
 		return nil, err
@@ -83,6 +90,10 @@ func (r *Runner) Run(ctx context.Context, request []byte) ([]byte, error) {
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(request), &out
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second
+	dieWithParent(cmd)
+	// Linux ends the child together with the thread that started it.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	err = cmd.Run()
 	var exit *exec.ExitError
 	switch {

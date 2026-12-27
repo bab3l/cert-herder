@@ -46,9 +46,9 @@ func WithKey(key crypto.Signer) Option {
 }
 
 // CA makes a certificate authority, self-signed if parent is nil.
-func CA(t testing.TB, parent *Cert, name string) *Cert {
+func CA(t testing.TB, parent *Cert, name string, options ...Option) *Cert {
 	t.Helper()
-	return issue(t, parent, name, Change(func(c *x509.Certificate) { c.IsCA = true }))
+	return issue(t, parent, name, append([]Option{Change(func(c *x509.Certificate) { c.IsCA = true })}, options...)...)
 }
 
 // Server makes a certificate for the name that is valid for 90 days, self-signed if ca is nil.

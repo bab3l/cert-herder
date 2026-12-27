@@ -34,6 +34,7 @@ const (
 	CodeWrongChain            Code = "wrong_chain"
 	CodeExpiredChain          Code = "expired_chain"
 	CodeSelfSigned            Code = "self_signed"
+	CodeOtherIssuer           Code = "other_issuer"
 	CodeDuplicate             Code = "duplicate"
 	CodeEncrypted             Code = "encrypted"
 	CodeUnparsable            Code = "unparsable"

@@ -38,6 +38,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == pfxproc.Command {
 		pfxproc.Main()
 	}
+	if len(os.Args) > 1 && os.Args[1] == "import" { // the program itself, for tests with a terminal
+		main()
+	}
 	os.Exit(m.Run())
 }
 
@@ -64,6 +67,7 @@ func (l *logBuffer) String() string {
 type service struct {
 	*testing.T
 	url, key string
+	handler  http.Handler
 	store    port.TenantStore
 	system   *sqlstore.Store
 	log      *logBuffer
@@ -112,7 +116,7 @@ func newService(t *testing.T) *service {
 	wait := start(ctx)
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() { srv.Close(); cancel(); wait() })
-	s.url = srv.URL
+	s.url, s.handler = srv.URL, h
 	return s
 }
 
@@ -148,7 +152,7 @@ func cli(t *testing.T, env map[string]string, stdin string, args ...string) (cod
 	var out, errs bytes.Buffer
 	code = run(t.Context(), environment{
 		stdin: strings.NewReader(stdin), stdout: &out, stderr: &errs, getenv: func(k string) string { return env[k] },
-		readPassword: func() (string, error) { return "", errors.New("no terminal") },
+		readPassword: func(context.Context) (string, error) { return "", errors.New("no terminal") },
 	}, args)
 	return code, out.String(), errs.String()
 }
@@ -241,14 +245,14 @@ func TestImport_wholePath(t *testing.T) {
 	code, out, errs := cli(t, nil, "", append(args, "--dry-run")...)
 	r.checkSecrets(t, "output", out+errs)
 	contains(t, out, "4 can be imported, 2 skipped", "PKCS#7", `[31mred.crt`, "symbolic link", "Nothing was changed", "backup/shop (copy).crt and")
-	if code != exitOK {
+	if code != exitFailed { // because of the unreadable files in junk
 		t.Errorf("exit code %d: %s", code, errs)
 	}
 
 	code, out, errs = cli(t, s.env(), "", append(args, "--dry-run")...)
 	r.checkSecrets(t, "output", out+errs)
 	contains(t, out, "4 to be created, 2 skipped", "wildcard.apps.test", "partner.test: no private key found")
-	if code != exitOK || len(s.certs()) != 0 {
+	if code != exitFailed || len(s.certs()) != 0 {
 		t.Fatalf("dry run: exit code %d, stored %v, %s", code, s.certs(), errs)
 	}
 
@@ -262,7 +266,7 @@ func TestImport_wholePath(t *testing.T) {
 	r.checkSecrets(t, "output", out+errs)
 	contains(t, out, "4 created, 2 skipped")
 	certs := s.certs()
-	if code != exitOK || len(certs) != 4 {
+	if code != exitFailed || len(certs) != 4 {
 		t.Fatalf("exit code %d, stored %v, %s", code, certs, errs)
 	}
 	for name, hasKey := range map[string]bool{"shop.test": true, "win.test": true, "wildcard.apps.test": true, "partner.test": false} {
@@ -273,7 +277,10 @@ func TestImport_wholePath(t *testing.T) {
 		}
 	}
 
-	// A second run changes nothing.
+	// A second run changes nothing. Without the junk there is nothing to complain about.
+	if err := os.RemoveAll(filepath.Join(r.dir, "junk")); err != nil {
+		t.Fatal(err)
+	}
 	code, out, errs = cli(t, s.env(), "", append(args, "--yes", "--json")...)
 	r.checkSecrets(t, "output", out+errs)
 	var result struct {
@@ -402,6 +409,71 @@ func TestImport_oneFailureDoesNotStopTheRest(t *testing.T) {
 	}
 }
 
+func TestImport_exitCode(t *testing.T) {
+	s := newService(t)
+	bare, ca := certtest.Server(t, nil, "bare.test"), certtest.CA(t, nil, "CA")
+	real, fake := certtest.Server(t, ca, "real.test"), certtest.Server(t, nil, "real.test")
+	check := func(want int, text string, files map[string][]byte) {
+		t.Helper()
+		r := &repository{dir: t.TempDir()}
+		for name, content := range files {
+			r.write(t, name, content)
+		}
+		for _, mode := range []string{"--dry-run", "--yes"} {
+			code, out, errs := cli(t, s.env(), "", "import", "--dir", r.dir, mode)
+			contains(t, out, text)
+			if code != want {
+				t.Errorf("%s %s: exit code %d, want %d: %s", text, mode, code, want, errs)
+			}
+		}
+	}
+	check(exitOK, "bare.test", map[string][]byte{"a.pem": bare.PEM()})
+	check(exitFailed, "key not stored", map[string][]byte{"a.pem": append(bare.PEM(), bare.KeyPEM(t)...)})
+	check(exitFailed, "PKCS#7", map[string][]byte{"a.pem": bare.PEM(), "b.p7b": pem.EncodeToMemory(&pem.Block{Type: "PKCS7", Bytes: []byte{1}})})
+	check(exitFailed, "ambiguous", map[string][]byte{"a.pem": append(real.PEM(), real.KeyPEM(t)...), "b.pem": append(fake.PEM(), fake.KeyPEM(t)...)})
+	if c := s.certs(); len(c) != 2 || !bytes.Equal(s.versions(c["real.test"])[0].LeafPEM, real.PEM()) {
+		t.Errorf("stored %v", c)
+	}
+}
+
+func TestImport_keysFollowConfirmation(t *testing.T) {
+	s := newService(t)
+	var sent logBuffer
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req importRequest
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &req)
+		for _, f := range req.Files {
+			_, _ = sent.Write(f.Content)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		s.handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	env := s.env()
+	env["CERT_HERDER_URL"] = srv.URL
+	r := &repository{dir: t.TempDir()}
+	c := certtest.Server(t, nil, "a.test")
+	r.write(t, "a.pem", c.PEM(), c.KeyPEM(t))
+	args := []string{"import", "--dir", r.dir}
+	for _, tc := range []struct {
+		stdin string
+		more  []string
+	}{{"", []string{"--dry-run"}}, {"n\n", nil}} {
+		_, out, _ := cli(t, env, tc.stdin, append(args, tc.more...)...)
+		contains(t, out, "to be created", "yes")
+		if !strings.Contains(sent.String(), "CERTIFICATE") || strings.Contains(sent.String(), "PRIVATE KEY") {
+			t.Fatalf("sent before confirmation: %s", sent.String())
+		}
+	}
+	if code, _, errs := cli(t, env, "y\n", args...); code != exitOK || !strings.Contains(sent.String(), "PRIVATE KEY") {
+		t.Errorf("exit code %d, %s", code, errs)
+	}
+	if c := s.certs()["a.test"]; !s.versions(c)[0].HasPrivateKey {
+		t.Error("the key was not stored")
+	}
+}
+
 func TestImport_refusesUnsafeServers(t *testing.T) {
 	dir := t.TempDir()
 	for url, ok := range map[string]bool{
@@ -463,6 +535,43 @@ func (s *service) post(path, body string) (int, string) {
 		s.Fatal(err)
 	}
 	return res.StatusCode, string(text)
+}
+
+// deadlineWriter records the read deadlines that a handler sets.
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *deadlineWriter) SetReadDeadline(t time.Time) error {
+	w.deadlines = append(w.deadlines, t)
+	return nil
+}
+
+type lateBody struct{}
+
+func (lateBody) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+func TestServer_slowUploads(t *testing.T) {
+	s := newService(t)
+	cert := &domain.Certificate{Name: "m", ProviderKind: domain.ProviderKindManual, Domains: []string{"m.test"}, Status: domain.StatusDraft}
+	if err := s.store.CreateCertificate(t.Context(), cert); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"import", cert.ID.String() + "/versions"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/certificates/"+path, lateBody{})
+		req.Header.Set("X-API-Key", s.key)
+		w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+		start := time.Now()
+		s.handler.ServeHTTP(w, req)
+		// The deadline must pass through everything that wraps the connection, and must not affect the next request.
+		if len(w.deadlines) != 2 || w.deadlines[0].Before(start) || w.deadlines[0].After(start.Add(time.Minute)) || !w.deadlines[1].IsZero() {
+			t.Errorf("%s: deadlines %v", path, w.deadlines)
+		}
+		if w.Code != http.StatusRequestTimeout {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
 }
 
 func TestServer_uploads(t *testing.T) {

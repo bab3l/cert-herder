@@ -55,17 +55,22 @@ const (
 	Newer                       // supersedes the other
 	Older                       // superseded by the other
 	Independent                 // versions of each other, but neither supersedes the other
+	OtherIssuer                 // the same in everything but the CA, so neither supersedes the other
 )
 
 // CompareTo relates c to a certificate that is not in the report, by the rules in the
-// package documentation.
+// package documentation. Besides, c is never newer if only the other has its private key,
+// even if that has expired: whoever uses the other needs a key.
 func (c *Certificate) CompareTo(other *x509.Certificate, otherHasKey bool, now time.Time) Relation {
 	if c.cert == nil || versionGroup(c.cert) == "" || versionGroup(c.cert) != versionGroup(other) {
 		return Unrelated
 	}
+	if issuerID(c.cert) != issuerID(other) {
+		return OtherIssuer
+	}
 	x, y := newVersion(&foundCert{cert: c.cert}, c.HasKey, now), newVersion(&foundCert{cert: other}, otherHasKey, now)
 	switch order := compareVersions(x, y); {
-	case order < 0 && x.supersedes(y):
+	case order < 0 && x.supersedes(y) && (x.hasKey || !y.hasKey):
 		return Newer
 	case order > 0 && y.supersedes(x):
 		return Older
@@ -74,7 +79,7 @@ func (c *Certificate) CompareTo(other *x509.Certificate, otherHasKey bool, now t
 }
 
 // supersedes implements the rules in the package documentation. It assumes that v is
-// newer if both are in the same state.
+// newer if both are in the same state, and that both have the same issuer.
 func (v version) supersedes(old version) bool {
 	if v.state == notYetValid || old.state == notYetValid || v.state > old.state {
 		return false
@@ -107,8 +112,8 @@ func usage(c *x509.Certificate) (role string, clientAuth bool) {
 	return strings.Join(uses, ","), clientAuth
 }
 
-// versionGroup is equal for certificates that are versions of each other, and empty for
-// one without a name.
+// versionGroup is equal for certificates that are versions of each other if they also have
+// the same issuer. It is empty for one without a name.
 func versionGroup(c *x509.Certificate) string {
 	n := names(c)
 	if len(n) == 0 {
@@ -126,7 +131,10 @@ func (a *assembler) groupVersions(leaves []*foundCert) [][]*foundCert {
 	related := map[string][]version{}
 	var order []string
 	for _, f := range leaves {
-		id := cmp.Or(versionGroup(f.cert), f.fingerprint)
+		id := f.fingerprint
+		if group := versionGroup(f.cert); group != "" {
+			id = group + "\n" + issuerID(f.cert)
+		}
 		if related[id] == nil {
 			order = append(order, id)
 		}

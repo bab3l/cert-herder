@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -178,7 +179,7 @@ func (c *call) decode(v any) error {
 	var wrongType *json.UnmarshalTypeError
 	msg := "invalid JSON"
 	switch {
-	case errors.As(err, &tooLarge):
+	case errors.As(err, &tooLarge), errors.Is(err, os.ErrDeadlineExceeded):
 		return err
 	case errors.As(err, &wrongType) && wrongType.Field != "":
 		msg = wrongType.Field + " has the wrong type"

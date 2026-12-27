@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/certimport"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/fairslots"
 	"github.com/cert-herder/cert-herder/internal/service/importer"
 )
 
@@ -20,9 +24,10 @@ const (
 	// maxImportBody is for base64, so it allows about 6 MiB of files.
 	maxImportBody = 8 << 20
 
-	maxUploads = 4 // processed at a time, since each is held in memory
-	uploadWait = 10 * time.Second
-	uploadTime = 60 * time.Second // to receive one
+	maxUploads       = 4 // processed at a time, since each is held in memory
+	maxUploadsTenant = 2
+	uploadWait       = 10 * time.Second
+	uploadTime       = 20 * time.Second // to receive one
 )
 
 func bodyLimit(path string) int64 {
@@ -33,27 +38,27 @@ func bodyLimit(path string) int64 {
 }
 
 func (h *Handlers) importRoutes() []route {
-	slots := make(chan struct{}, maxUploads)
+	slots := fairslots.New(maxUploads, maxUploadsTenant)
 	return []route{
 		{"POST", importPath, apiauth.CertificatesWrite, withSlot(slots, h.importCertificates)},
 		{"POST", "/certificates/{id}/versions", apiauth.CertificatesWrite, withSlot(slots, h.uploadVersion)},
 	}
 }
 
-// withSlot runs the handler when there is room in slots, for which it waits a little.
-func withSlot(slots chan struct{}, handle func(*call) error) func(*call) error {
+// withSlot runs the handler when there is room for the tenant in slots, for which it waits a little.
+func withSlot(slots *fairslots.Slots, handle func(*call) error) func(*call) error {
 	return func(c *call) error {
-		wait := time.NewTimer(uploadWait)
-		defer wait.Stop()
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		case <-wait.C:
+		wait, cancel := context.WithTimeout(c.Context(), uploadWait)
+		defer cancel()
+		release, err := slots.Acquire(wait, string(c.caller.TenantID))
+		if err != nil {
+			if c.Context().Err() != nil {
+				return c.Context().Err()
+			}
 			c.w.Header().Set("Retry-After", strconv.Itoa(int(uploadWait.Seconds())))
 			return apierr.New(http.StatusServiceUnavailable, "busy", "too many uploads at the moment; try again later")
-		case <-c.Context().Done():
-			return c.Context().Err()
 		}
+		defer release()
 		return handle(c)
 	}
 }
@@ -64,7 +69,11 @@ func (c *call) decodeUpload(v any) error {
 	// Not every ResponseWriter has deadlines; those of the server do.
 	_ = control.SetReadDeadline(time.Now().Add(uploadTime))
 	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
-	return c.decode(v)
+	err := c.decode(v)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return apierr.New(http.StatusRequestTimeout, "timeout", "the request body took too long to arrive")
+	}
+	return err
 }
 
 type importInput struct {
@@ -74,11 +83,12 @@ type importInput struct {
 	} `json:"files"`
 	Passwords      []string    `json:"passwords"`
 	DryRun         bool        `json:"dry_run"`
+	WithKey        []string    `json:"with_key"`
 	Name           string      `json:"name"`
 	ConsumerID     *uuid.UUID  `json:"consumer_id"`
 	ProfileID      *uuid.UUID  `json:"profile_id"`
 	DestinationIDs []uuid.UUID `json:"destination_ids"`
-	KeyExposed     bool        `json:"key_exposed"`
+	KeyExposed     *bool       `json:"key_exposed"`
 }
 
 func (h *Handlers) importCertificates(c *call) error {
@@ -91,7 +101,7 @@ func (h *Handlers) importCertificates(c *call) error {
 	}
 	req := importer.Request{
 		Passwords: certimport.NewPasswords(in.Passwords...), DryRun: in.DryRun, Name: in.Name,
-		ConsumerID: in.ConsumerID, ProfileID: in.ProfileID, KeyExposed: in.KeyExposed,
+		ConsumerID: in.ConsumerID, ProfileID: in.ProfileID, KeyExposed: in.KeyExposed, WithKey: in.WithKey,
 		SetDestinations: func(cert *domain.Certificate) error { return h.setDestinations(c, cert, uniqueIDs(in.DestinationIDs)) },
 	}
 	for i, f := range in.Files {
@@ -111,7 +121,7 @@ type versionInput struct {
 	CertificatePEM string `json:"certificate_pem"`
 	ChainPEM       string `json:"chain_pem"`
 	PrivateKeyPEM  string `json:"private_key_pem"`
-	KeyExposed     bool   `json:"key_exposed"`
+	KeyExposed     *bool  `json:"key_exposed"`
 	Force          bool   `json:"force"`
 }
 

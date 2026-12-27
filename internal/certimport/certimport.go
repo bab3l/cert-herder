@@ -17,7 +17,12 @@
 // authentication. RSA and ECDSA certificates are kept apart because servers use both at
 // once. Among versions:
 //
-//   - A valid certificate supersedes every expired one.
+//   - One supersedes the other only if both come from the same CA: their issuers have the
+//     same organisation and country, and both or neither have a word such as "staging" or
+//     "test" in their name. Issuers without an organisation must be equal. Self-signed
+//     certificates are never the same CA as others. These are only names, which anybody
+//     can put in a certificate.
+//   - A valid certificate supersedes an expired one.
 //   - Between two valid or two expired ones, the newer supersedes the older, by start and
 //     then by end of validity, unless only the older has its private key or only the
 //     older allows client authentication.
@@ -54,7 +59,7 @@ import (
 	"time"
 )
 
-// ErrTooLarge is returned by [Parse] when there are too many inputs or one is too big.
+// ErrTooLarge is returned when there are too many inputs or passwords, or one input is too big.
 var ErrTooLarge = errors.New("import input is too large")
 
 const (
@@ -108,7 +113,7 @@ type Options struct {
 
 func (o Options) withDefaults(files int, iterations int64) (Options, error) {
 	if n := len(o.Passwords.all()); n > maxPasswords {
-		return o, fmt.Errorf("%d passwords given, at most %d are allowed", n, maxPasswords)
+		return o, fmt.Errorf("%w: %d passwords, at most %d are allowed", ErrTooLarge, n, maxPasswords)
 	}
 	if o.Now.IsZero() {
 		o.Now = time.Now()
