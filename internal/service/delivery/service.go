@@ -31,6 +31,8 @@ const (
 	repairInterval = 24 * time.Hour
 	// failedPause keeps a job that broke down from being queued again at once.
 	failedPause = 2 * time.Minute
+	// busyPause is the least wait for a server that is slow.
+	busyPause = 15 * time.Second
 	// checkRetention is short, because checks would crowd out other jobs in a certificate's list.
 	checkRetention = time.Hour
 	// maxAttempts never runs out: a delivery is wanted until its destination is removed.
@@ -63,9 +65,10 @@ type Service struct {
 
 // New returns a service. allowHTTP permits destinations without TLS, for development.
 func New(store Store, alog *audit.Logger, clk clock.Clock, allowHTTP bool) *Service {
-	open := func(d *domain.Destination) (port.Destination, error) { return openVault(d, allowHTTP) }
 	s := &Service{store: store, audit: alog, clock: clk, interval: reconcileInterval, kick: make(chan struct{}, 1)}
-	s.clients = clients{open: open, now: s.now}
+	s.clients = clients{now: s.now, open: func(tenant domain.TenantID, l login) (connection, error) {
+		return openVault(l, allowHTTP, s.gate(tenant, l))
+	}}
 	return s
 }
 
@@ -94,11 +97,14 @@ func (s *Service) DeliverNow(ctx context.Context, tenant domain.TenantID, certif
 	return err
 }
 
-// DestinationChanged looks for work now. A new revision of a destination concerns all its certificates.
+// DestinationChanged looks for work now. A new revision of a destination concerns all its certificates, and
+// the store has made those that wait for another attempt due.
 func (s *Service) DestinationChanged() {
 	if s == nil {
 		return
 	}
+	s.clients.resume()
+	s.wake()
 	select {
 	case s.kick <- struct{}{}:
 	default:
@@ -266,13 +272,17 @@ func List(ctx context.Context, st port.TenantStore, certificateID uuid.UUID, now
 // current adds what the waiting jobs know.
 func current(d domain.Delivery, t domain.DeliveryTarget, v domain.CertificateVersion, now time.Time) Status {
 	st := Status{Delivery: d, Current: true, Sequence: v.Sequence, HasPrivateKey: v.HasPrivateKey, NextAttemptAt: t.NextAttemptAt}
-	if t.LoginRetryAt != nil && d.State != domain.DeliveryFailed {
+	switch {
+	case t.LoginRetryAt != nil && d.State != domain.DeliveryFailed:
 		st.NextAttemptAt = t.LoginRetryAt
 		if t.LoginError != "" || d.LastError == "" {
 			st.LastError = loginText(t)
 		}
-	} else if d.State == domain.DeliveryDrifted && st.NextAttemptAt == nil && d.DeliveredAt != nil {
+	case d.State == domain.DeliveryDrifted && st.NextAttemptAt == nil && d.DeliveredAt != nil:
 		at := d.DeliveredAt.Add(repairInterval)
+		st.NextAttemptAt = &at
+	case d.State == domain.DeliveryFailed && st.NextAttemptAt == nil && d.DeliveredAt != nil && d.CheckedAt != nil:
+		at := d.CheckedAt.Add(checkInterval)
 		st.NextAttemptAt = &at
 	}
 	if st.LastError == "" {

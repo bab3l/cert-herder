@@ -15,6 +15,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	"github.com/cert-herder/cert-herder/internal/storage"
 )
 
@@ -41,6 +42,8 @@ type resource[T, In any] struct {
 	param string
 	// updated, if set, runs after an update was stored.
 	updated func(*Handlers)
+	// loginError, if set, returns why the object's credentials were refused, or "".
+	loginError func(context.Context, port.TenantStore, *T) (string, error)
 }
 
 type inventoryDTO[In any] struct {
@@ -48,6 +51,7 @@ type inventoryDTO[In any] struct {
 	Settings In     `json:"-"`
 	// SecretsSet says which secrets are stored; their values are never returned.
 	SecretsSet map[string]bool `json:"secrets_set,omitempty"`
+	LoginError string          `json:"login_error,omitempty"`
 	CreatedAt  string          `json:"created_at"`
 	UpdatedAt  string          `json:"updated_at"`
 }
@@ -78,7 +82,7 @@ func (rs *resource[T, In]) routes(h *Handlers, path string) []route {
 	}
 }
 
-func (rs *resource[T, In]) dto(v *T) (inventoryDTO[In], error) {
+func (rs *resource[T, In]) dto(c *call, v *T) (inventoryDTO[In], error) {
 	id, _, created, updated := rs.meta(v)
 	in, err := rs.input(v)
 	d := inventoryDTO[In]{ID: id.String(), Settings: in, CreatedAt: formatTime(created), UpdatedAt: formatTime(updated)}
@@ -88,11 +92,14 @@ func (rs *resource[T, In]) dto(v *T) (inventoryDTO[In], error) {
 			d.SecretsSet[k] = true
 		}
 	}
+	if rs.loginError != nil && err == nil {
+		d.LoginError, err = rs.loginError(c.Context(), c.store, v)
+	}
 	return d, err
 }
 
 func (rs *resource[T, In]) send(c *call, status int, v *T) error {
-	d, err := rs.dto(v)
+	d, err := rs.dto(c, v)
 	if err != nil {
 		return err
 	}
@@ -133,7 +140,7 @@ func (rs *resource[T, In]) handleList(c *call) error {
 	}
 	out := make([]inventoryDTO[In], len(list))
 	for i := range list {
-		if out[i], err = rs.dto(&list[i]); err != nil {
+		if out[i], err = rs.dto(c, &list[i]); err != nil {
 			return err
 		}
 	}
@@ -374,8 +381,9 @@ var destinations = &resource[domain.Destination, destinationInput]{
 	meta: func(d *domain.Destination) (uuid.UUID, string, time.Time, time.Time) {
 		return d.ID, d.Name, d.CreatedAt, d.UpdatedAt
 	},
-	secrets: func(d *domain.Destination) domain.Secrets { return d.Secrets },
-	updated: func(h *Handlers) { h.Delivery.DestinationChanged() },
+	secrets:    func(d *domain.Destination) domain.Secrets { return d.Secrets },
+	updated:    func(h *Handlers) { h.Delivery.DestinationChanged() },
+	loginError: delivery.LoginError,
 }
 
 type zoneInput struct {

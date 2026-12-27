@@ -41,6 +41,12 @@ type fakeVault struct {
 	fail func(path string) error
 	// during runs in the middle of a delivery.
 	during func()
+	// refuse decides about logins. Without it none are needed.
+	refuse func(login) bool
+	roles  map[string]*role
+	locked bool // Vault would have locked a role
+	// slow says how long a server takes before it answers 504.
+	slow func(login) time.Duration
 }
 
 type entry struct {
@@ -50,38 +56,96 @@ type entry struct {
 	key         bool
 }
 
-// fakeClient shares a refused login for a minute, as vaultclient does.
+// fakeClient logs in through the gate, as vaultclient does, and keeps its token.
 type fakeClient struct {
 	*fakeVault
-	refusedAt time.Time
+	login    login
+	gate     loginGate
+	loggedIn bool
 }
 
-func (f *fakeVault) open(*domain.Destination) (port.Destination, error) {
+// role counts refused logins as Vault does.
+type role struct {
+	refused int
+	last    time.Time
+}
+
+func (f *fakeVault) open(l login, gate loginGate) (connection, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened++
-	return &fakeClient{fakeVault: f}, nil
+	c := &fakeClient{fakeVault: f, login: l, gate: gate}
+	return func(string) (port.Destination, error) { return c, nil }, nil
 }
 
-func (c *fakeClient) ask(path string) error {
-	now := time.Now()
-	if c.fail == nil {
-		c.calls = append(c.calls, now)
-		return nil
-	}
-	err := c.fail(path)
-	if errors.Is(err, vaultclient.ErrLogin) {
-		if c.refusedAt.IsZero() || now.Sub(c.refusedAt) >= time.Minute {
-			c.refusedAt = now
-			c.logins = append(c.logins, now)
-		}
+// logIn is called and returns with the lock held.
+func (c *fakeClient) logIn() error {
+	c.mu.Unlock()
+	done, err := c.gate(context.Background())
+	c.mu.Lock()
+	if err != nil {
 		return err
 	}
-	c.calls = append(c.calls, now)
+	if c.roles == nil {
+		c.roles = map[string]*role{}
+	}
+	r := c.roles[c.login.roleID]
+	if r == nil {
+		r = &role{}
+		c.roles[c.login.roleID] = r
+	}
+	if time.Since(r.last) >= 15*time.Minute {
+		r.refused = 0
+	}
+	if c.refuse(c.login) {
+		r.refused++
+		r.last = time.Now()
+		c.locked = c.locked || r.refused >= 5
+		c.logins = append(c.logins, r.last)
+		err = fmt.Errorf("%w: invalid role or secret ID", vaultclient.ErrLogin)
+	} else {
+		r.refused = 0
+		c.loggedIn = true
+	}
+	c.mu.Unlock()
+	done(err)
+	c.mu.Lock()
 	return err
 }
 
-func (c *fakeClient) Deliver(_ context.Context, req port.DeliveryRequest) (port.DeliveryState, error) {
+func (c *fakeClient) ask(ctx context.Context, path string) error {
+	if c.refuse != nil && !c.loggedIn {
+		if err := c.logIn(); err != nil {
+			return err
+		}
+	}
+	c.calls = append(c.calls, time.Now())
+	if c.slow != nil {
+		if d := c.slow(c.login); d > 0 {
+			c.mu.Unlock()
+			var err error
+			select {
+			case <-time.After(d):
+				err = &vaultclient.Error{Status: 504, Method: "GET", Path: path}
+			case <-ctx.Done():
+				err = fmt.Errorf("vault request: %w", ctx.Err())
+			}
+			c.mu.Lock()
+			return err
+		}
+	}
+	if c.fail == nil {
+		return nil
+	}
+	return c.fail(path)
+}
+
+// refuseAll makes every login fail from now on, and ends those there are.
+func (f *fakeVault) refuseAll(all bool) {
+	f.refuse = func(login) bool { return all }
+}
+
+func (c *fakeClient) Deliver(ctx context.Context, req port.DeliveryRequest) (port.DeliveryState, error) {
 	c.mu.Lock()
 	during := c.during
 	c.mu.Unlock()
@@ -90,7 +154,7 @@ func (c *fakeClient) Deliver(_ context.Context, req port.DeliveryRequest) (port.
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.ask(req.Path); err != nil {
+	if err := c.ask(ctx, req.Path); err != nil {
 		return port.DeliveryState{}, err
 	}
 	want := entry{req.Fingerprint, req.Sequence, 0, len(req.Certificate.PrivateKeyPEM) > 0}
@@ -108,10 +172,10 @@ func (c *fakeClient) Deliver(_ context.Context, req port.DeliveryRequest) (port.
 	return port.DeliveryState{Fingerprint: want.fingerprint, Revision: fmt.Sprint(want.revision), Written: true}, nil
 }
 
-func (c *fakeClient) Inspect(_ context.Context, path string) (port.DeliveryState, error) {
+func (c *fakeClient) Inspect(ctx context.Context, path string) (port.DeliveryState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.ask(path); err != nil {
+	if err := c.ask(ctx, path); err != nil {
 		return port.DeliveryState{}, err
 	}
 	held, ok := c.entries[path]
@@ -227,7 +291,8 @@ func (r *lazyRunner) ClaimJob(ctx context.Context, c port.JobClaim) (*domain.Job
 func (f *fixture) start() {
 	r := &lazyRunner{JobRunner: f.store, pause: time.Minute}
 	f.svc = New(f.store, &audit.Logger{Repo: f.store}, clock.Real{}, true)
-	f.svc.clients.open = f.vault.open
+	svc := f.svc
+	svc.clients.open = func(tenant domain.TenantID, l login) (connection, error) { return f.vault.open(l, svc.gate(tenant, l)) }
 	if f.interval != 0 {
 		f.svc.interval, r.pause = f.interval, 5*time.Minute
 	}
@@ -236,7 +301,6 @@ func (f *fixture) start() {
 	ctx, cancel := context.WithCancel(f.ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { w.Run(ctx) })
-	svc := f.svc
 	wg.Go(func() { svc.Run(ctx) })
 	f.stop = func() { cancel(); wg.Wait() }
 }
@@ -492,10 +556,7 @@ func TestNewerEntryAtDestination(t *testing.T) {
 
 func TestLoginRefused(t *testing.T) {
 	run(t, func(f *fixture) {
-		refuse := func(string) error {
-			return fmt.Errorf("look up mount: %w: invalid role or secret ID", vaultclient.ErrLogin)
-		}
-		f.vault.fail = refuse
+		f.vault.refuseAll(true)
 		var certs []*domain.Certificate
 		for i := range 12 {
 			c := f.certificate(fmt.Sprint(i, ".test"))
@@ -529,20 +590,22 @@ func TestLoginRefused(t *testing.T) {
 		}
 
 		// The role is repaired.
-		f.vault.set(func() { f.vault.fail = nil })
+		f.vault.set(func() { f.vault.refuseAll(false) })
 		f.wait(loginRetry + 3*time.Minute)
 		for _, c := range certs {
 			f.want(c, domain.DeliveryDelivered, "")
 		}
 
 		// New settings are tried at once.
-		f.vault.set(func() { f.vault.fail = refuse })
+		f.vault.set(func() { f.vault.refuseAll(true) })
+		f.stop()
+		f.start() // without the token
 		for _, c := range certs {
 			f.version(c)
 		}
 		f.wait(10 * time.Minute)
 		f.want(certs[3], domain.DeliveryPending, "vault login failed: invalid role")
-		f.vault.set(func() { f.vault.fail = nil })
+		f.vault.set(func() { f.vault.refuseAll(false) })
 		f.must(f.st.UpdateDestination(f.ctx, f.dest))
 		f.svc.DestinationChanged()
 		synctest.Wait()
@@ -551,12 +614,17 @@ func TestLoginRefused(t *testing.T) {
 		}
 
 		// The next change is wrong again.
-		f.vault.set(func() { f.vault.fail, f.vault.logins = refuse, nil })
+		f.vault.set(func() { f.vault.refuseAll(true); f.vault.logins = nil })
+		f.stop()
+		f.start()
 		f.must(f.st.UpdateDestination(f.ctx, f.dest))
 		f.svc.DestinationChanged()
 		f.wait(10 * time.Minute)
 		if n := len(f.vault.logins); n != 3 {
 			t.Errorf("%d attempts in ten minutes, want 3", n)
+		}
+		if f.vault.locked {
+			t.Error("Vault would have locked the role")
 		}
 	})
 }
@@ -669,14 +737,41 @@ func TestDrift(t *testing.T) {
 
 func TestCheckIsRejected(t *testing.T) {
 	run(t, func(f *fixture) {
+		f.slowly()
 		c := f.certificate("a.test")
-		f.version(c)
+		v := f.version(c)
 		synctest.Wait()
-		f.vault.set(func() {
-			f.vault.fail = func(string) error { return fmt.Errorf("permission denied: %w", port.ErrRejected) }
-		})
-		f.wait(checkInterval + time.Minute)
+		deny := func(on bool) {
+			f.vault.set(func() {
+				f.vault.fail = nil
+				if on {
+					f.vault.fail = func(string) error { return fmt.Errorf("permission denied: %w", port.ErrRejected) }
+				}
+			})
+		}
+		deny(true)
+		f.wait(checkInterval + 40*time.Minute)
 		f.want(c, domain.DeliveryFailed, "permission denied")
+		if got := f.current(c); got.NextAttemptAt == nil {
+			t.Error("it does not say that it will look again")
+		}
+		f.wait(checkInterval + 40*time.Minute)
+		f.want(c, domain.DeliveryFailed, "permission denied")
+		deny(false)
+		f.wait(checkInterval + 40*time.Minute)
+		f.want(c, domain.DeliveryDelivered, "")
+		if f.vault.writes != 1 {
+			t.Errorf("%d writes", f.vault.writes)
+		}
+
+		// The entry changed in the meantime.
+		deny(true)
+		f.wait(checkInterval + 40*time.Minute)
+		f.vault.tamper("a.test")
+		deny(false)
+		f.wait(checkInterval + 40*time.Minute)
+		f.wantEntry("a.test", v)
+		f.want(c, domain.DeliveryDelivered, "written again")
 	})
 }
 
@@ -744,27 +839,193 @@ func TestErrorText(t *testing.T) {
 	}
 }
 
-func TestClientsAreReplacedAndDropped(t *testing.T) {
+func TestClientsAreSharedAndDropped(t *testing.T) {
 	v := &fakeVault{}
 	now := time.Now()
-	c := clients{open: v.open, now: func() time.Time { return now }}
-	d := &domain.Destination{ID: uuid.New(), Revision: 1}
-	get := func(want int) {
+	c := clients{open: func(_ domain.TenantID, l login) (connection, error) { return v.open(l, nil) }, now: func() time.Time { return now }}
+	get := func(want int, tenant domain.TenantID, address, secret string) {
 		t.Helper()
-		if _, err := c.get("t", d); err != nil || v.opened != want {
+		if _, err := c.get(tenant, appRole(address, "r", secret)); err != nil || v.opened != want {
 			t.Fatalf("%d clients, want %d; %v", v.opened, want, err)
 		}
 	}
-	get(1)
-	get(1)
-	d.Revision = 2
-	get(2)
+	get(1, "t", "https://vault.test", "s")
+	get(1, "t", "https://VAULT.test:443/", "s")
+	get(2, "t", "https://vault.test", "new")
+	get(3, "other", "https://vault.test", "s")
 	now = now.Add(clientIdle)
 	c.prune()
-	get(2)
+	get(3, "t", "https://vault.test", "s")
 	now = now.Add(clientIdle + 1)
 	c.prune()
-	if len(c.list) != 0 {
+	if len(c.list) != 0 || len(c.servers) != 0 {
 		t.Error("an unused client is kept")
 	}
+}
+
+func appRole(address, role, secret string) *domain.Destination {
+	return &domain.Destination{
+		ID: uuid.New(), Name: uuid.NewString(), Type: domain.DestinationVaultKV, Secrets: domain.Secrets{domain.SecretVaultSecretID: secret},
+		Config: []byte(`{"address":"` + address + `","mount":"kv","auth":{"method":"approle","role_id":"` + role + `"}}`),
+	}
+}
+
+// at creates a certificate with a version at a new destination.
+func (f *fixture) at(d *domain.Destination) *domain.Certificate {
+	f.t.Helper()
+	d.ID = uuid.Nil
+	f.must(f.st.CreateDestination(f.ctx, d))
+	f.dest = d
+	c := f.certificate(d.ID.String())
+	f.version(c)
+	return c
+}
+
+func (f *fixture) change(d *domain.Destination) {
+	f.t.Helper()
+	f.must(f.st.UpdateDestination(f.ctx, d))
+	f.svc.DestinationChanged()
+}
+
+// A correction must not wait for the next attempt of what failed before.
+func TestCorrectedDestinationIsTriedAtOnce(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.fail = func(string) error { return &vaultclient.Error{Status: 503} }
+		c := f.certificate("a.test")
+		f.version(c)
+		f.wait(3 * time.Hour)
+		f.want(c, domain.DeliveryPending, "503")
+		f.vault.set(func() { f.vault.fail = nil })
+		f.change(f.dest)
+		f.wait(time.Second)
+		f.want(c, domain.DeliveryDelivered, "")
+	})
+}
+
+func TestDestinationsShareARole(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.slowly()
+		const url = "https://vault.test"
+		f.vault.refuse = func(l login) bool { return l.secret != "good" }
+		dests := []*domain.Destination{appRole(url, "r", "bad"), appRole(url+"/", "r", "bad"), appRole(url, "r", "bad"), appRole(url, "r", "worse")}
+		var certs []*domain.Certificate
+		for _, d := range dests {
+			certs = append(certs, f.at(d))
+		}
+		// A second replica shares the count.
+		first := f.stop
+		f.start()
+		second := f.stop
+		f.stop = func() { first(); second() }
+		f.wait(6 * time.Hour)
+		if n := len(f.vault.logins); n < 20 || n > 60 {
+			t.Errorf("%d attempts in six hours", n)
+		}
+		for i, c := range certs {
+			f.want(c, domain.DeliveryPending, "vault login failed")
+			if text, err := LoginError(f.ctx, f.st, dests[i]); err != nil || !strings.Contains(text, "invalid role") {
+				t.Errorf("destination says %q %v", text, err)
+			}
+		}
+		// Only one gets the right secret. Its login makes Vault forget the others' refusals.
+		dests[0].Secrets[domain.SecretVaultSecretID] = "good"
+		f.change(dests[0])
+		f.wait(loginRetry + 40*time.Minute)
+		f.want(certs[0], domain.DeliveryDelivered, "")
+		if text, err := LoginError(f.ctx, f.st, dests[0]); err != nil || text != "" {
+			t.Errorf("destination says %q %v", text, err)
+		}
+		f.want(certs[1], domain.DeliveryPending, "vault login failed")
+		f.wait(3 * time.Hour)
+		for _, d := range dests[1:] {
+			d.Secrets[domain.SecretVaultSecretID] = "good"
+			f.change(d)
+		}
+		f.wait(loginRetry + 40*time.Minute)
+		for _, c := range certs {
+			f.want(c, domain.DeliveryDelivered, "")
+		}
+		if f.vault.locked {
+			t.Errorf("Vault would have locked the role: %v", f.vault.logins)
+		}
+	})
+}
+
+// However often someone enters a wrong secret, the role is not locked.
+func TestManyWrongSecrets(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.refuse = func(l login) bool { return l.secret != "good" }
+		d := appRole("https://vault.test", "r", "0")
+		c := f.at(d)
+		for i := range 8 {
+			f.wait(time.Minute)
+			d.Secrets[domain.SecretVaultSecretID] = fmt.Sprint(i + 1)
+			f.change(d)
+		}
+		f.wait(time.Second)
+		f.want(c, domain.DeliveryPending, "would lock it")
+		d.Secrets[domain.SecretVaultSecretID] = "good"
+		f.change(d)
+		f.wait(loginRetry + time.Minute)
+		f.want(c, domain.DeliveryDelivered, "")
+		if f.vault.locked || len(f.vault.logins) != maxRefusals {
+			t.Errorf("%d attempts, locked %v", len(f.vault.logins), f.vault.locked)
+		}
+	})
+}
+
+// One slow server must not take the workers that other destinations need.
+func TestSlowServerLeavesRoomForOthers(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.slow = func(l login) time.Duration {
+			if l.address == "https://slow.test" {
+				return 20 * time.Second
+			}
+			return 0
+		}
+		slow := appRole("https://slow.test", "r", "s")
+		first := f.at(slow)
+		for i := range 200 {
+			f.version(f.certificate(fmt.Sprint(i, ".test")))
+		}
+		f.wait(time.Second)
+		for range 5 { // at different moments of the pause
+			start := time.Now()
+			c := f.at(appRole("https://healthy.test", "r", "s"))
+			for f.current(c).State != domain.DeliveryDelivered {
+				if f.wait(time.Second); time.Since(start) > 15*time.Second {
+					t.Fatalf("the healthy server got nothing for %s", time.Since(start))
+				}
+			}
+			f.wait(17 * time.Second)
+		}
+		f.want(first, domain.DeliveryPending, "504")
+		f.vault.set(func() { f.vault.slow = nil })
+		f.change(slow)
+		f.wait(time.Minute)
+		if f.vault.writes != 206 {
+			t.Errorf("%d of 206 delivered", f.vault.writes)
+		}
+	})
+}
+
+// A server that never answers uses up the job's time, which must not hide the reason.
+func TestReasonIsKeptAtTheTimeLimit(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.slow = func(login) time.Duration { return time.Hour }
+		c := f.certificate("a.test")
+		f.version(c)
+		f.wait(jobTimeout + time.Second)
+		f.want(c, domain.DeliveryPending, "vault request")
+		list, err := f.st.ListJobs(f.ctx, c.ID)
+		if err != nil || len(list) != 1 || !strings.Contains(list[0].LastError, "vault request") {
+			t.Errorf("job %+v %v", list, err)
+		}
+		if rows, err := f.st.ListDeliveries(f.ctx, c.ID); err != nil || len(rows) != 1 || !strings.Contains(rows[0].LastError, "vault request") {
+			t.Errorf("recorded %+v %v", rows, err)
+		}
+		if at := f.current(c).NextAttemptAt; at == nil || time.Until(*at) > 2*time.Minute {
+			t.Errorf("next attempt %v", at)
+		}
+	})
 }
