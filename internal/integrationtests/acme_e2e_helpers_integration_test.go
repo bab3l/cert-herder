@@ -31,7 +31,7 @@ import (
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
-// acmeDNSVaultOpts drives runACMEDNS01VaultE2E and runACMEDNS01WithSinksE2E: real Route53, Postgres, Lego issuer, plus a storage sink.
+// acmeDNSVaultOpts drives runACMEDNS01VaultE2E and runACMEDNS01E2E: real Route53, Postgres, Lego issuer.
 type acmeDNSVaultOpts struct {
 	Provider          domain.ACMEProviderName
 	Domains           []string
@@ -128,9 +128,9 @@ func openPostgresIntegrationDB(t *testing.T, ctx context.Context) *sqlstore.Stor
 	return sqlstore.New(db, "postgres")
 }
 
-// runACMEDNS01WithSinksE2E runs Lego DNS-01 issuance into Postgres, writes to the given sinks, then runs afterIssue
-// (e.g. read back Vault or AWS to assert the sink matches the persisted issuance row).
-func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, o acmeDNSVaultOpts, st *sqlstore.Store, sinks []port.CertificateSink, afterIssue func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string)) {
+// runACMEDNS01E2E runs Lego DNS-01 issuance into Postgres, then runs afterIssue
+// (e.g. store the certificate in Vault or AWS and compare it with the database).
+func runACMEDNS01E2E(t *testing.T, ctx context.Context, zoneID string, o acmeDNSVaultOpts, st *sqlstore.Store, afterIssue func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string)) {
 	t.Helper()
 	if len(o.Domains) == 0 {
 		t.Fatal("domains required")
@@ -181,9 +181,8 @@ func runACMEDNS01WithSinksE2E(t *testing.T, ctx context.Context, zoneID string, 
 	alog := &audit.Logger{Repo: st}
 	svc := &acmesvc.Service{
 		Store:  st,
-		Issuer: func(domain.TenantID) port.Issuer { return iss },
+		Issuer: func(context.Context, acmesvc.Order) (port.Issuer, error) { return iss, nil },
 		Audit:  alog,
-		Sinks:  sinks,
 	}
 
 	req := &domain.Certificate{
@@ -244,7 +243,7 @@ func runACMEDNS01VaultE2E(t *testing.T, ctx context.Context, zoneID string, o ac
 	mount := newKVMount(t, admin, "2")
 	dest := newKVDestination(t, newVaultRole(t, admin, mount, nil).client, mount)
 
-	runACMEDNS01WithSinksE2E(t, ctx, zoneID, o, st, nil, func(t *testing.T, ctx context.Context, reqID uuid.UUID, issRow *domain.CertificateVersion, leafDB *x509.Certificate, _ []string) {
+	runACMEDNS01E2E(t, ctx, zoneID, o, st, func(t *testing.T, ctx context.Context, reqID uuid.UUID, issRow *domain.CertificateVersion, leafDB *x509.Certificate, _ []string) {
 		path, err := storage.ExpandPath("certs/{name}", storage.PathValues{Name: o.Domains[0]})
 		if err != nil {
 			t.Fatal(err)

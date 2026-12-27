@@ -142,14 +142,17 @@ func TestIntegration_ACMEService_LEStaging_DNS01_Postgres_AWSSecretsManager(t *t
 		}
 	})
 
-	runACMEDNS01WithSinksE2E(t, ctx, zoneID, acmeDNSVaultOpts{
+	runACMEDNS01E2E(t, ctx, zoneID, acmeDNSVaultOpts{
 		Provider:          domain.ACMELetsEncryptStaging,
 		Domains:           []string{domainName},
 		RequestName:       "e2e-le-staging-aws-sm",
 		ContactHintDomain: domainName,
 		AssertIssuer:      assertLEStagingIssuer,
 		UserAgentSuffix:   "le-staging-aws-sm",
-	}, st, []port.CertificateSink{sink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string) {
+	}, st, func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string) {
+		if err := sink.Write(ctx, reqID, port.StoredCertificate{CertificatePEM: iss.LeafPEM, ChainPEM: iss.ChainPEM, PrivateKeyPEM: iss.PrivateKeyPEM}); err != nil {
+			t.Fatal(err)
+		}
 		secretFullName = awsSecretIDForRequest(prefix, reqID)
 		out, err := smClient.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{
 			SecretId: aws.String(secretFullName),
@@ -237,14 +240,17 @@ func TestIntegration_ACMEService_LEStaging_DNS01_Postgres_AWSACM(t *testing.T) {
 		}
 	})
 
-	runACMEDNS01WithSinksE2E(t, ctx, zoneID, acmeDNSVaultOpts{
+	runACMEDNS01E2E(t, ctx, zoneID, acmeDNSVaultOpts{
 		Provider:          domain.ACMELetsEncryptStaging,
 		Domains:           []string{domainName},
 		RequestName:       "e2e-le-staging-acm",
 		ContactHintDomain: domainName,
 		AssertIssuer:      assertLEStagingIssuer,
 		UserAgentSuffix:   "le-staging-acm",
-	}, st, []port.CertificateSink{sink}, func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string) {
+	}, st, func(t *testing.T, ctx context.Context, reqID uuid.UUID, iss *domain.CertificateVersion, leaf *x509.Certificate, verify []string) {
+		if err := sink.Write(ctx, reqID, port.StoredCertificate{CertificatePEM: iss.LeafPEM, ChainPEM: iss.ChainPEM, PrivateKeyPEM: iss.PrivateKeyPEM}); err != nil {
+			t.Fatal(err)
+		}
 		arn, err := findACMCertificateARNByRequestTag(ctx, acmClient, reqID)
 		if err != nil {
 			t.Fatal(err)
