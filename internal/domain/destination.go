@@ -184,7 +184,8 @@ type LoginAttempt struct {
 	// Role identifies the server and the role there.
 	Role          uuid.UUID
 	DestinationID uuid.UUID
-	// Credential stands for what was used to log in, without revealing it.
+	// Credential stands for what was used to log in, without revealing it. It has one part, separated by
+	// commas, for each destination that used it, which says at which revision.
 	Credential string
 	At         time.Time
 	// Refusal is empty while the result is unknown.

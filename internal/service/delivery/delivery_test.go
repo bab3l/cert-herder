@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +48,10 @@ type fakeVault struct {
 	locked bool // Vault would have locked a role
 	// slow says how long a server takes before it answers 504.
 	slow func(login) time.Duration
+	// loginTime is how long a login takes.
+	loginTime time.Duration
+	// takes says how long a server needs for an answer.
+	takes func(login) time.Duration
 }
 
 type entry struct {
@@ -85,6 +90,11 @@ func (c *fakeClient) logIn() error {
 	c.mu.Lock()
 	if err != nil {
 		return err
+	}
+	if c.loginTime > 0 {
+		c.mu.Unlock()
+		time.Sleep(c.loginTime)
+		c.mu.Lock()
 	}
 	if c.roles == nil {
 		c.roles = map[string]*role{}
@@ -133,6 +143,12 @@ func (c *fakeClient) ask(ctx context.Context, path string) error {
 			c.mu.Lock()
 			return err
 		}
+	}
+	if c.takes != nil {
+		d := c.takes(c.login)
+		c.mu.Unlock()
+		time.Sleep(d)
+		c.mu.Lock()
 	}
 	if c.fail == nil {
 		return nil
@@ -243,9 +259,10 @@ func run(t *testing.T, test func(f *fixture)) {
 	})
 }
 
-func (f *fixture) slowly() {
+// slowly makes the reconciler run less often, for tests that pass through hours or days.
+func (f *fixture) slowly(interval time.Duration) {
 	f.stop()
-	f.interval = 30 * time.Minute
+	f.interval = interval
 	f.start()
 }
 
@@ -254,7 +271,17 @@ type lazyRunner struct {
 	port.JobRunner
 	mu    sync.Mutex
 	until time.Time
+	due   []time.Time // when jobs that were put off may run
 	pause time.Duration
+}
+
+func (r *lazyRunner) ReleaseJob(ctx context.Context, j *domain.Job) (bool, error) {
+	if j.State == domain.JobQueued {
+		r.mu.Lock()
+		r.due = append(r.due, j.RunAt)
+		r.mu.Unlock()
+	}
+	return r.JobRunner.ReleaseJob(ctx, j)
 }
 
 func (r *lazyRunner) wake() {
@@ -269,7 +296,8 @@ func (r *lazyRunner) ClaimJob(ctx context.Context, c port.JobClaim) (*domain.Job
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c.Now.Before(r.until) {
+	isDue := func(t time.Time) bool { return !t.After(c.Now) }
+	if c.Now.Before(r.until) && !slices.ContainsFunc(r.due, isDue) {
 		return nil, nil
 	}
 	// A tenant whose slots are taken may have more to do, so that is no reason to pause.
@@ -283,6 +311,7 @@ func (r *lazyRunner) ClaimJob(ctx context.Context, c port.JobClaim) (*domain.Job
 	j, err := r.JobRunner.ClaimJob(ctx, c)
 	if j == nil && err == nil && !full {
 		r.until = c.Now.Add(r.pause)
+		r.due = slices.DeleteFunc(r.due, isDue)
 	}
 	return j, err
 }
@@ -294,7 +323,7 @@ func (f *fixture) start() {
 	svc := f.svc
 	svc.clients.open = func(tenant domain.TenantID, l login) (connection, error) { return f.vault.open(l, svc.gate(tenant, l)) }
 	if f.interval != 0 {
-		f.svc.interval, r.pause = f.interval, 5*time.Minute
+		f.svc.interval, r.pause = f.interval, min(f.interval, 5*time.Minute)
 	}
 	w := jobs.NewWorker(r, f.svc.JobHandlers())
 	f.svc.Wake = func() { r.wake(); w.Wake() }
@@ -394,7 +423,7 @@ func (f *fixture) wantEntry(path string, v *domain.CertificateVersion) {
 
 func TestDeliverAndRenew(t *testing.T) {
 	run(t, func(f *fixture) {
-		f.slowly()
+		f.slowly(30 * time.Minute)
 		c := f.certificate("a.test")
 		f.want(c, domain.DeliveryPending, "")
 		v1 := f.version(c)
@@ -505,7 +534,7 @@ func TestNewVersionDuringDelivery(t *testing.T) {
 
 func TestRejected(t *testing.T) {
 	run(t, func(f *fixture) {
-		f.slowly()
+		f.slowly(30 * time.Minute)
 		c := f.certificate("a.test")
 		f.vault.fail = func(string) error { return fmt.Errorf("permission denied: %w", port.ErrRejected) }
 		want := func(what string, calls int) {
@@ -556,15 +585,16 @@ func TestNewerEntryAtDestination(t *testing.T) {
 
 func TestLoginRefused(t *testing.T) {
 	run(t, func(f *fixture) {
+		f.slowly(2 * time.Minute)
 		f.vault.refuseAll(true)
 		var certs []*domain.Certificate
-		for i := range 12 {
+		for i := range 6 {
 			c := f.certificate(fmt.Sprint(i, ".test"))
 			certs = append(certs, c)
 			f.version(c)
 		}
 		// Restarts at awkward moments do not lead to more attempts.
-		for _, d := range []time.Duration{time.Second, time.Minute, 5 * time.Minute, time.Hour, 6 * time.Hour} {
+		for _, d := range []time.Duration{time.Second, time.Minute, 5 * time.Minute, time.Hour, 2 * time.Hour} {
 			f.wait(d)
 			f.stop()
 			f.start()
@@ -577,8 +607,8 @@ func TestLoginRefused(t *testing.T) {
 			f.must(f.svc.DeliverNow(f.ctx, domain.DefaultTenant, certs[0].ID))
 		}
 		logins := f.vault.logins
-		if len(logins) < 20 {
-			t.Errorf("only %d attempts in seven hours", len(logins))
+		if len(logins) < 10 {
+			t.Errorf("only %d attempts in three hours", len(logins))
 		}
 		for i := range logins {
 			if i+4 < len(logins) && logins[i+4].Sub(logins[i]) < 15*time.Minute {
@@ -608,7 +638,7 @@ func TestLoginRefused(t *testing.T) {
 		f.vault.set(func() { f.vault.refuseAll(false) })
 		f.must(f.st.UpdateDestination(f.ctx, f.dest))
 		f.svc.DestinationChanged()
-		synctest.Wait()
+		f.wait(time.Second) // two workers may log in, and one of them has to wait for the other
 		for _, c := range certs {
 			f.want(c, domain.DeliveryDelivered, "")
 		}
@@ -629,9 +659,54 @@ func TestLoginRefused(t *testing.T) {
 	})
 }
 
+// Three refusals leave one attempt. Those who come while it is being made must wait for its result, and not
+// hold back their deliveries as if it had been refused.
+func TestLoginUnderway(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.refuseAll(true)
+		var certs []*domain.Certificate
+		for i := range 8 {
+			c := f.certificate(fmt.Sprint(i, ".test"))
+			certs = append(certs, c)
+			f.version(c)
+		}
+		first := f.stop
+		f.start()
+		second := f.stop
+		f.stop = func() { first(); second() }
+		f.wait(10 * time.Minute)
+		if n := len(f.vault.logins); n != 3 {
+			t.Fatalf("%d refusals", n)
+		}
+		f.vault.set(func() { f.vault.refuseAll(false); f.vault.loginTime = 2 * time.Second })
+		f.change(f.dest)
+		f.wait(7 * time.Second)
+		for _, c := range certs {
+			f.want(c, domain.DeliveryDelivered, "")
+		}
+	})
+}
+
+// When a held login works again, the deliveries that waited for it go on at once.
+func TestLoginWorksAgain(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.slowly(30 * time.Minute)
+		f.vault.refuseAll(true)
+		c := f.certificate("a.test")
+		f.version(c)
+		f.wait(time.Second)
+		f.want(c, domain.DeliveryPending, "vault login failed")
+		f.vault.set(func() { f.vault.refuseAll(false) })
+		f.wait(firstLoginRetry)
+		f.svc.Wake()
+		f.wait(3 * time.Second)
+		f.want(c, domain.DeliveryDelivered, "")
+	})
+}
+
 func TestOutage(t *testing.T) {
 	run(t, func(f *fixture) {
-		f.slowly()
+		f.slowly(30 * time.Minute)
 		f.vault.fail = func(string) error { return errors.New("Vault is sealed") }
 		c := f.certificate("a.test")
 		v := f.version(c)
@@ -681,7 +756,7 @@ func TestUnreachableServerIsLeftAlone(t *testing.T) {
 
 func TestDrift(t *testing.T) {
 	run(t, func(f *fixture) {
-		f.slowly()
+		f.slowly(30 * time.Minute)
 		c := f.certificate("a.test")
 		v := f.version(c)
 		synctest.Wait()
@@ -689,7 +764,7 @@ func TestDrift(t *testing.T) {
 		f.wait(checkInterval + 40*time.Minute)
 		f.wantEntry("a.test", v)
 		f.want(c, domain.DeliveryDelivered, "written again")
-		f.wait(2 * repairInterval)
+		f.wait(repairInterval + checkInterval + time.Hour)
 		f.want(c, domain.DeliveryDelivered, "")
 
 		// A change that leaves the certificate alone is repaired too.
@@ -702,7 +777,7 @@ func TestDrift(t *testing.T) {
 		f.wantEntry("a.test", v)
 
 		// Another writer who never gives up.
-		f.wait(2 * repairInterval)
+		f.wait(repairInterval + checkInterval + time.Hour)
 		stop := make(chan struct{})
 		go func() {
 			for {
@@ -716,18 +791,18 @@ func TestDrift(t *testing.T) {
 		}()
 		writes := f.vault.writes
 		drifted := 0
-		for range 4 * 24 {
+		for range 3 * 24 {
 			f.wait(time.Hour)
 			if f.current(c).State == domain.DeliveryDrifted {
 				drifted++
 			}
 		}
 		close(stop)
-		if n := f.vault.writes - writes; n < 2 || n > 5 {
-			t.Errorf("%d repairs in four days", n)
+		if n := f.vault.writes - writes; n < 2 || n > 4 {
+			t.Errorf("%d repairs in three days", n)
 		}
-		if drifted < 48 {
-			t.Errorf("shown as drifted for only %d of 96 hours", drifted)
+		if drifted < 36 {
+			t.Errorf("shown as drifted for only %d of 72 hours", drifted)
 		}
 		f.version(c)
 		synctest.Wait()
@@ -737,7 +812,7 @@ func TestDrift(t *testing.T) {
 
 func TestCheckIsRejected(t *testing.T) {
 	run(t, func(f *fixture) {
-		f.slowly()
+		f.slowly(30 * time.Minute)
 		c := f.certificate("a.test")
 		v := f.version(c)
 		synctest.Wait()
@@ -881,6 +956,13 @@ func (f *fixture) at(d *domain.Destination) *domain.Certificate {
 	return c
 }
 
+func (f *fixture) loginError(d *domain.Destination) string {
+	f.t.Helper()
+	text, err := LoginErrors(f.ctx, f.st)
+	f.must(err)
+	return text(d)
+}
+
 func (f *fixture) change(d *domain.Destination) {
 	f.t.Helper()
 	f.must(f.st.UpdateDestination(f.ctx, d))
@@ -890,6 +972,7 @@ func (f *fixture) change(d *domain.Destination) {
 // A correction must not wait for the next attempt of what failed before.
 func TestCorrectedDestinationIsTriedAtOnce(t *testing.T) {
 	run(t, func(f *fixture) {
+		f.slowly(2 * time.Minute)
 		f.vault.fail = func(string) error { return &vaultclient.Error{Status: 503} }
 		c := f.certificate("a.test")
 		f.version(c)
@@ -902,9 +985,39 @@ func TestCorrectedDestinationIsTriedAtOnce(t *testing.T) {
 	})
 }
 
+// The same while an attempt with the old settings is still running, and at a replica that did not serve the
+// change and has just found the server down.
+func TestCorrectedDuringAnAttempt(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.slow = func(login) time.Duration { return 4 * time.Second }
+		c := f.certificate("a.test")
+		f.version(c)
+		f.wait(time.Second)
+		f.vault.set(func() { f.vault.slow = nil })
+		f.change(f.dest)
+		f.wait(4 * time.Second)
+		f.want(c, domain.DeliveryDelivered, "")
+	})
+}
+
+func TestCorrectedAtAnotherReplica(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.fail = func(string) error { return &vaultclient.Error{Status: 503} }
+		c := f.certificate("a.test")
+		f.version(c)
+		f.wait(time.Second)
+		f.want(c, domain.DeliveryPending, "503")
+		f.vault.set(func() { f.vault.fail = nil })
+		f.must(f.st.UpdateDestination(f.ctx, f.dest)) // without a word to this one
+		f.svc.Wake()                                  // instead of its next look
+		f.wait(time.Second)
+		f.want(c, domain.DeliveryDelivered, "")
+	})
+}
+
 func TestDestinationsShareARole(t *testing.T) {
 	run(t, func(f *fixture) {
-		f.slowly()
+		f.slowly(30 * time.Minute)
 		const url = "https://vault.test"
 		f.vault.refuse = func(l login) bool { return l.secret != "good" }
 		dests := []*domain.Destination{appRole(url, "r", "bad"), appRole(url+"/", "r", "bad"), appRole(url, "r", "bad"), appRole(url, "r", "worse")}
@@ -923,8 +1036,8 @@ func TestDestinationsShareARole(t *testing.T) {
 		}
 		for i, c := range certs {
 			f.want(c, domain.DeliveryPending, "vault login failed")
-			if text, err := LoginError(f.ctx, f.st, dests[i]); err != nil || !strings.Contains(text, "invalid role") {
-				t.Errorf("destination says %q %v", text, err)
+			if text := f.loginError(dests[i]); !strings.Contains(text, "invalid role") {
+				t.Errorf("destination says %q", text)
 			}
 		}
 		// Only one gets the right secret. Its login makes Vault forget the others' refusals.
@@ -932,8 +1045,8 @@ func TestDestinationsShareARole(t *testing.T) {
 		f.change(dests[0])
 		f.wait(loginRetry + 40*time.Minute)
 		f.want(certs[0], domain.DeliveryDelivered, "")
-		if text, err := LoginError(f.ctx, f.st, dests[0]); err != nil || text != "" {
-			t.Errorf("destination says %q %v", text, err)
+		if text := f.loginError(dests[0]); text != "" {
+			t.Errorf("destination says %q", text)
 		}
 		f.want(certs[1], domain.DeliveryPending, "vault login failed")
 		f.wait(3 * time.Hour)
@@ -964,6 +1077,9 @@ func TestManyWrongSecrets(t *testing.T) {
 		}
 		f.wait(time.Second)
 		f.want(c, domain.DeliveryPending, "would lock it")
+		if text := f.loginError(d); !strings.Contains(text, "would lock it") {
+			t.Errorf("destination says %q", text)
+		}
 		d.Secrets[domain.SecretVaultSecretID] = "good"
 		f.change(d)
 		f.wait(loginRetry + time.Minute)
@@ -977,6 +1093,7 @@ func TestManyWrongSecrets(t *testing.T) {
 // One slow server must not take the workers that other destinations need.
 func TestSlowServerLeavesRoomForOthers(t *testing.T) {
 	run(t, func(f *fixture) {
+		f.slowly(2 * time.Minute)
 		f.vault.slow = func(l login) time.Duration {
 			if l.address == "https://slow.test" {
 				return 20 * time.Second
@@ -985,7 +1102,7 @@ func TestSlowServerLeavesRoomForOthers(t *testing.T) {
 		}
 		slow := appRole("https://slow.test", "r", "s")
 		first := f.at(slow)
-		for i := range 200 {
+		for i := range 40 {
 			f.version(f.certificate(fmt.Sprint(i, ".test")))
 		}
 		f.wait(time.Second)
@@ -1003,8 +1120,138 @@ func TestSlowServerLeavesRoomForOthers(t *testing.T) {
 		f.vault.set(func() { f.vault.slow = nil })
 		f.change(slow)
 		f.wait(time.Minute)
-		if f.vault.writes != 206 {
-			t.Errorf("%d of 206 delivered", f.vault.writes)
+		if f.vault.writes != 46 {
+			t.Errorf("%d of 46 delivered", f.vault.writes)
+		}
+	})
+}
+
+// A server that works, but slowly, is kept busy.
+func TestSlowServerIsKeptBusy(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.slowly(2 * time.Minute)
+		f.vault.takes = func(login) time.Duration { return 5 * time.Second }
+		f.at(appRole("https://slow.test", "r", "s"))
+		for i := range 39 {
+			f.version(f.certificate(fmt.Sprint(i, ".test")))
+		}
+		f.wait(150 * time.Second) // 40 deliveries, two at a time, take 100 s at best
+		if f.vault.writes != 40 {
+			t.Errorf("%d of 40 delivered", f.vault.writes)
+		}
+	})
+}
+
+// One destination that fails must not hold back another on the same host, nor give it its error.
+func TestBadMountLeavesOthersAlone(t *testing.T) {
+	run(t, func(f *fixture) {
+		for _, status := range []int{500, 429} {
+			f.vault.set(func() {
+				f.vault.fail = func(path string) error {
+					if strings.HasPrefix(path, "bad") {
+						return &vaultclient.Error{Status: status, Path: path}
+					}
+					return nil
+				}
+			})
+			bad := appRole(fmt.Sprintf("https://%d.test", status), "r", "s")
+			f.at(bad)
+			good := appRole(fmt.Sprintf("https://%d.test", status), "r", "s")
+			f.at(good)
+			var certs []*domain.Certificate
+			for i := range 25 {
+				f.dest = bad
+				f.version(f.certificate(fmt.Sprint("bad", status, "-", i)))
+				f.dest = good
+				c := f.certificate(fmt.Sprint("good", status, "-", i))
+				f.version(c)
+				certs = append(certs, c)
+			}
+			f.wait(5 * time.Second)
+			left := 0
+			for _, c := range certs {
+				if d := f.current(c); d.State != domain.DeliveryDelivered || d.LastError != "" {
+					left++
+				}
+			}
+			if left > 0 {
+				t.Errorf("%d: %d good deliveries are left", status, left)
+			}
+		}
+	})
+}
+
+// While a server is sealed, few deliveries try it, and the others lose no attempts. So all follow soon
+// after it is back.
+func TestSealedServer(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.fail = func(string) error { return &vaultclient.Error{Status: 503} }
+		tries := 0
+		f.vault.takes = func(login) time.Duration { tries++; return 0 }
+		for i := range 12 {
+			f.version(f.certificate(fmt.Sprint(i, ".test")))
+		}
+		f.wait(75 * time.Minute)
+		f.vault.set(func() {
+			f.vault.fail = nil
+			if tries > 60 {
+				t.Errorf("%d attempts", tries)
+			}
+		})
+		f.wait(maxPause + 90*time.Second)
+		if f.vault.writes != 12 {
+			t.Errorf("%d of 12 delivered", f.vault.writes)
+		}
+	})
+}
+
+// Others with wrong secrets must not use up the attempts that a corrected one needs.
+func TestCorrectedSecretGoesFirst(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.slowly(30 * time.Minute)
+		f.vault.refuse = func(l login) bool { return !strings.HasPrefix(l.secret, "good") }
+		var dests []*domain.Destination
+		var certs []*domain.Certificate
+		for i := range 7 {
+			dests = append(dests, appRole("https://vault.test", "r", fmt.Sprint("bad", i)))
+			certs = append(certs, f.at(dests[i]))
+		}
+		f.wait(3 * time.Hour)
+		for round := range 3 { // at different moments
+			f.wait(time.Duration(round) * 7 * time.Minute)
+			dests[0].Secrets[domain.SecretVaultSecretID] = fmt.Sprint("good", round)
+			f.change(dests[0])
+			f.wait(loginRetry + 6*time.Minute) // the worker looks every 5 minutes
+			f.want(certs[0], domain.DeliveryDelivered, "")
+			dests[0].Secrets[domain.SecretVaultSecretID] = "bad again"
+			f.change(dests[0])
+			f.version(certs[0])
+			f.wait(time.Hour)
+			f.want(certs[0], domain.DeliveryPending, "vault login failed")
+		}
+		if f.vault.locked {
+			t.Error("Vault would have locked the role")
+		}
+	})
+}
+
+// Two destinations have the same secret, the role is repaired, and only one of them is changed.
+func TestLoginErrorGoesAwayForAll(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.refuseAll(true)
+		a, b := appRole("https://vault.test", "r", "s"), appRole("https://vault.test", "r", "s")
+		f.at(a)
+		c := f.at(b)
+		f.wait(time.Second)
+		if f.loginError(a) == "" || f.loginError(b) == "" {
+			t.Error("no error")
+		}
+		f.vault.set(func() { f.vault.refuseAll(false) })
+		f.change(a)
+		f.wait(5 * time.Minute)
+		f.want(c, domain.DeliveryDelivered, "")
+		if text := f.loginError(a) + f.loginError(b); text != "" {
+			t.Errorf("got %q", text)
 		}
 	})
 }

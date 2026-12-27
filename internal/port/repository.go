@@ -135,10 +135,12 @@ type DeliveryRepository interface {
 	ReserveLogin(ctx context.Context, a *domain.LoginAttempt, allow func(earlier []domain.LoginAttempt) error) error
 	// ListLoginAttempts returns those of all roles, newest first.
 	ListLoginAttempts(ctx context.Context) ([]domain.LoginAttempt, error)
+	// ListLoginJobs returns the unfinished jobs that wait for a login to work again.
+	ListLoginJobs(ctx context.Context) ([]domain.Job, error)
 	// LoginRefused completes a reserved attempt.
 	LoginRefused(ctx context.Context, id uuid.UUID, reason string) error
-	// LoginEnded removes an attempt that was not refused. If it was accepted, refusals of the same
-	// credential go too, and others at the role are forgiven.
+	// LoginEnded removes an attempt that was not refused. If it was accepted, refusals of
+	// credentials that share a part with it go too, and others at the role are forgiven.
 	LoginEnded(ctx context.Context, a *domain.LoginAttempt, accepted bool) error
 }
 

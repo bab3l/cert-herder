@@ -2,6 +2,8 @@ package vaultclient
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -10,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -595,9 +598,13 @@ func TestLoginGate(t *testing.T) {
 		}
 	}
 	wantCounts(t, f, 2, 0)
+	f.loginFail = func(w http.ResponseWriter) bool { vaultError(w, 503, "sealed"); return true }
+	if err := get(c, "secret/ok"); !Unavailable(err) {
+		t.Errorf("got %v", err)
+	}
 	f.loginFail = nil
 	wantOK(t, c)
-	if len(results) != 3 || !errors.Is(results[0], ErrLogin) || results[2] != nil {
+	if len(results) != 4 || !errors.Is(results[0], ErrLogin) || results[3] != nil {
 		t.Errorf("results %v", results)
 	}
 }
@@ -635,12 +642,16 @@ func TestErrorsAreShort(t *testing.T) {
 }
 
 func TestUnavailable(t *testing.T) {
-	for err, want := range map[error]bool{
-		&Error{Status: 503}: true, &Error{Status: 504}: true, &Error{Status: 429}: true, &Error{Status: 403}: false, &Error{Status: 404}: false,
-		context.DeadlineExceeded: true, io.ErrUnexpectedEOF: true, errors.New("other"): false,
+	refused := &url.Error{Op: "Get", Err: errors.New("connection refused")}
+	untrusted := &url.Error{Op: "Get", Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}}
+	for err, want := range map[error]struct{ unavailable, down bool }{
+		&Error{Status: 503}: {true, true}, &Error{Status: 500}: {true, false}, &Error{Status: 504}: {true, false}, &Error{Status: 429}: {true, false},
+		&Error{Status: 403}: {}, &Error{Status: 404}: {}, errors.New("other"): {},
+		context.DeadlineExceeded: {true, true}, io.ErrUnexpectedEOF: {true, true}, refused: {true, true}, untrusted: {true, false},
 	} {
-		if got := Unavailable(fmt.Errorf("wrapped: %w", err)); got != want {
-			t.Errorf("%v: %v", err, got)
+		err = fmt.Errorf("wrapped: %w", err)
+		if Unavailable(err) != want.unavailable || Down(err) != want.down {
+			t.Errorf("%v: unavailable %v, down %v", err, Unavailable(err), Down(err))
 		}
 	}
 	// A server that stops in the middle of its answer.
@@ -652,7 +663,7 @@ func TestUnavailable(t *testing.T) {
 	defer srv.Close()
 	c := mustNew(t, Config{Address: srv.URL, AllowHTTP: true, Token: "t0ken"})
 	c.http.Timeout = 50 * time.Millisecond
-	if err := get(c, "x"); !Unavailable(err) {
+	if err := get(c, "x"); !Down(err) {
 		t.Errorf("stalled: %v", err)
 	}
 }

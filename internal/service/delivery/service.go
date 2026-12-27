@@ -31,8 +31,6 @@ const (
 	repairInterval = 24 * time.Hour
 	// failedPause keeps a job that broke down from being queued again at once.
 	failedPause = 2 * time.Minute
-	// busyPause is the least wait for a server that is slow.
-	busyPause = 15 * time.Second
 	// checkRetention is short, because checks would crowd out other jobs in a certificate's list.
 	checkRetention = time.Hour
 	// maxAttempts never runs out: a delivery is wanted until its destination is removed.
@@ -103,8 +101,12 @@ func (s *Service) DestinationChanged() {
 	if s == nil {
 		return
 	}
-	s.clients.resume()
 	s.wake()
+	s.look()
+}
+
+// look makes the reconciler run now.
+func (s *Service) look() {
 	select {
 	case s.kick <- struct{}{}:
 	default:

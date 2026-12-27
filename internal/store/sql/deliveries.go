@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -164,6 +165,11 @@ func (t *tenantStore) ListLoginAttempts(ctx context.Context) ([]domain.LoginAtte
 	return convert(rows, err, loginAttemptFromRow)
 }
 
+func (t *tenantStore) ListLoginJobs(ctx context.Context) ([]domain.Job, error) {
+	rows, err := t.q.ListLoginJobs(ctx, t.tenant)
+	return convert(rows, err, jobFromRow)
+}
+
 func (t *tenantStore) LoginRefused(ctx context.Context, id uuid.UUID, reason string) error {
 	return t.q.SetLoginRefusal(ctx, sqlcgen.SetLoginRefusalParams{
 		LastError: reason, UpdatedAt: time.Now().UnixMilli(), TenantID: t.tenant, ID: id.String(),
@@ -176,8 +182,19 @@ func (t *tenantStore) LoginEnded(ctx context.Context, a *domain.LoginAttempt, ac
 		if err := q.DeleteLoginAttempt(ctx, sqlcgen.DeleteLoginAttemptParams{TenantID: t.tenant, ID: a.ID.String()}); err != nil || !accepted {
 			return err
 		}
-		if err := q.DeleteCredentialLogins(ctx, sqlcgen.DeleteCredentialLoginsParams{TenantID: t.tenant, RoleID: role, Credential: a.Credential}); err != nil {
+		rows, err := q.ListLoginAttempts(ctx, t.tenant)
+		if err != nil {
 			return err
+		}
+		uses := strings.Split(a.Credential, ",")
+		for _, r := range rows {
+			same := slices.ContainsFunc(strings.Split(r.Baseline, ","), func(u string) bool { return slices.Contains(uses, u) })
+			if r.SubjectID != role || r.LastError == "" || !same {
+				continue
+			}
+			if err := q.DeleteLoginAttempt(ctx, sqlcgen.DeleteLoginAttemptParams{TenantID: t.tenant, ID: r.ID}); err != nil {
+				return err
+			}
 		}
 		return q.ForgiveLogins(ctx, sqlcgen.ForgiveLoginsParams{TenantID: t.tenant, RoleID: role})
 	})

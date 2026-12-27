@@ -154,23 +154,15 @@ func (a *attempt) run(ctx context.Context) error {
 	if a.client, err = a.clients.get(a.job.TenantID, a.destination); err != nil {
 		return a.failed(ctx, fmt.Errorf("%w: %w", err, port.ErrRejected))
 	}
-	leave, err := a.client.server.enter(ctx)
-	if errors.Is(err, errBusy) {
-		return postpone(a.job, a.now())
-	}
-	if err != nil {
-		return a.failed(ctx, err)
+	leave, wait := a.client.server.enter(ctx, a.destination)
+	if wait != nil {
+		return jobs.Postpone(wait, wait.at)
 	}
 	defer leave()
 	if check && (failed || a.next.State == domain.DeliveryDelivered) {
 		return a.check(ctx)
 	}
 	return a.deliver(ctx)
-}
-
-// postpone puts a job off without counting the attempt. The delays differ, to spread the jobs.
-func postpone(j *domain.Job, now time.Time) error {
-	return jobs.Postpone(errBusy, now.Add(busyPause+time.Duration(j.ID[0]%16)*time.Second))
 }
 
 // inPlace reports whether the version was once delivered with the present settings.
@@ -307,6 +299,8 @@ func (a *attempt) failed(ctx context.Context, err error) error {
 			return a.pending(ctx, text, jobs.RetryAt(errors.Join(err, gerr), a.now().Add(loginRetry)))
 		}
 		return a.pending(ctx, text, jobs.Permanent(err)) // the reconciler queues it once a login works
+	case vaultclient.Down(err): // the pause already limits how often the server is asked
+		return a.pending(ctx, text, jobs.RetryAt(err, a.now().Add(min(retryDelay(a.job.Attempts), maxPause))))
 	case !errors.Is(err, port.ErrRejected):
 		return a.pending(ctx, text, a.retry(a.job, err))
 	}
@@ -377,16 +371,15 @@ func (s *Service) loginJob(ctx context.Context, j *domain.Job) error {
 	if err != nil {
 		return nil //nolint:nilerr // every delivery reports this itself
 	}
-	leave, err := c.server.enter(ctx)
-	if errors.Is(err, errBusy) {
-		return postpone(j, s.now())
+	leave, wait := c.server.enter(ctx, d)
+	if wait != nil {
+		return jobs.Postpone(wait, wait.at)
 	}
-	if err == nil {
-		defer leave()
-		_, err = c.Inspect(ctx, path)
-	}
+	defer leave()
+	_, err = c.Inspect(ctx, path)
 	switch {
 	case err == nil, errors.Is(err, port.ErrRejected): // refused for this path only, so the login works
+		time.AfterFunc(time.Second, s.look) // when this job has ended, those that waited for it can go on
 		return nil
 	case !errors.Is(err, vaultclient.ErrLogin):
 		return jobs.RetryAt(err, s.now().Add(time.Minute))

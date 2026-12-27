@@ -2,6 +2,7 @@ package vaultclient
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -75,16 +76,33 @@ func isForbidden(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusForbidden
 }
 
-// Unavailable reports whether err means that the server cannot serve anyone at the moment: it was not
-// reached, answered too slowly, or said so. Other requests to it would most likely fail too.
+// Unavailable reports whether err is a fault of the server or the way to it, so that the same request may
+// work later.
 func Unavailable(err error) bool {
 	var e *Error
 	if errors.As(err, &e) {
 		return e.Status >= 500 || e.Status == http.StatusTooManyRequests || e.Status == http.StatusRequestTimeout
 	}
 	var u *url.Error
+	return Down(err) || errors.As(err, &u)
+}
+
+// Down reports whether err means that no request to the server can work at the moment: it was not reached,
+// did not answer in time, or is sealed. Rejecting its certificate is a matter of the client's settings.
+func Down(err error) bool {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status == http.StatusServiceUnavailable
+	}
 	var n net.Error
-	return errors.As(err, &u) || errors.As(err, &n) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF)
+	if (errors.As(err, &n) && n.Timeout()) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var cert *tls.CertificateVerificationError
+	var alert tls.AlertError
+	var record tls.RecordHeaderError
+	var u *url.Error
+	return errors.As(err, &u) && !errors.As(err, &cert) && !errors.As(err, &alert) && !errors.As(err, &record)
 }
 
 // briefError shortens the text of an error that quotes the server, such as the names in its certificate.

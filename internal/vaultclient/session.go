@@ -171,9 +171,9 @@ func (c *Client) login(ctx context.Context) (*session, error) {
 	if errors.Is(err, port.ErrRejected) {
 		err = loginError(err)
 		pause = loginPauseRefused
-		if c.gate != nil {
-			pause = 0
-		}
+	}
+	if c.gate != nil {
+		pause = 0
 	}
 	done(err)
 	c.loginErr, c.loginAfter = err, c.now().Add(pause)
