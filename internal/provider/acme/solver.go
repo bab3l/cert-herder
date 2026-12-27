@@ -12,8 +12,10 @@ import (
 	legoacme "github.com/go-acme/lego/v4/acme"
 	"github.com/go-acme/lego/v4/acme/api"
 	"github.com/go-acme/lego/v4/challenge"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 const (
@@ -73,6 +75,7 @@ type solver struct {
 	// validated runs once all names are proven. An error stops the order before it is finalized.
 	validated func() error
 	started   bool
+	end       func(error) // ends the span of the present step
 }
 
 type task struct {
@@ -85,6 +88,7 @@ type task struct {
 // Solve is called by lego between creating the order and finalizing it.
 func (s *solver) Solve(authzs []legoacme.Authorization) error {
 	s.started = true
+	s.end(nil)
 	var tasks []task
 	for _, a := range authzs {
 		if a.Status == legoacme.StatusValid {
@@ -112,22 +116,32 @@ func (s *solver) Solve(authzs []legoacme.Authorization) error {
 	if err := s.validate(tasks); err != nil {
 		return err
 	}
-	return s.validated()
+	if err := s.validated(); err != nil {
+		return err
+	}
+	_, s.end = telemetry.Start(s.ctx, "acme.finalize")
+	return nil
 }
 
 func (s *solver) validate(tasks []task) error {
 	ctx, cancel := context.WithTimeout(s.ctx, validationTimeout)
 	defer cancel()
 	submitted := make([]legoacme.ExtendedChallenge, len(tasks))
+	ends := make([]func(error), len(tasks))
 	for i, t := range tasks {
 		var err error
+		_, ends[i] = telemetry.Start(ctx, "acme.challenge", attribute.String("acme.challenge.type", string(s.kind)), attribute.String("acme.identifier", t.label))
+		defer ends[i](context.Canceled) // if another challenge could not be submitted
 		if submitted[i], err = s.core.Challenges.New(t.url); err != nil {
+			ends[i](err)
 			return fmt.Errorf("submit challenge for %s: %w", t.label, err)
 		}
 	}
 	var failed []error
 	for i, t := range tasks {
-		if err := s.waitValid(ctx, submitted[i]); err != nil {
+		err := s.waitValid(ctx, submitted[i])
+		ends[i](err)
+		if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", t.label, err))
 		}
 	}
@@ -170,6 +184,6 @@ func (s *solver) cleanUp(remove func(context.Context) error, names int) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), cleanupTimeout+time.Duration(names)*cleanupTimeoutPerName)
 	defer cancel()
 	if err := remove(ctx); err != nil {
-		slog.Warn("could not remove all ACME challenges", "challenge", s.kind, "names", names, "error", err)
+		slog.WarnContext(ctx, "could not remove all ACME challenges", "challenge", s.kind, "names", names, "error", err)
 	}
 }

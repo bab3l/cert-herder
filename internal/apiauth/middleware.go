@@ -36,7 +36,7 @@ func Middleware(creds port.CredentialValidator, alog *audit.Logger) func(http.Ha
 				return
 			}
 			if err != nil {
-				slog.Error("validate API key", "error", err)
+				slog.ErrorContext(r.Context(), "validate API key", "error", err)
 				apierr.Write(w, apierr.ErrInternal)
 				return
 			}

@@ -138,7 +138,7 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
   16 minutes, and at once when the destination is changed. All of a tenant's destinations with the same
   address, namespace, auth mount and role ID count together, on every replica. Secret IDs that were refused
   before use at most three of the four attempts that are safe, so that a new one can be tried at once. If
-the next new one waits until 16 minutes after the last refusal.
+  that is refused too, the next new one waits until 16 minutes after the last refusal.
   If more than three secret IDs of a role are wrong, they take turns, three every 16 minutes.
   When a login works, all destinations with the same credentials go on at once.
   Logins that others make with the role are not counted, nor is a server recognised under a second name.

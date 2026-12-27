@@ -1,10 +1,13 @@
 name: CI
 
 on:
-  push:
-    branches: [main, master]
-    paths-ignore: ["**.md"]
   pull_request:
+  # Pull requests are tested as merged, so their code is not tested again on master. A run there is only
+  # needed to fill the caches, which pull requests cannot share with each other.
+  push:
+    branches: [master]
+    paths: [go.mod, go.sum, .pre-commit-config.yaml, .github/workflows/ci.yml]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,6 +33,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
+        id: go
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -44,7 +48,7 @@ jobs:
           path: |
             ~/go/bin/goimports
             ~/go/bin/gosec
-          key: go-tools-${{ runner.os }}-goimports-0.31.0-gosec-2.31.0-${{ hashFiles('go.mod') }}
+          key: go-tools-${{ runner.os }}-goimports-0.31.0-gosec-2.31.0-go${{ steps.go.outputs.go-version }}
 
       - name: Install goimports and gosec
         if: steps.tools.outputs.cache-hit != 'true'
@@ -61,7 +65,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/pre-commit
-          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml', 'go.mod') }}
+          key: pre-commit-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Install pre-commit and run hooks (commit stage)
         run: |
@@ -78,6 +82,9 @@ jobs:
         env:
           CERT_HERDER_INTEGRATION: "1"
         run: go test -race -count=1 -tags=integration -run Postgres ./internal/store/sql
+
+      - name: End-to-end test
+        run: scripts/e2e.sh
 
       - name: Check that the sqlc output is current
         run: docker run --rm -v "$PWD:/src:ro" -w /src sqlc/sqlc:1.30.0 diff

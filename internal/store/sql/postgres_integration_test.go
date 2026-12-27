@@ -90,6 +90,14 @@ func TestIntegration_Postgres_HeldDeliveries(t *testing.T) {
 	checkHeldDeliveries(t, newTestStore(db, dialectPostgres))
 }
 
+func TestIntegration_Postgres_CountsForMetrics(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkCounts(t, newTestStore(db, dialectPostgres))
+}
+
 func TestIntegration_Postgres_LoginErrorEnds(t *testing.T) {
 	db := privateSchema(t)
 	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {

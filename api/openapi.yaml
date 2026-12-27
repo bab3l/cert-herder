@@ -57,6 +57,7 @@ paths:
     get:
       tags: [Operational]
       summary: Prometheus metrics exposition
+      description: Not served here if CERT_HERDER_METRICS_LISTEN is set. docs/telemetry.md lists the metrics.
       operationId: getMetrics
       responses:
         "200":

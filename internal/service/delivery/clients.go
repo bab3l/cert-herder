@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/instrument"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/storage"
 	"github.com/cert-herder/cert-herder/internal/vaultclient"
@@ -331,5 +332,9 @@ func openVault(l login, allowHTTP bool, gate loginGate) (connection, error) {
 type vault struct{ *vaultclient.Client }
 
 func (v vault) Destination(mount string) (port.Destination, error) {
-	return storage.NewVaultKV(v.Client, mount)
+	kv, err := storage.NewVaultKV(v.Client, mount)
+	if err != nil {
+		return nil, err
+	}
+	return instrument.Destination(domain.DestinationVaultKV, kv), nil
 }
