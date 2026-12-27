@@ -12,9 +12,11 @@ import (
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/dns"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/instrument"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 // issuers makes the issuer for each order.
@@ -75,7 +77,7 @@ func (b *issuers) build(ctx context.Context, o acmesvc.Order) (port.Issuer, erro
 	if err != nil {
 		return nil, err
 	}
-	iss.DNS = solver
+	iss.DNS = instrument.DNS01(solver)
 	return iss, nil
 }
 
@@ -96,5 +98,5 @@ func (b *issuers) solver(ctx context.Context, store port.InventoryRepository) (p
 	if err != nil {
 		return nil, err
 	}
-	return dns.NewRoute53Solver(cfg, zones)
+	return dns.NewRoute53Solver(telemetry.AWS(cfg), zones)
 }

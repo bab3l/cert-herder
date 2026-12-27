@@ -41,8 +41,8 @@ func run(deps RunDeps) error {
 		deps.LoadConfig = config.Load
 	}
 	if deps.SetupTelemetry == nil {
-		deps.SetupTelemetry = func(ctx context.Context, cfg config.Config) (func(context.Context) error, error) {
-			return telemetry.Setup(ctx, cfg.ServiceName, cfg.OTLPEndpoint, nil)
+		deps.SetupTelemetry = func(ctx context.Context, _ config.Config) (func(context.Context) error, error) {
+			return telemetry.Setup(ctx)
 		}
 	}
 	if deps.OpenDatabase == nil {
@@ -109,6 +109,13 @@ func run(deps RunDeps) error {
 		})
 		// Also covers a server that failed; runs before the database is closed.
 		defer drain()
+	}
+	if cfg.MetricsListenAddr != "" {
+		stop, _, err := serveMetrics(cfg.MetricsListenAddr)
+		if err != nil {
+			return fmt.Errorf("metrics: %w", err)
+		}
+		defer stop()
 	}
 	return deps.RunHTTPServer(cfg, h, drain)
 }

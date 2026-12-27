@@ -59,7 +59,7 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 				h.Limiter.Cancel(r, user)
 			}
 			// The detail may name internal hosts, so it goes to the log only.
-			slog.Error("login backend", "error", err)
+			slog.ErrorContext(r.Context(), "login backend", "error", err)
 			http.Error(w, "Sign-in is temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/keystore"
 	"github.com/cert-herder/cert-herder/internal/pfxproc"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 	"github.com/cert-herder/cert-herder/internal/version"
 )
 
@@ -27,7 +28,7 @@ func main() {
 		}
 		return
 	}
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	slog.SetDefault(slog.New(telemetry.WithTraceIDs(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))))
 	if err := run(RunDeps{}); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)

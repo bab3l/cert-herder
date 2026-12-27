@@ -32,7 +32,7 @@ func (l *Logger) Log(ctx context.Context, tenant domain.TenantID, ev domain.Audi
 	}
 	err := l.Repo.Append(ctx, tenant, &ev)
 	if err != nil {
-		slog.Error("write audit event", "action", ev.Action, "tenant_id", tenant, "resource_id", ev.ResourceID, "error", err)
+		slog.ErrorContext(ctx, "write audit event", "action", ev.Action, "tenant_id", tenant, "resource_id", ev.ResourceID, "error", err)
 	}
 	return err
 }

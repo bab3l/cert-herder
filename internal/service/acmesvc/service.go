@@ -237,7 +237,7 @@ func (s *Service) announce(ctx context.Context, cert *domain.Certificate) {
 	ctx, cancel := context.WithTimeout(ctx, persistTimeout)
 	defer cancel()
 	if err := s.Stored(ctx, cert.TenantID, cert.ID); err != nil {
-		slog.Error("announce new version; it will be delivered later", "tenant_id", cert.TenantID, "certificate_id", cert.ID, "error", err)
+		slog.ErrorContext(ctx, "announce new version; it will be delivered later", "tenant_id", cert.TenantID, "certificate_id", cert.ID, "error", err)
 	}
 }
 
@@ -246,7 +246,7 @@ func (s *Service) obtainSafely(ctx context.Context, repo port.CertificateReposit
 	cert := order.Certificate
 	defer func() {
 		if p := recover(); p != nil {
-			slog.Error("issuance panicked", "tenant_id", cert.TenantID, "certificate_id", cert.ID, "panic", p, "stack", string(debug.Stack()))
+			slog.ErrorContext(ctx, "issuance panicked", "tenant_id", cert.TenantID, "certificate_id", cert.ID, "panic", p, "stack", string(debug.Stack()))
 			_ = repo.SetStatus(ctx, cert.ID, domain.StatusFailed)
 			err = errors.New("internal error")
 		}

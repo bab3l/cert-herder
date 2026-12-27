@@ -23,6 +23,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 // parseTime ends well before an HTTP request does.
@@ -175,6 +176,9 @@ func (s *Service) Import(ctx context.Context, caller Caller, req Request) (*Resu
 			return nil, err
 		}
 		out.Certificates = append(out.Certificates, *item)
+		if !req.DryRun {
+			telemetry.Imported(ctx, string(item.Action))
+		}
 	}
 	for _, c := range report.CAs {
 		out.Certificates = append(out.Certificates, Item{

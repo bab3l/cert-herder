@@ -48,7 +48,7 @@ func (s *Store) queries(db sqlcgen.DBTX) *sqlcgen.Queries {
 	if s.dialect == dialectPostgres {
 		db = postgresDB{db}
 	}
-	return sqlcgen.New(db)
+	return sqlcgen.New(tracedDB{db, s.dialect})
 }
 
 // inTx runs fn in a transaction. fn must use only the queries it is given: SQLite has a single
