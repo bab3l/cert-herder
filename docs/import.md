@@ -46,8 +46,9 @@ certificates match, or only one from another CA, it is skipped as `ambiguous`; u
 right one with `POST /api/v1/certificates/{id}/versions`.
 
 Two certificates are from the **same CA** if their issuers have the same organisation and country, so
-that a new intermediate makes no difference. If only one issuer has a word like "staging" or "test"
-in its name, they are not. Issuers without an organisation must have the same name. A self-signed
+that a new intermediate makes no difference. If only one issuer has a word like "staging", "test"
+or "UAT" in its name, they are not. If your organisation has a test CA whose name does not say so,
+import its certificates separately. Issuers without an organisation must have the same name. A self-signed
 certificate is never from the same CA as others. If the files themselves hold current certificates
 from different CAs for the same names, only a self-signed one is skipped next to one from a CA;
 otherwise all of them are, and you import the right one by itself.

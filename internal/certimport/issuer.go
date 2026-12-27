@@ -8,8 +8,16 @@ import (
 	"unicode"
 )
 
-// testWords in the name of an issuer mark a CA whose certificates nobody trusts.
-var testWords = []string{"staging", "test", "testing", "fake", "demo", "dev", "development", "sandbox", "lab", "qa"}
+// testWords in the name of an issuer mark a CA whose certificates are not for production. A word too many
+// only means that a person has to decide.
+var testWords = []string{
+	"staging", "stage", "stg", "fake", "demo", "dev", "development", "sandbox", "lab", "qa", "uat",
+	"nonprod", "nonproduction", "non", "preprod", "preproduction", "pre",
+}
+
+func isTestWord(w string) bool {
+	return slices.Contains(testWords, w) || strings.HasPrefix(w, "test") || strings.HasSuffix(w, "test")
+}
 
 func selfSigned(c *x509.Certificate) bool { return bytes.Equal(c.RawIssuer, c.RawSubject) }
 
@@ -26,7 +34,7 @@ func issuerID(c *x509.Certificate) string {
 	}
 	kind := "ca\n"
 	for _, w := range words(append([]string{c.Issuer.CommonName}, c.Issuer.OrganizationalUnit...)...) {
-		if slices.Contains(testWords, w) {
+		if isTestWord(w) {
 			kind = "test ca\n"
 		}
 	}
