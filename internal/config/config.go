@@ -10,7 +10,6 @@ import (
 
 type Config struct {
 	ListenAddr, PublicURL, DatabaseURL, DBDriver string
-	OTLPEndpoint, ServiceName                    string
 	APIBootstrapJSON                             string
 	// SessionRedisAddr is a host:port TCP address for Redis (gomodule/redigo). Empty uses in-memory session store.
 	SessionRedisAddr string
@@ -20,6 +19,9 @@ type Config struct {
 	DevMode bool
 	Auth    AuthConfig
 	ACME    ACMEConfig
+
+	// MetricsListenAddr, if set, is where /metrics is served, and then only there.
+	MetricsListenAddr string
 }
 
 type AuthConfig struct {
@@ -37,8 +39,6 @@ func Load() (Config, error) {
 		PublicURL:        strings.TrimRight(getenv("CERT_HERDER_PUBLIC_URL", "http://127.0.0.1:8080"), "/"),
 		DatabaseURL:      getenv("CERT_HERDER_DATABASE_URL", "file:cert-herder.db?cache=shared&mode=rwc"),
 		DBDriver:         getenv("CERT_HERDER_DB_DRIVER", "sqlite"),
-		OTLPEndpoint:     getenv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
-		ServiceName:      getenv("OTEL_SERVICE_NAME", "cert-herder"),
 		APIBootstrapJSON: getenv("CERT_HERDER_API_BOOTSTRAP_JSON", ""),
 		SessionRedisAddr: strings.TrimSpace(getenv("CERT_HERDER_SESSION_REDIS_ADDR", "")),
 		Auth: AuthConfig{
@@ -75,6 +75,7 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	c.ACME = ac
+	c.MetricsListenAddr = getenv("CERT_HERDER_METRICS_LISTEN", "")
 	return c, nil
 }
 
