@@ -37,11 +37,16 @@ func Open(driver, dsn string) (*sqlx.DB, error) {
 	switch driver {
 	case dialectSQLite:
 		// SQLite ignores foreign keys unless each connection asks for them.
+		options := "_pragma=foreign_keys(1)"
+		if !strings.Contains(dsn, "busy_timeout") {
+			// Wait for another program, such as one that makes a backup.
+			options += "&_pragma=busy_timeout(10000)"
+		}
 		sep := "?"
 		if strings.Contains(dsn, "?") {
 			sep = "&"
 		}
-		db, err := sqlx.Open("sqlite", dsn+sep+"_pragma=foreign_keys(1)")
+		db, err := sqlx.Open("sqlite", dsn+sep+options)
 		if err != nil {
 			return nil, err
 		}
