@@ -24,6 +24,10 @@ import (
 const (
 	requestTimeout  = 30 * time.Second
 	maxResponseSize = 16 << 20
+	// The server chooses these texts, and they end up in logs.
+	maxMessages   = 3
+	maxMessageLen = 500
+	maxErrorLen   = 1000
 )
 
 // Config says where Vault is and how to log in. Set exactly one of AppRole and Token.
@@ -39,6 +43,11 @@ type Config struct {
 	AppRole *AppRole
 	// Token is a fixed token. It is renewed only while the client is in use.
 	Token string
+
+	// LoginGate, if set, decides about every AppRole login, in place of the pause after a refusal. If it
+	// returns an error, there is no login and callers get that error. Otherwise done is called with the
+	// result; a refusal wraps [ErrLogin].
+	LoginGate func(ctx context.Context) (done func(error), err error)
 }
 
 // AppRole holds the credentials for an AppRole login.
@@ -57,6 +66,7 @@ type Client struct {
 	namespace string
 	appRole   *AppRole
 	static    string
+	gate      func(context.Context) (func(error), error)
 	http      *http.Client
 	now       func() time.Time
 
@@ -94,6 +104,7 @@ func New(cfg Config) (*Client, error) {
 		base:      base,
 		namespace: strings.Trim(strings.TrimSpace(cfg.Namespace), "/"),
 		static:    strings.TrimSpace(cfg.Token),
+		gate:      cfg.LoginGate,
 		now:       time.Now,
 	}
 	if (cfg.AppRole != nil) == (c.static != "") {
@@ -203,12 +214,12 @@ func (c *Client) send(ctx context.Context, token, method, path string, body, out
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("vault request: %w", err)
+		return nil, brief(fmt.Errorf("vault request: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 	if err != nil {
-		return nil, fmt.Errorf("vault response to %s %s: %w", method, path, err)
+		return nil, brief(fmt.Errorf("vault response to %s %s: %w", method, path, err))
 	}
 
 	var envelope struct {
@@ -228,7 +239,11 @@ func (c *Client) send(ctx context.Context, token, method, path string, body, out
 		if resp.StatusCode < 400 {
 			e.Messages = []string{"unexpected redirect; set the address to the server that answers directly"}
 		}
-		for _, m := range envelope.Errors {
+		for i, m := range envelope.Errors {
+			if i == maxMessages {
+				e.Messages = append(e.Messages, fmt.Sprintf("and %d more", len(envelope.Errors)-i))
+				break
+			}
 			e.Messages = append(e.Messages, c.clean(m, token))
 		}
 		return nil, e
@@ -255,8 +270,8 @@ func (c *Client) clean(msg, token string) string {
 		}
 	}
 	msg = strings.Join(strings.Fields(msg), " ")
-	if len(msg) > 500 {
-		msg = strings.ToValidUTF8(msg[:500], "") + "..."
+	if len(msg) > maxMessageLen {
+		msg = strings.ToValidUTF8(msg[:maxMessageLen], "") + "..."
 	}
 	return msg
 }

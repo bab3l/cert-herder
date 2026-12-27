@@ -1,9 +1,13 @@
 package vaultclient
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/cert-herder/cert-herder/internal/port"
@@ -70,3 +74,30 @@ func isForbidden(err error) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Status == http.StatusForbidden
 }
+
+// Unavailable reports whether err means that the server cannot serve anyone at the moment: it was not
+// reached, answered too slowly, or said so. Other requests to it would most likely fail too.
+func Unavailable(err error) bool {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status >= 500 || e.Status == http.StatusTooManyRequests || e.Status == http.StatusRequestTimeout
+	}
+	var u *url.Error
+	var n net.Error
+	return errors.As(err, &u) || errors.As(err, &n) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// briefError shortens the text of an error that quotes the server, such as the names in its certificate.
+type briefError struct{ error }
+
+func brief(err error) error {
+	if len(err.Error()) <= maxErrorLen {
+		return err
+	}
+	return briefError{err}
+}
+
+func (e briefError) Error() string {
+	return strings.ToValidUTF8(e.error.Error()[:maxErrorLen], "") + "..."
+}
+func (e briefError) Unwrap() error { return e.error }
