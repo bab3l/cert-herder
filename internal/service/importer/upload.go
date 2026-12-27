@@ -19,7 +19,7 @@ type Upload struct {
 	Certificate []byte // may include the chain and the key
 	Chain       []byte
 	PrivateKey  []byte // may be empty; see [Service.Upload]
-	KeyExposed  bool
+	KeyExposed  *bool  // nil if unknown; see [exposed]
 	// Force accepts a certificate that is older than the current version, is not valid now, or lacks a
 	// private key although one was expected.
 	Force bool
@@ -48,7 +48,7 @@ func (s *Service) Upload(ctx context.Context, caller Caller, cert *domain.Certif
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.parseUpload(ctx, up, nil)
+	c, err := s.parseUpload(ctx, caller, up, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +61,11 @@ func (s *Service) Upload(ctx context.Context, caller Caller, cert *domain.Certif
 			return nil, err
 		}
 	}
-	exposed := exposed(c, up.KeyExposed, cert, latest)
-	if latest != nil && latest.Fingerprint == c.Fingerprint && (latest.HasPrivateKey || !c.HasKey) && exposed == cert.KeyExposed {
+	keyExposed, err := exposed(ctx, caller.Store, c, up.KeyExposed, cert)
+	if err != nil {
+		return nil, err
+	}
+	if latest != nil && latest.Fingerprint == c.Fingerprint && (latest.HasPrivateKey || !c.HasKey) && keyExposed == cert.KeyExposed {
 		return &Uploaded{Version: *latest, Existing: true, Findings: c.Findings}, nil
 	}
 	if !up.Force {
@@ -79,7 +82,7 @@ func (s *Service) Upload(ctx context.Context, caller Caller, cert *domain.Certif
 		sequence = latest.Sequence
 	}
 	changed := *cert
-	changed.Status, changed.KeyExposed = domain.StatusIssued, exposed
+	changed.Status, changed.KeyExposed = domain.StatusIssued, keyExposed
 	if err := caller.Store.AddVersion(ctx, &changed, v, sequence); err != nil {
 		return nil, err
 	}
@@ -92,7 +95,7 @@ func (s *Service) Upload(ctx context.Context, caller Caller, cert *domain.Certif
 }
 
 // parseUpload returns the one certificate in the upload. A key given separately replaces the uploaded one.
-func (s *Service) parseUpload(ctx context.Context, up Upload, key []byte) (*certimport.Certificate, error) {
+func (s *Service) parseUpload(ctx context.Context, caller Caller, up Upload, key []byte) (*certimport.Certificate, error) {
 	if key == nil {
 		key = up.PrivateKey
 	}
@@ -102,7 +105,7 @@ func (s *Service) parseUpload(ctx context.Context, up Upload, key []byte) (*cert
 			inputs = append(inputs, certimport.NewInput(name, data))
 		}
 	}
-	report, err := s.parse(ctx, certimport.Passwords{}, inputs...)
+	report, err := s.parse(ctx, caller, certimport.Passwords{}, inputs...)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +146,7 @@ func (s *Service) findKey(ctx context.Context, caller Caller, cert *domain.Certi
 		return nil, "", false, err
 	}
 	if csr != nil && sameRequestKey(csr, c.CertificatePEM()) {
-		found, err = s.parseUpload(ctx, up, key)
+		found, err = s.parseUpload(ctx, caller, up, key)
 		return found, "csr", true, err
 	}
 	if latest == nil || !latest.HasPrivateKey {
@@ -155,7 +158,7 @@ func (s *Service) findKey(ctx context.Context, caller Caller, cert *domain.Certi
 	if key, err = caller.Store.GetVersionKey(ctx, cert.ID, latest.ID); err != nil {
 		return nil, "", false, err
 	}
-	found, err = s.parseUpload(ctx, up, key)
+	found, err = s.parseUpload(ctx, caller, up, key)
 	return found, "previous version", true, err
 }
 

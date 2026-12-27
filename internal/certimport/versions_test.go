@@ -94,12 +94,13 @@ func TestCompareTo(t *testing.T) {
 		otherKey bool
 		want     Relation
 	}{
-		"newer":             {found(next, true), old, true, Newer},
-		"older":             {found(old, true), next, true, Older},
-		"newer without key": {found(next, false), old, true, Independent},
-		"not yet valid":     {found(future, true), old, true, Independent},
-		"other names":       {found(next, true), leaf(t, nil, "b.example"), true, Unrelated},
-		"other key type":    {found(next, true), issue(t, nil, "a.example", rsaKey(t, 2048), withDNS("a.example")), true, Unrelated},
+		"newer":                       {found(next, true), old, true, Newer},
+		"older":                       {found(old, true), next, true, Older},
+		"newer without key":           {found(next, false), old, true, Independent},
+		"not yet valid":               {found(future, true), old, true, Independent},
+		"key only in the expired one": {found(next, false), leaf(t, nil, "a.example", validity(testNow.AddDate(0, -3, 0), testNow.AddDate(0, -1, 0))), true, Independent},
+		"other names":                 {found(next, true), leaf(t, nil, "b.example"), true, Unrelated},
+		"other key type":              {found(next, true), issue(t, nil, "a.example", rsaKey(t, 2048), withDNS("a.example")), true, Unrelated},
 	} {
 		if got := tc.c.CompareTo(tc.other.cert, tc.otherKey, testNow); got != tc.want {
 			t.Errorf("%s: got %d, want %d", name, got, tc.want)

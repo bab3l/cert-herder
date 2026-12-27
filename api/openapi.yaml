@@ -183,8 +183,9 @@ paths:
         Importing the same files again is harmless. If an import fails halfway, repeat it.
 
         A certificate becomes a new version of one that was imported before if exactly one, of the same consumer, has the
-        same names, key type and use, and an older current version. Superseded and expired certificates and certificate
-        authorities are skipped.
+        same names, CA, key type and use, and an older current version. The CA is the same if the issuer's organisation
+        and country are, and both or neither are for tests. Superseded and expired certificates and certificate
+        authorities are skipped, and so is one that differs from an imported certificate only in its CA.
 
         At most 20 files of 1 MiB, 1,000 PEM blocks in each, and 8 MiB for the whole request. PKCS#7 (`.p7b`) files,
         Java keystores and encrypted PKCS#8 keys are reported as unsupported.
@@ -212,6 +213,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -590,6 +593,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1860,6 +1865,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    Timeout:
+      description: The request body took too long to arrive
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     TooLarge:
       description: The request body is too large
       content:
@@ -1987,11 +1998,12 @@ components:
               content: {type: string, format: byte}
         passwords: {type: array, maxItems: 64, items: {type: string}, writeOnly: true, description: "Tried on PKCS#12 files and old encrypted PEM keys"}
         dry_run: {type: boolean, default: false, description: "Say what would be done, and store nothing"}
+        with_key: {type: array, items: {type: string}, description: "Only in a dry run: fingerprints of certificates whose private key you have but do not send"}
         name: {allOf: [{$ref: "#/components/schemas/ObjectName"}], description: "For a certificate that is created. Allowed only if the files hold one that is current. By default derived from its common name"}
         consumer_id: {type: string, format: uuid, nullable: true, description: "Owner of what is created. Only this consumer's certificates get new versions"}
         profile_id: {type: string, format: uuid, nullable: true, description: "For what is created"}
         destination_ids: {type: array, items: {type: string, format: uuid}, description: "For what is created"}
-        key_exposed: {type: boolean, default: false, description: "Others may have the private keys, for example because they were kept in Git"}
+        key_exposed: {type: boolean, nullable: true, description: "Others may have the private keys, for example because they were kept in Git. If not sent, a new version whose key was used before keeps or gets the mark, and anything else has none"}
 
     ImportFinding:
       type: object
@@ -2006,7 +2018,7 @@ components:
       required: [action, fingerprint, subject, issuer, not_before, not_after, files, has_key]
       properties:
         action: {type: string, enum: [created, new_version, present, skipped], description: "In a dry run, what would be done. present means already stored"}
-        reason: {type: string, enum: [superseded, ca_certificate, expired, unsupported_names, invalid_name, not_permitted, name_taken, path_taken, ambiguous], description: Why it was skipped}
+        reason: {type: string, enum: [superseded, ca_certificate, expired, unsupported_names, invalid_name, not_permitted, name_taken, path_taken, ambiguous, key_not_stored], description: "Why it was skipped. key_not_stored comes with present: the files have the private key, but it is not stored"}
         message: {type: string}
         name: {type: string, description: Name of the managed certificate}
         certificate_id: {type: string, format: uuid}
@@ -2070,7 +2082,7 @@ components:
         certificate_pem: {type: string, description: "May also contain the chain and the private key"}
         chain_pem: {type: string}
         private_key_pem: {type: string, writeOnly: true, description: Not encrypted}
-        key_exposed: {type: boolean, default: false, description: "Others may have the private key. A key that was marked before stays marked"}
+        key_exposed: {type: boolean, nullable: true, description: "Others may have the private key. If not sent, the key of the current version stays as it is marked, one of an earlier version is marked, and a new one is not"}
         force: {type: boolean, default: false, description: "Accept a certificate that is older than the current version, not valid now, or lacks a private key although one was expected"}
 
     UploadedVersion:

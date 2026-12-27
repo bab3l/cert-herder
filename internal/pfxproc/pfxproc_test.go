@@ -3,16 +3,11 @@ package pfxproc
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/pbkdf2"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
 	"errors"
 	"fmt"
 	"math/big"
@@ -29,13 +24,28 @@ import (
 	"github.com/cert-herder/cert-herder/internal/certimport"
 )
 
-const eatMemory = "eat-memory"
+// Arguments that make this program something else than a test.
+const (
+	eatMemory = "eat-memory"
+	shortLife = "short-life" // a child that may live only for a moment
+	parent    = "parent"     // opens the hostile file
+)
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case Command:
 			Main()
+		case shortLife:
+			maxLife = 50 * time.Millisecond
+			Main()
+		case parent:
+			file, err := os.ReadFile("testdata/hidden-iterations.p12")
+			if err != nil {
+				os.Exit(exitFailed)
+			}
+			_, _ = certimport.Parse(context.Background(), certimport.Options{PFXProcess: New(1, 1, time.Minute).For("")}, certimport.NewInput("x.pfx", file))
+			os.Exit(0)
 		case eatMemory:
 			if err := limitMemory(64 << 20); err != nil {
 				os.Exit(exitFailed)
@@ -69,87 +79,19 @@ func testCert(t *testing.T) (*ecdsa.PrivateKey, *x509.Certificate) {
 	return key, cert
 }
 
-// hiddenIterations makes a file without a MAC whose key says inside an encrypted part that its password
-// is to be hashed two billion times. RFC 7292 and RFC 8018 describe the structures.
+// hiddenIterations is a file whose private key is to be decrypted with a password hashed two billion times. The
+// number is in an encrypted part, so nobody sees it beforehand. The file has no MAC and an empty password.
 func hiddenIterations(t *testing.T) []byte {
 	t.Helper()
-	marshal := func(v any) []byte {
-		t.Helper()
-		der, err := asn1.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return der
-	}
-	oid := func(s ...int) asn1.ObjectIdentifier { return s }
-	explicit := func(der []byte) asn1.RawValue {
-		return asn1.RawValue{Class: asn1.ClassContextSpecific, IsCompound: true, Bytes: der}
-	}
-	salt, iv := make([]byte, 8), make([]byte, aes.BlockSize)
-	type kdf struct {
-		Salt       []byte
-		Iterations int
-		PRF        pkix.AlgorithmIdentifier
-	}
-	type schemes struct{ KDF, Cipher pkix.AlgorithmIdentifier }
-	pbes2 := func(iterations int) pkix.AlgorithmIdentifier {
-		params := marshal(kdf{salt, iterations, pkix.AlgorithmIdentifier{Algorithm: oid(1, 2, 840, 113549, 2, 9)}})
-		return pkix.AlgorithmIdentifier{Algorithm: oid(1, 2, 840, 113549, 1, 5, 13), Parameters: asn1.RawValue{FullBytes: marshal(schemes{
-			pkix.AlgorithmIdentifier{Algorithm: oid(1, 2, 840, 113549, 1, 5, 12), Parameters: asn1.RawValue{FullBytes: params}},
-			pkix.AlgorithmIdentifier{Algorithm: oid(2, 16, 840, 1, 101, 3, 4, 1, 42), Parameters: asn1.RawValue{FullBytes: marshal(iv)}},
-		})}}
-	}
-	type content struct {
-		Type  asn1.ObjectIdentifier
-		Value asn1.RawValue
-	}
-	type shroudedKey struct {
-		Algorithm pkix.AlgorithmIdentifier
-		Data      []byte
-	}
-	plain := marshal([]content{{oid(1, 2, 840, 113549, 1, 12, 10, 1, 2), explicit(marshal(shroudedKey{pbes2(1<<31 - 1), make([]byte, 64)}))}})
-	pad := aes.BlockSize - len(plain)%aes.BlockSize
-	plain = append(plain, bytes.Repeat([]byte{byte(pad)}, pad)...)
-	key, err := pbkdf2.Key(sha256.New, "", salt, 1, 32)
+	b, err := os.ReadFile("testdata/hidden-iterations.p12")
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(plain, plain)
-	type encryptedInfo struct {
-		Type      asn1.ObjectIdentifier
-		Algorithm pkix.AlgorithmIdentifier
-		Content   []byte `asn1:"tag:0"`
-	}
-	type encryptedData struct {
-		Version int
-		Info    encryptedInfo
-	}
-	data := oid(1, 2, 840, 113549, 1, 7, 1)
-	safe := marshal([]content{{oid(1, 2, 840, 113549, 1, 7, 6), explicit(marshal(encryptedData{0, encryptedInfo{data, pbes2(1), plain}}))}})
-	return marshal(struct {
-		Version int
-		Safe    content
-	}{3, content{data, explicit(marshal(safe))}})
-}
-
-// TestFixture keeps the copy that other packages use up to date with the function above.
-func TestFixture(t *testing.T) {
-	const path = "testdata/hidden-iterations.p12"
-	want := hiddenIterations(t)
-	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
-		if err := errors.Join(os.MkdirAll("testdata", 0o755), os.WriteFile(path, want, 0o600)); err != nil {
-			t.Fatal(err)
-		}
-		t.Errorf("%s was out of date and has been written again", path)
-	}
+	return b
 }
 
 func parse(ctx context.Context, r *Runner, file []byte, passwords ...string) (*certimport.Report, error) {
-	return certimport.Parse(ctx, certimport.Options{Passwords: certimport.NewPasswords(passwords...), PFXProcess: r.Run}, certimport.NewInput("x.pfx", file))
+	return certimport.Parse(ctx, certimport.Options{Passwords: certimport.NewPasswords(passwords...), PFXProcess: r.For("")}, certimport.NewInput("x.pfx", file))
 }
 
 func findings(r *certimport.Report) string { return fmt.Sprint(r.Files[0].Findings) }
@@ -160,7 +102,7 @@ func TestOpensFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := New(1, time.Minute)
+	r := New(1, 1, time.Minute)
 	report, err := parse(t.Context(), r, file, "wrong", "secret-Pässword")
 	if err != nil {
 		t.Fatal(err)
@@ -186,15 +128,15 @@ func TestOpensFiles(t *testing.T) {
 		}
 	}
 	// The limit on visible iterations covers all files together, as it does in one process.
-	report, err = certimport.Parse(t.Context(), certimport.Options{PFXProcess: r.Run, Passwords: certimport.NewPasswords("secret-Pässword"), Limits: certimport.Limits{KDFIterations: 15_000}},
+	report, err = certimport.Parse(t.Context(), certimport.Options{PFXProcess: r.For(""), Passwords: certimport.NewPasswords("secret-Pässword"), Limits: certimport.Limits{KDFIterations: 15_000}},
 		certimport.NewInput("a.pfx", file), certimport.NewInput("b.pfx", file))
 	if err != nil || len(report.Files) != 2 || len(report.Files[0].Findings) != 0 || !strings.Contains(fmt.Sprint(report.Files[1].Findings), "iterations") {
 		t.Errorf("%+v %v", report, err)
 	}
 }
 
-// child returns the /proc directory of this process's only child, or "".
-func child(t *testing.T) string {
+// child returns the /proc directory of the only child of a process, or "".
+func child(t *testing.T, of int) string {
 	t.Helper()
 	dirs, err := filepath.Glob("/proc/[0-9]*")
 	if err != nil {
@@ -203,16 +145,31 @@ func child(t *testing.T) string {
 	for _, dir := range dirs {
 		status, _ := os.ReadFile(dir + "/status") // fails for a process that has just ended
 		cmd, _ := os.ReadFile(dir + "/cmdline")
-		if strings.Contains(string(status), fmt.Sprintf("\nPPid:\t%d\n", os.Getpid())) && bytes.HasSuffix(cmd, []byte(Command+"\x00")) {
+		if strings.Contains(string(status), fmt.Sprintf("\nPPid:\t%d\n", of)) && bytes.HasSuffix(cmd, []byte(Command+"\x00")) {
 			return dir
 		}
 	}
 	return ""
 }
 
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+	}
+}
+
+func waitForChild(t *testing.T, of int) (dir string) {
+	t.Helper()
+	eventually(t, "no child was started", func() bool { dir = child(t, of); return dir != "" })
+	return dir
+}
+
 func TestStopsHostileFiles(t *testing.T) {
 	file := hiddenIterations(t)
-	r := New(1, 2*time.Second)
+	r := New(1, 1, 2*time.Second)
 	start := time.Now()
 	report, err := parse(t.Context(), r, file)
 	if err != nil || !strings.Contains(findings(report), "too much time") {
@@ -224,7 +181,7 @@ func TestStopsHostileFiles(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		return
 	}
-	if dir := child(t); dir != "" {
+	if dir := child(t, os.Getpid()); dir != "" {
 		t.Fatalf("%s is still there", dir)
 	}
 
@@ -233,18 +190,12 @@ func TestStopsHostileFiles(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	r = New(1, time.Minute)
+	r = New(1, 1, time.Minute)
 	go func() {
 		_, err := parse(ctx, r, file, "secret-password")
 		done <- err
 	}()
-	dir := ""
-	for deadline := time.Now().Add(20 * time.Second); dir == "" && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		dir = child(t)
-	}
-	if dir == "" {
-		t.Fatal("no child was started")
-	}
+	dir := waitForChild(t, os.Getpid())
 	env, err := os.ReadFile(dir + "/environ")
 	if err != nil || len(env) != 0 {
 		t.Errorf("environment %q, %v", env, err)
@@ -256,7 +207,7 @@ func TestStopsHostileFiles(t *testing.T) {
 	// The only place is taken.
 	waiting, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer stop()
-	if _, err := r.Run(waiting, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := r.For("")(waiting, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a second child: %v", err)
 	}
 	cancel()
@@ -269,7 +220,7 @@ func TestStopsHostileFiles(t *testing.T) {
 }
 
 func TestBadRequestIsAnError(t *testing.T) {
-	_, err := New(1, time.Minute).Run(t.Context(), []byte(`{"Passwords":["c2VjcmV0"`))
+	_, err := New(1, 1, time.Minute).For("")(t.Context(), []byte(`{"Passwords":["c2VjcmV0"`))
 	if err == nil || errors.Is(err, certimport.ErrPFXLimit) || strings.Contains(err.Error(), "c2Vj") {
 		t.Errorf("got %v", err)
 	}
@@ -289,4 +240,61 @@ func TestMemoryLimit(t *testing.T) {
 	if !errors.As(err, &exit) || exit.ExitCode() == exitFailed || len(out) != 0 {
 		t.Errorf("got %v, output %q", err, out)
 	}
+}
+
+// start runs this program with the argument until the test ends. Its input stays open.
+func start(t *testing.T, arg string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("/proc/self/exe", arg) // #nosec G204 -- this program itself
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd
+}
+
+func TestChildLimitsItself(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	if maxLife != 2*time.Minute {
+		t.Errorf("a child may live for %s", maxLife)
+	}
+	late := start(t, shortLife)
+	var exit *exec.ExitError
+	if err := late.Wait(); !errors.As(err, &exit) || exit.ExitCode() != exitLate {
+		t.Errorf("got %v, want exit code %d", err, exitLate)
+	}
+
+	waiting := start(t, Command)
+	eventually(t, "the child has no memory limit", func() bool {
+		limits, err := os.ReadFile(fmt.Sprintf("/proc/%d/limits", waiting.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(limits)) {
+			if rest, ok := strings.CutPrefix(line, "Max data size"); ok {
+				return !strings.HasPrefix(strings.TrimSpace(rest), "unlimited")
+			}
+		}
+		return false
+	})
+}
+
+func TestChildDiesWithItsParent(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only on Linux")
+	}
+	p := start(t, parent)
+	dir := waitForChild(t, p.Process.Pid)
+	if err := p.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the child outlives its parent", func() bool {
+		status, err := os.ReadFile(dir + "/status")
+		return err != nil || strings.Contains(string(status), "State:\tZ")
+	})
 }

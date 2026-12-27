@@ -113,7 +113,7 @@ func TestImport(t *testing.T) {
 	root := certtest.CA(t, nil, "Root")
 	ca := certtest.CA(t, root, "Issuing")
 	shop := certtest.Server(t, ca, "shop.test", certtest.Names("www.shop.test"))
-	req := Request{Files: files(shop.PEM(), ca.PEM(), root.PEM(), shop.KeyPEM(t)), KeyExposed: true, DryRun: true}
+	req := Request{Files: files(shop.PEM(), ca.PEM(), root.PEM(), shop.KeyPEM(t)), KeyExposed: new(true), DryRun: true}
 
 	res := f.run(req)
 	f.want(f.only(res), Created, "")
@@ -236,10 +236,10 @@ func TestImport_skips(t *testing.T) {
 
 	// Certificates without a key are stored for monitoring; the key can be added as a version.
 	bare := certtest.Server(t, nil, "bare.test")
-	item := f.only(f.run(Request{Files: files(bare.PEM()), KeyExposed: true}))
+	item := f.only(f.run(Request{Files: files(bare.PEM()), KeyExposed: new(true)}))
 	f.want(item, Created, "")
 	item = one(bare, nil)
-	f.want(item, Present, "")
+	f.want(item, Present, ReasonKeyNotStored)
 	if !strings.Contains(item.Message, "upload it") {
 		t.Errorf("message %q", item.Message)
 	}
@@ -293,6 +293,14 @@ func TestImport_refusesEverything(t *testing.T) {
 	req = Request{Files: make([]certimport.Input, 21)}
 	if _, err := f.s.Import(t.Context(), f.caller, req); !strings.Contains(invalid(err), "at most 20") {
 		t.Errorf("too many files: %v", err)
+	}
+	req = Request{Files: files(c.PEM()), Passwords: certimport.NewPasswords(strings.Split(strings.Repeat("x,", 64)+"y", ",")...)}
+	if _, err := f.s.Import(t.Context(), f.caller, req); !strings.Contains(invalid(err), "65 passwords") {
+		t.Errorf("too many passwords: %v", err)
+	}
+	req = Request{Files: files(c.PEM()), WithKey: []string{"x"}}
+	if _, err := f.s.Import(t.Context(), f.caller, req); !strings.Contains(invalid(err), "dry run") {
+		t.Errorf("with_key: %v", err)
 	}
 	if len(f.certs()) != 0 {
 		t.Error("something was stored")
@@ -518,7 +526,7 @@ func TestUpload_checks(t *testing.T) {
 func TestUpload_exposedKeys(t *testing.T) {
 	f := newFixture(t)
 	first := certtest.Server(t, nil, "a.test")
-	f.run(Request{Files: files(first.PEM()), KeyExposed: true})
+	f.run(Request{Files: files(first.PEM()), KeyExposed: new(true)})
 	c := f.certs()[0]
 	exposed := func(want bool) {
 		t.Helper()
@@ -528,7 +536,7 @@ func TestUpload_exposedKeys(t *testing.T) {
 		}
 	}
 	// The same certificate again, to add the key that was missing.
-	got, err := f.upload(&c, Upload{Certificate: first.PEM(), PrivateKey: first.KeyPEM(t), KeyExposed: true})
+	got, err := f.upload(&c, Upload{Certificate: first.PEM(), PrivateKey: first.KeyPEM(t), KeyExposed: new(true)})
 	if err != nil || got.Existing || got.Version.Sequence != 2 || !got.Version.HasPrivateKey {
 		t.Fatalf("%+v %v", got, err)
 	}
@@ -555,5 +563,122 @@ func TestCovered(t *testing.T) {
 		if covered(d, names) != want {
 			t.Errorf("%s: want %v", d, want)
 		}
+	}
+}
+
+// from makes the certificate of a CA with this organisation.
+func from(t *testing.T, ca, org string) *certtest.Cert {
+	t.Helper()
+	return certtest.CA(t, nil, ca, certtest.Change(func(c *x509.Certificate) { c.Subject.Organization = []string{org} }))
+}
+
+func TestImport_otherIssuer(t *testing.T) {
+	f := newFixture(t)
+	r10, e5 := from(t, "R10", "Let's Encrypt"), from(t, "E5", "Let's Encrypt")
+	first := certtest.Server(t, r10, "shop.test", certtest.Valid(-10, 80))
+	f.want(f.only(f.run(Request{Files: files(first.PEM(), first.KeyPEM(t))})), Created, "")
+	for name, issuer := range map[string]*certtest.Cert{
+		"self-signed": nil, "staging": from(t, "(STAGING) R10", "Let's Encrypt"), "another CA": from(t, "R10", "Other"),
+	} {
+		c := certtest.Server(t, issuer, "shop.test")
+		for _, dry := range []bool{true, false} {
+			item := f.only(f.run(Request{Files: files(c.PEM(), c.KeyPEM(t)), DryRun: dry}))
+			if item.Action != Skipped || item.Reason != ReasonAmbiguous || !strings.Contains(item.Message, "another CA") {
+				t.Errorf("%s: %+v", name, item)
+			}
+		}
+	}
+	c := f.certs()[0]
+	if v, err := f.caller.Store.ListVersions(t.Context(), c.ID); err != nil || len(v) != 1 || len(f.certs()) != 1 {
+		t.Errorf("versions %+v, %v", v, err)
+	}
+	next := certtest.Server(t, e5, "shop.test")
+	f.want(f.only(f.run(Request{Files: files(next.PEM(), next.KeyPEM(t))})), NewVersion, "")
+
+	// Together in the files, the one from a CA wins over the self-signed one.
+	real, fake := certtest.Server(t, r10, "new.test"), certtest.Server(t, nil, "new.test", certtest.Valid(0, 3000))
+	for _, i := range f.run(Request{Files: files(fake.PEM(), fake.KeyPEM(t), real.PEM(), real.KeyPEM(t))}).Certificates {
+		if i.ChainStatus == certimport.ChainSelfSigned {
+			f.want(i, Skipped, ReasonAmbiguous)
+		} else {
+			f.want(i, Created, "")
+		}
+	}
+}
+
+func TestImport_withoutTheKey(t *testing.T) {
+	f := newFixture(t)
+	old := certtest.Server(t, nil, "a.test", certtest.Valid(-90, -1))
+	stored := &domain.Certificate{Name: "a", ProviderKind: domain.ProviderKindManual, Source: domain.SourceImported, Domains: []string{"a.test"}, Status: domain.StatusIssued}
+	v := &domain.CertificateVersion{LeafPEM: old.PEM(), PrivateKeyPEM: old.KeyPEM(t), ProviderKind: domain.ProviderKindManual, NotBefore: old.NotBefore, NotAfter: old.NotAfter}
+	if err := f.caller.Store.ImportCertificate(t.Context(), stored, v); err != nil {
+		t.Fatal(err)
+	}
+	// Not even an expired version loses its key to one that has none.
+	next := certtest.Server(t, nil, "a.test")
+	if item := f.only(f.run(Request{Files: files(next.PEM()), DryRun: true})); item.Action == NewVersion {
+		t.Errorf("%+v", item)
+	}
+	// A dry run can say that there is a key instead of sending it.
+	item := f.only(f.run(Request{Files: files(next.PEM()), DryRun: true, WithKey: []string{certimportFingerprint(next)}}))
+	f.want(item, NewVersion, "")
+	if !item.HasKey || slices.ContainsFunc(item.Findings, func(f certimport.Finding) bool { return f.Code == certimport.CodeNoKey }) {
+		t.Errorf("%+v", item)
+	}
+}
+
+func certimportFingerprint(c *certtest.Cert) string {
+	fingerprint, _ := domain.LeafIdentity(c.PEM())
+	return fingerprint
+}
+
+func TestImport_keyAddedLater(t *testing.T) {
+	f := newFixture(t)
+	c := certtest.Server(t, nil, "a.test")
+	f.run(Request{Files: files(c.PEM())})
+	full := Request{Files: files(c.PEM(), c.KeyPEM(t))}
+	f.want(f.only(f.run(full)), Present, ReasonKeyNotStored)
+	stored := f.certs()[0]
+	if _, err := f.upload(&stored, Upload{Certificate: c.PEM(), PrivateKey: c.KeyPEM(t)}); err != nil {
+		t.Fatal(err)
+	}
+	f.want(f.only(f.run(full)), Present, "")
+}
+
+func TestExposed_oldKeyComesBack(t *testing.T) {
+	f := newFixture(t)
+	a := certtest.Server(t, nil, "a.test", certtest.Valid(-20, 60))
+	f.run(Request{Files: files(a.PEM(), a.KeyPEM(t)), KeyExposed: new(true)})
+	c := f.certs()[0]
+	upload := func(cert *certtest.Cert, said *bool, want bool) {
+		t.Helper()
+		if _, err := f.upload(&c, Upload{Certificate: cert.PEM(), PrivateKey: cert.KeyPEM(t), KeyExposed: said, Force: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.certs()[0].KeyExposed; got != want {
+			t.Errorf("exposed: %v, want %v", got, want)
+		}
+	}
+	// A renewal here with a new key removes the mark, and so does an upload with one.
+	renewed := certtest.Server(t, nil, "a.test", certtest.Valid(-10, 80))
+	v := &domain.CertificateVersion{CertificateID: c.ID, LeafPEM: renewed.PEM(), PrivateKeyPEM: renewed.KeyPEM(t), ProviderKind: domain.ProviderKindManual, NewKey: true}
+	if err := f.caller.Store.InsertCertificateVersion(t.Context(), v); err != nil {
+		t.Fatal(err)
+	}
+	if f.certs()[0].KeyExposed {
+		t.Fatal("the new key is marked as exposed")
+	}
+	upload(renewed, nil, false)
+	upload(a, nil, true)
+	upload(renewed, new(false), false)
+	upload(a, new(false), false)
+	upload(a, nil, false) // the current version, as the caller marked it
+	upload(renewed, new(true), true)
+
+	// The same in an import.
+	back := certtest.Server(t, nil, "a.test", certtest.WithKey(a.Key), certtest.Valid(0, 90))
+	f.want(f.only(f.run(Request{Files: files(back.PEM(), back.KeyPEM(t))})), NewVersion, "")
+	if !f.certs()[0].KeyExposed {
+		t.Error("the import lost the mark")
 	}
 }

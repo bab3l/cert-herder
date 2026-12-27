@@ -27,8 +27,10 @@ const (
 	actionReady      = "ready"  // found, but no server was asked
 	actionFailed     = "failed" // the request failed
 
-	reasonSuperseded = "superseded"
-	reasonExpired    = "expired"
+	reasonSuperseded   = "superseded"
+	reasonExpired      = "expired"
+	reasonAmbiguous    = "ambiguous"
+	reasonKeyNotStored = "key_not_stored"
 )
 
 const importHelp = `usage: cert-herder-cli import --dir DIR [options]
@@ -39,11 +41,11 @@ imports. Importing again is harmless: what is already stored stays as it is.
 The server and API key (role operator or admin) come from the environment:
   CERT_HERDER_URL                          such as https://certs.example.com
   CERT_HERDER_API_KEY or _API_KEY_FILE     the key, or a file that holds it
-Without CERT_HERDER_URL, --dry-run only reads the files. With it, the certificates and keys are sent to
-the server, which says what it would do and stores nothing.
+The certificates, without their private keys, are sent to the server first, which says what it would do.
+The keys follow only after you confirm. Without CERT_HERDER_URL, --dry-run only reads the files.
 
-Exit status: 0 if every certificate still of use is stored (or, in a dry run, would be), 1 if not,
-2 if nothing was tried.
+Exit status: 0 if every certificate still of use is stored with its key (or, in a dry run, would be),
+1 if not or if a file could not be read, 2 if nothing was tried.
 
 Options:
 `
@@ -73,7 +75,7 @@ func (r *row) done() bool {
 	case actionSkipped:
 		return r.Reason == reasonSuperseded || r.Reason == reasonExpired
 	}
-	return true
+	return r.Reason != reasonKeyNotStored
 }
 
 func (r *row) planned() bool { return r.Action == actionCreated || r.Action == actionNewVersion }
@@ -136,7 +138,7 @@ func runImport(ctx context.Context, env environment, args []string) int {
 			return complain(err)
 		}
 	}
-	passwords, err := readPasswords(env, o)
+	passwords, err := readPasswords(ctx, env, o)
 	if err != nil {
 		return complain(err)
 	}
@@ -171,7 +173,12 @@ func runImport(ctx context.Context, env environment, args []string) int {
 			out.dryRun = true
 			out.print()
 			out.dryRun = false
-			if !confirm(env, count, c, o.keyExposed) {
+			yes, err := confirm(ctx, env, count, c, o.keyExposed)
+			if err != nil {
+				_, _ = fmt.Fprintln(env.stderr)
+				return complain(err)
+			}
+			if !yes {
 				_, _ = fmt.Fprintln(env.stderr, "Nothing was imported.")
 				return exitUsage
 			}
@@ -214,7 +221,7 @@ func (c *client) lookUpAll(ctx context.Context, o *importOptions, req *importReq
 	return nil
 }
 
-func readPasswords(env environment, o *importOptions) (certimport.Passwords, error) {
+func readPasswords(ctx context.Context, env environment, o *importOptions) (certimport.Passwords, error) {
 	var all []string
 	if o.passwordFile != "" {
 		b, err := os.ReadFile(o.passwordFile) // #nosec G304 G703 -- named by the user
@@ -229,7 +236,7 @@ func readPasswords(env environment, o *importOptions) (certimport.Passwords, err
 	}
 	for o.promptForSecrets {
 		_, _ = fmt.Fprint(env.stderr, "Password of PFX files (Enter to finish): ")
-		pw, err := env.readPassword()
+		pw, err := env.readPassword(ctx)
 		_, _ = fmt.Fprintln(env.stderr)
 		if err != nil {
 			return certimport.Passwords{}, err
@@ -248,7 +255,7 @@ func scan(ctx context.Context, dir string, passwords certimport.Passwords) (*cer
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	return certimport.Scan(ctx, root.FS(), certimport.Options{Passwords: passwords, PFXProcess: pfxproc.New(1, 30*time.Second).Run})
+	return certimport.Scan(ctx, root.FS(), certimport.Options{Passwords: passwords, PFXProcess: pfxproc.New(1, 1, 30*time.Second).For("")})
 }
 
 // planLocally leaves out what no server needs to be asked about.
@@ -256,19 +263,23 @@ func planLocally(report *certimport.Report) []row {
 	rows := make([]row, len(report.Certificates))
 	for i, c := range report.Certificates {
 		rows[i] = row{c, outcome{Action: actionReady}}
-		expired := slices.ContainsFunc(c.Findings, func(f certimport.Finding) bool { return f.Code == certimport.CodeExpired })
 		switch {
 		case c.SupersededBy != "":
 			rows[i].outcome = outcome{Action: actionSkipped, Reason: reasonSuperseded}
-		case expired:
+		case hasFinding(&c, certimport.CodeExpired):
 			rows[i].outcome = outcome{Action: actionSkipped, Reason: reasonExpired}
 		}
 	}
 	return rows
 }
 
-// send asks the server about each certificate by itself, so that one failure does not stop the others. It
-// gives up only when no other request can succeed.
+func hasFinding(c *certimport.Certificate, code certimport.Code) bool {
+	return slices.ContainsFunc(c.Findings, func(f certimport.Finding) bool { return f.Code == code })
+}
+
+// send tells the server about each certificate by itself, so that one failure does not stop the others. It
+// gives up only when no other request can succeed. A dry run says which private keys there are, but does
+// not send them.
 func send(ctx context.Context, c *client, template importRequest, dryRun bool, rows []row) error {
 	for i := range rows {
 		r := &rows[i]
@@ -278,7 +289,9 @@ func send(ctx context.Context, c *client, template importRequest, dryRun bool, r
 		req := template
 		req.DryRun, req.Name = dryRun, r.SuggestedName
 		content := slices.Concat(r.CertificatePEM(), r.ChainPEM())
-		if r.HasKey {
+		if r.HasKey && dryRun {
+			req.WithKey = []string{r.Fingerprint}
+		} else if r.HasKey {
 			key, err := r.PrivateKeyPEM()
 			if err != nil {
 				return err
@@ -289,6 +302,9 @@ func send(ctx context.Context, c *client, template importRequest, dryRun bool, r
 		result, err := c.importCertificate(ctx, req, r.Fingerprint)
 		var refused *apiError
 		switch {
+		case err == nil && dryRun && result.Action == actionCreated && hasFinding(&r.Certificate, certimport.CodeOtherIssuer):
+			// The server sees one at a time, so it cannot know.
+			r.outcome = outcome{Action: actionSkipped, Reason: reasonAmbiguous, Message: "the directory holds another certificate with the same names from another CA; import the right one by itself"}
 		case err == nil:
 			r.outcome = result
 		case ctx.Err() != nil:
@@ -302,15 +318,18 @@ func send(ctx context.Context, c *client, template importRequest, dryRun bool, r
 	return nil
 }
 
-func confirm(env environment, count int, c *client, exposed bool) bool {
+func confirm(ctx context.Context, env environment, count int, c *client, exposed bool) (bool, error) {
 	mark := "NOT marked as exposed"
 	if exposed {
 		mark = "marked as exposed"
 	}
 	_, _ = fmt.Fprintf(env.stderr, "\nImport %d certificate(s) into %s, with their keys %s? [y/N] ", count, printable(c.base.String()), mark)
-	answer, _ := bufio.NewReader(env.stdin).ReadString('\n')
+	answer, err := orInterrupted(ctx, func() (string, error) {
+		text, _ := bufio.NewReader(env.stdin).ReadString('\n') // no input is a no
+		return text, nil
+	})
 	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes"
+	return answer == "y" || answer == "yes", err
 }
 
 func exitCode(report *certimport.Report, rows []row) int {
@@ -319,6 +338,12 @@ func exitCode(report *certimport.Report, rows []row) int {
 	}
 	for i := range rows {
 		if !rows[i].done() {
+			return exitFailed
+		}
+	}
+	// What is in these files could have been a certificate.
+	for _, f := range report.Files {
+		if slices.ContainsFunc(f.Findings, func(f certimport.Finding) bool { return f.Severity == certimport.Error }) {
 			return exitFailed
 		}
 	}

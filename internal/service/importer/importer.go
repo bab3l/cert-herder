@@ -3,6 +3,7 @@
 package importer
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/x509"
@@ -29,7 +30,7 @@ const parseTime = 45 * time.Second
 
 // Service imports files and uploads.
 type Service struct {
-	PFX    certimport.PFXProcess
+	PFX    func(domain.TenantID) certimport.PFXProcess // optional
 	Audit  *audit.Logger
 	Stored port.VersionStored // optional
 }
@@ -50,7 +51,7 @@ const (
 	Skipped    Action = "skipped"
 )
 
-// Reason says why a certificate was skipped.
+// Reason says why a certificate was skipped, or what is missing.
 type Reason string
 
 const (
@@ -62,25 +63,28 @@ const (
 	ReasonNotPermitted     Reason = "not_permitted" // by the consumer or profile
 	ReasonNameTaken        Reason = "name_taken"
 	ReasonPathTaken        Reason = "path_taken" // at a destination
-	ReasonAmbiguous        Reason = "ambiguous"  // a new version of several certificates
+	// It could be a new version of several certificates, or of one from another CA.
+	ReasonAmbiguous Reason = "ambiguous"
+	// ReasonKeyNotStored comes with Present: the private key is in the files, but not stored.
+	ReasonKeyNotStored Reason = "key_not_stored"
 )
-
-// Harmless reports whether everything that is still of use was stored although one certificate was skipped.
-func (r Reason) Harmless() bool {
-	return r == "" || r == ReasonSuperseded || r == ReasonCA || r == ReasonExpired
-}
 
 // Request is one import.
 type Request struct {
 	Files     []certimport.Input
 	Passwords certimport.Passwords
 	DryRun    bool
+	// WithKey holds the fingerprints of certificates for which the caller has the private key but does
+	// not send it. Only for dry runs.
+	WithKey []string
 	// The rest applies to certificates that are created. ConsumerID also selects the certificates that
 	// can get a new version.
 	Name       string // empty derives one for each certificate
 	ConsumerID *uuid.UUID
 	ProfileID  *uuid.UUID
-	KeyExposed bool
+	// KeyExposed says whether others may have the private keys. Nil means that the caller does not know:
+	// see [exposed].
+	KeyExposed *bool
 	// SetDestinations fills in where a certificate is to be delivered.
 	SetDestinations func(*domain.Certificate) error
 }
@@ -108,10 +112,14 @@ type Result struct {
 	Findings     []certimport.Finding `json:"findings,omitempty"`
 }
 
-func (s *Service) parse(ctx context.Context, passwords certimport.Passwords, inputs ...certimport.Input) (*certimport.Report, error) {
+func (s *Service) parse(ctx context.Context, caller Caller, passwords certimport.Passwords, inputs ...certimport.Input) (*certimport.Report, error) {
 	limited, cancel := context.WithTimeout(ctx, parseTime)
 	defer cancel()
-	report, err := certimport.Parse(limited, certimport.Options{Passwords: passwords, PFXProcess: s.PFX}, inputs...)
+	opts := certimport.Options{Passwords: passwords}
+	if s.PFX != nil {
+		opts.PFXProcess = s.PFX(caller.TenantID)
+	}
+	report, err := certimport.Parse(limited, opts, inputs...)
 	switch {
 	case errors.Is(err, certimport.ErrTooLarge):
 		return nil, domain.InvalidError(err.Error())
@@ -132,7 +140,10 @@ func (s *Service) Import(ctx context.Context, caller Caller, req Request) (*Resu
 	if err := checkReferences(ctx, caller.Store, req); err != nil {
 		return nil, err
 	}
-	report, err := s.parse(ctx, req.Passwords, req.Files...)
+	if len(req.WithKey) > 0 && !req.DryRun {
+		return nil, domain.InvalidError("with_key is only for a dry run; send the private keys")
+	}
+	report, err := s.parse(ctx, caller, req.Passwords, req.Files...)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +166,10 @@ func (s *Service) Import(ctx context.Context, caller Caller, req Request) (*Resu
 	}
 	inv := &inventory{store: caller.Store, now: time.Now()}
 	for _, c := range report.Certificates {
+		if slices.Contains(req.WithKey, c.Fingerprint) {
+			c.HasKey = true
+			c.Findings = slices.DeleteFunc(c.Findings, func(f certimport.Finding) bool { return f.Code == certimport.CodeNoKey })
+		}
 		item, err := s.importOne(ctx, caller, req, inv, c)
 		if err != nil {
 			return nil, err
@@ -270,7 +285,12 @@ func decide(ctx context.Context, req Request, inv *inventory, c certimport.Certi
 		return nil, err
 	}
 	if len(versions) > 0 {
-		return present(p, req, certs, versions[0]), nil
+		// The same certificate can be stored several times, for example first without its key.
+		v := versions[0]
+		if i := slices.IndexFunc(versions, func(v domain.CertificateVersion) bool { return v.HasPrivateKey }); i >= 0 {
+			v = versions[i]
+		}
+		return present(p, req, certs, v), nil
 	}
 	if c.SupersededBy != "" {
 		return skip(ReasonSuperseded, "the files contain a newer version, "+c.SupersededBy)
@@ -296,6 +316,7 @@ func decide(ctx context.Context, req Request, inv *inventory, c certimport.Certi
 	}
 
 	var older []plan // imported before, and superseded by this one
+	var otherIssuer string
 	for i := range certs {
 		stored := &certs[i]
 		if stored.Source != domain.SourceImported || stored.ProviderKind != domain.ProviderKindManual ||
@@ -319,16 +340,26 @@ func decide(ctx context.Context, req Request, inv *inventory, c certimport.Certi
 			return skip(ReasonSuperseded, "certificate "+stored.Name+" already has a newer version")
 		case certimport.Newer:
 			older = append(older, plan{target: stored, latest: latest})
+		case certimport.OtherIssuer:
+			otherIssuer = stored.Name
 		case certimport.Unrelated, certimport.Independent:
 		}
 	}
 	switch len(older) {
 	case 0:
+		if otherIssuer != "" {
+			return skip(ReasonAmbiguous, "certificate "+otherIssuer+" has the same names but was issued by another CA; to replace it, upload this one as a version of it")
+		}
+		if slices.ContainsFunc(c.Findings, func(f certimport.Finding) bool { return f.Code == certimport.CodeOtherIssuer }) {
+			return skip(ReasonAmbiguous, "the files hold another certificate with the same names from another CA; import the right one by itself")
+		}
 		return create(p, req, certs, domains)
 	case 1:
 		target := *older[0].target
 		target.Status = domain.StatusIssued
-		target.KeyExposed = exposed(&c, req.KeyExposed && c.HasKey, &target, older[0].latest)
+		if target.KeyExposed, err = exposed(ctx, inv.store, &c, req.KeyExposed, &target); err != nil {
+			return nil, err
+		}
 		p.Action, p.target, p.latest, p.Name, p.CertificateID = NewVersion, &target, older[0].latest, target.Name, &target.ID
 		p.Message = "a newer version of certificate " + target.Name + ", which was imported before"
 		return p, nil
@@ -349,8 +380,9 @@ func present(p *plan, req Request, certs []domain.Certificate, v domain.Certific
 		p.Name = stored.Name
 		switch {
 		case p.HasKey && !v.HasPrivateKey:
+			p.Reason = ReasonKeyNotStored
 			p.Message = "it is stored without its private key; to add the key, upload it as a new version of " + stored.Name
-		case p.HasKey && req.KeyExposed && !stored.KeyExposed:
+		case p.HasKey && isTrue(req.KeyExposed) && !stored.KeyExposed:
 			p.Message = "its private key is in these files, but certificate " + stored.Name + " is not marked as exposed"
 		}
 	}
@@ -376,7 +408,7 @@ func create(p *plan, req Request, certs []domain.Certificate, domains []string) 
 	}
 	cert := &domain.Certificate{
 		Name: p.Name, ProviderKind: domain.ProviderKindManual, Source: domain.SourceImported, Status: domain.StatusIssued,
-		Domains: domains, ConsumerID: req.ConsumerID, ProfileID: req.ProfileID, KeyExposed: req.KeyExposed && p.HasKey,
+		Domains: domains, ConsumerID: req.ConsumerID, ProfileID: req.ProfileID, KeyExposed: isTrue(req.KeyExposed) && p.HasKey,
 		RenewalEnabled: true, // from when it gets an issuer
 	}
 	if err := req.setDestinations(cert); err != nil {
@@ -423,9 +455,26 @@ func (s *Service) stored(ctx context.Context, caller Caller, action domain.Audit
 	}
 }
 
+func isTrue(b *bool) bool { return b != nil && *b }
+
 // exposed says whether others may have the key of c, which is about to become the newest version of cert.
-func exposed(c *certimport.Certificate, now bool, cert *domain.Certificate, latest *domain.CertificateVersion) bool {
-	return now || cert.KeyExposed && latest != nil && sameKey(c.CertificatePEM(), latest.LeafPEM)
+// Without a word from the caller, the key of the current version stays as it is marked. Any other key that
+// was used before counts as exposed, because the mark for it was lost when another key took its place.
+func exposed(ctx context.Context, store port.TenantStore, c *certimport.Certificate, said *bool, cert *domain.Certificate) (bool, error) {
+	if said != nil && (c.HasKey || !*said) {
+		return *said, nil
+	}
+	versions, err := store.ListVersions(ctx, cert.ID)
+	if err != nil {
+		return false, err
+	}
+	slices.SortFunc(versions, func(a, b domain.CertificateVersion) int { return cmp.Compare(b.Sequence, a.Sequence) })
+	for i, v := range versions {
+		if sameKey(c.CertificatePEM(), v.LeafPEM) {
+			return i > 0 || cert.KeyExposed, nil
+		}
+	}
+	return false, nil
 }
 
 func sameKey(a, b []byte) bool {

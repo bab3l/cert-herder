@@ -3,12 +3,15 @@ package pfxproc
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"strconv"
 	"syscall"
 )
 
 // program names the running program even if its file was replaced since.
 func program() (string, error) { return "/proc/self/exe", nil }
+
+func dieWithParent(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} }
 
 // limitMemory allows this process that much more data than it has now. RLIMIT_AS would also count what
 // Go only reserves.

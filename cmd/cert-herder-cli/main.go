@@ -34,7 +34,7 @@ type environment struct {
 	stdout, stderr io.Writer
 	getenv         func(string) string
 	// readPassword reads a line from the terminal without showing it.
-	readPassword func() (string, error)
+	readPassword func(context.Context) (string, error)
 }
 
 func main() {
@@ -47,13 +47,41 @@ func main() {
 	os.Exit(code)
 }
 
-func readPassword() (string, error) {
+// orInterrupted waits for read, which cannot be stopped, no longer than for ctx. Then the program must end,
+// because read still has the input.
+func orInterrupted(ctx context.Context, read func() (string, error)) (string, error) {
+	type result struct {
+		text string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		text, err := read()
+		done <- result{text, err}
+	}()
+	select {
+	case r := <-done:
+		return r.text, r.err
+	case <-ctx.Done():
+		return "", errors.New("interrupted")
+	}
+}
+
+func readPassword(ctx context.Context) (string, error) {
 	fd := int(os.Stdin.Fd()) // #nosec G115 -- a small number
 	if !term.IsTerminal(fd) {
 		return "", errors.New("--ask-password needs a terminal; use --password-file instead")
 	}
-	b, err := term.ReadPassword(fd)
-	return string(b), err
+	state, err := term.GetState(fd)
+	if err != nil {
+		return "", err
+	}
+	// After an interruption, ReadPassword does not get to this.
+	defer func() { _ = term.Restore(fd, state) }()
+	return orInterrupted(ctx, func() (string, error) {
+		b, err := term.ReadPassword(fd)
+		return string(b), err
+	})
 }
 
 func run(ctx context.Context, env environment, args []string) int {

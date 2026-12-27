@@ -137,6 +137,7 @@ type importFile struct {
 type importRequest struct {
 	Files          []importFile `json:"files"`
 	DryRun         bool         `json:"dry_run"`
+	WithKey        []string     `json:"with_key,omitempty"` // fingerprints; only in a dry run
 	Name           string       `json:"name"`
 	ConsumerID     *uuid.UUID   `json:"consumer_id,omitempty"`
 	ProfileID      *uuid.UUID   `json:"profile_id,omitempty"`

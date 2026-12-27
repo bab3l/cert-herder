@@ -205,6 +205,7 @@ func (a *assembler) certificates() {
 	groups := a.groupVersions(leaves)
 	a.nameGroups(groups, out)
 	a.checkSharedKeys(groups, out)
+	a.checkIssuers(groups, out)
 	a.checkWrongChains(leaves, chains, out)
 	for _, group := range groups {
 		for _, f := range group {
@@ -367,13 +368,13 @@ func names(c *x509.Certificate) []string {
 }
 
 // nameGroups gives every group its own name. When several want the same one, it goes to
-// one that is valid and has its key, then to the one that is valid longest. The others get
+// one that is valid, has its key and is not self-signed, then to the one that is valid longest. The others get
 // part of their fingerprint.
 func (a *assembler) nameGroups(groups [][]*foundCert, out map[*foundCert]*Certificate) {
 	rank := func(f *foundCert) int {
 		if v := a.version(f); v.state != validNow {
 			return 2
-		} else if !v.hasKey {
+		} else if !v.hasKey || selfSigned(f.cert) {
 			return 1
 		}
 		return 0
