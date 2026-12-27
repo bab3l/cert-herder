@@ -12,12 +12,12 @@ RUN go mod download
 
 COPY . .
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/cert-herder ./cmd/cert-herder
+    go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/cert-herder ./cmd/cert-herder-cli
 
 FROM gcr.io/distroless/base-debian12:nonroot
 WORKDIR /data
 
-COPY --from=build /out/cert-herder /usr/local/bin/cert-herder
+COPY --from=build /out/cert-herder /out/cert-herder-cli /usr/local/bin/
 
 EXPOSE 8080
 

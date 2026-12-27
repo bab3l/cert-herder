@@ -34,25 +34,27 @@ func bodyLimit(path string) int64 {
 
 func (h *Handlers) importRoutes() []route {
 	slots := make(chan struct{}, maxUploads)
-	limited := func(handle func(*call) error) func(*call) error {
-		return func(c *call) error {
-			wait := time.NewTimer(uploadWait)
-			defer wait.Stop()
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-wait.C:
-				c.w.Header().Set("Retry-After", strconv.Itoa(int(uploadWait.Seconds())))
-				return apierr.New(http.StatusServiceUnavailable, "busy", "too many uploads at the moment; try again later")
-			case <-c.Context().Done():
-				return c.Context().Err()
-			}
-			return handle(c)
-		}
-	}
 	return []route{
-		{"POST", importPath, apiauth.CertificatesWrite, limited(h.importCertificates)},
-		{"POST", "/certificates/{id}/versions", apiauth.CertificatesWrite, limited(h.uploadVersion)},
+		{"POST", importPath, apiauth.CertificatesWrite, withSlot(slots, h.importCertificates)},
+		{"POST", "/certificates/{id}/versions", apiauth.CertificatesWrite, withSlot(slots, h.uploadVersion)},
+	}
+}
+
+// withSlot runs the handler when there is room in slots, for which it waits a little.
+func withSlot(slots chan struct{}, handle func(*call) error) func(*call) error {
+	return func(c *call) error {
+		wait := time.NewTimer(uploadWait)
+		defer wait.Stop()
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-wait.C:
+			c.w.Header().Set("Retry-After", strconv.Itoa(int(uploadWait.Seconds())))
+			return apierr.New(http.StatusServiceUnavailable, "busy", "too many uploads at the moment; try again later")
+		case <-c.Context().Done():
+			return c.Context().Err()
+		}
+		return handle(c)
 	}
 }
 
