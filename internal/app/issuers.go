@@ -52,9 +52,9 @@ func (b *issuers) build(ctx context.Context, o acmesvc.Order) (port.Issuer, erro
 	iss := acme.NewIssuer(nil, store.HTTP01Tokens(), store, b.cfg)
 	iss.KeyType, iss.Key = o.KeyType, o.Key
 	if cert.TenantID != domain.DefaultTenant {
-		// The credentials in the environment belong to whoever runs this installation, so other tenants do
-		// not get to order at that account's expense.
-		iss.EABByDir = nil
+		// The settings in the environment belong to whoever runs this installation. Other tenants do not get to
+		// order at that account's expense, or to give that address to a CA of their choice.
+		iss.Email, iss.EABByDir = "", nil
 	}
 	if o.Issuer != nil {
 		c, err := o.Issuer.ACMEConfig()

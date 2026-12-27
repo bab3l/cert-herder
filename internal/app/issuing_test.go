@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -44,29 +46,33 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// The whole service, configured only through its API, issues for a tenant by dns-01 and then renews.
-func TestCompose_issuesByDNS01(t *testing.T) {
-	ca := acmetest.New(t)
-	hmacKey := bytes.Repeat([]byte("hmac"), 8)
-	secret := base64.RawURLEncoding.EncodeToString(hmacKey)
-	ca.EAB = map[string][]byte{"team-account": hmacKey}
-	ca.RenewalInfo = func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"suggestedWindow": map[string]time.Time{
-			"start": time.Now().Add(40 * time.Minute), "end": time.Now().Add(41 * time.Minute),
-		}})
-	}
-	r53 := route53test.New(t, map[string]string{"ZTEAM": "team.test"})
+// composed is the whole service, running, with fakes for the CA and Route 53.
+type composed struct {
+	*testing.T
+	ca   *acmetest.CA
+	r53  *route53test.Server
+	st   *sqlstore.Store
+	h    http.Handler
+	logs *lockedBuffer
+	seen strings.Builder // every response
+}
+
+func newComposed(t *testing.T, zones map[string]string, env map[string]string) *composed {
+	f := &composed{T: t, ca: acmetest.New(t), r53: route53test.New(t, zones), logs: &lockedBuffer{}}
 	none := filepath.Join(t.TempDir(), "none")
 	for k, v := range map[string]string{
-		"AWS_ENDPOINT_URL": r53.URL, "AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "BASE", "AWS_SECRET_ACCESS_KEY": "aws-secret",
+		"AWS_ENDPOINT_URL": f.r53.URL, "AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "BASE", "AWS_SECRET_ACCESS_KEY": "aws-secret",
 		"AWS_CONFIG_FILE": none, "AWS_SHARED_CREDENTIALS_FILE": none, "AWS_PROFILE": "", "AWS_SESSION_TOKEN": "",
 		"CERT_HERDER_DEV_MODE": "true", "CERT_HERDER_AUTH_MODE": "disabled",
 	} {
 		t.Setenv(k, v)
 	}
-	logs := &lockedBuffer{}
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	before := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(before) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -80,33 +86,51 @@ func TestCompose_issuesByDNS01(t *testing.T) {
 	if err := sqlstore.Migrate(t.Context(), db, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
-	st := sqlstore.New(db, "sqlite")
-	h, start := Compose(cfg, st)
-	ctx, cancel := context.WithCancel(t.Context())
+	f.st = sqlstore.New(db, "sqlite")
+	var start func(context.Context) func()
+	f.h, start = Compose(cfg, f.st)
+	ctx, cancel := context.WithCancel(context.Background())
 	wait := start(ctx)
-	defer func() { cancel(); wait() }()
+	t.Cleanup(func() { cancel(); wait() })
+	return f
+}
 
-	key := func(tenant domain.TenantID) string {
-		k, err := st.Tenant(tenant).CreateCredential(t.Context(), &domain.Credential{Name: "k", Role: domain.RoleAdmin, ExpiresAt: time.Now().Add(time.Hour)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return k
+// key returns an administrator's API key.
+func (f *composed) key(tenant domain.TenantID) string {
+	f.Helper()
+	k, err := f.st.Tenant(tenant).CreateCredential(f.Context(), &domain.Credential{Name: "k", Role: domain.RoleAdmin, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		f.Fatal(err)
 	}
-	var seen strings.Builder
-	do := func(key, method, path, body string, status int) map[string]any {
-		t.Helper()
-		req := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
-		req.Header.Set("X-API-Key", key)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, req)
-		seen.WriteString(w.Body.String())
-		if w.Code != status {
-			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
-		}
-		var out map[string]any
-		_ = json.Unmarshal(w.Body.Bytes(), &out)
-		return out
+	return k
+}
+
+func (f *composed) do(key, method, path, body string, status int) map[string]any {
+	f.Helper()
+	req := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
+	req.Header.Set("X-API-Key", key)
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	f.seen.WriteString(w.Body.String())
+	if w.Code != status {
+		f.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	return out
+}
+
+// The whole service, configured only through its API, issues for a tenant by dns-01 and then renews.
+func TestCompose_issuesByDNS01(t *testing.T) {
+	f := newComposed(t, map[string]string{"ZTEAM": "team.test"}, nil)
+	ca, r53, st, logs, key, do := f.ca, f.r53, f.st, f.logs, f.key, f.do
+	hmacKey := bytes.Repeat([]byte("hmac"), 8)
+	secret := base64.RawURLEncoding.EncodeToString(hmacKey)
+	ca.EAB = map[string][]byte{"team-account": hmacKey}
+	ca.RenewalInfo = func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"suggestedWindow": map[string]time.Time{
+			"start": time.Now().Add(40 * time.Minute), "end": time.Now().Add(41 * time.Minute),
+		}})
 	}
 	// run queues a job and returns it when it has ended.
 	run := func(key, path string) map[string]any {
@@ -184,7 +208,7 @@ func TestCompose_issuesByDNS01(t *testing.T) {
 		t.Fatal(err)
 	}
 	trail, _ := json.Marshal(events)
-	for name, text := range map[string]string{"responses": seen.String(), "log": logs.String(), "audit log": string(trail)} {
+	for name, text := range map[string]string{"responses": f.seen.String(), "log": logs.String(), "audit log": string(trail)} {
 		for _, hidden := range []string{secret, "aws-secret", "PRIVATE KEY"} {
 			if strings.Contains(text, hidden) {
 				t.Errorf("%s contain %q", name, hidden)
@@ -220,4 +244,56 @@ func latestLeaf(t *testing.T, st *sqlstore.Store, tenant domain.TenantID, cert s
 		t.Fatal(err)
 	}
 	return leaf
+}
+
+// An imported certificate is renewed once it has an issuer, without anyone asking for it.
+func TestCompose_renewsImported(t *testing.T) {
+	f := newComposed(t, map[string]string{"ZONE": "old.test"}, map[string]string{"CERT_HERDER_RENEWAL_POLL_INTERVAL": "100ms"})
+	admin := f.key(domain.DefaultTenant)
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ca.NotBefore, f.ca.NotAfter = time.Now().Add(-24*time.Hour), time.Now().Add(20*time.Minute)
+	files := append(f.ca.Sign([]string{"www.old.test"}, &private.PublicKey), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})...)
+	f.ca.NotBefore, f.ca.NotAfter = time.Time{}, time.Time{}
+	f.do(admin, "POST", "/certificates/import", `{"files":[{"name":"old.pem","content":"`+base64.StdEncoding.EncodeToString(files)+`"}],"key_exposed":true}`, http.StatusOK)
+	list, err := f.st.Tenant(domain.DefaultTenant).ListCertificates(t.Context())
+	if err != nil || len(list) != 1 {
+		t.Fatalf("%d certificates, %v", len(list), err)
+	}
+	path := "/certificates/" + list[0].ID.String()
+	if c := f.do(admin, "GET", path, "", http.StatusOK); c["provider_kind"] != "manual" || c["key_exposed"] != true {
+		t.Fatalf("imported %v", c)
+	}
+	f.do(admin, "POST", "/dns-zones", `{"provider":"route53","domain":"old.test","hosted_zone_id":"ZONE"}`, http.StatusCreated)
+	issuer := f.do(admin, "POST", "/issuers", `{"name":"ca","type":"acme","config":{"directory_url":"`+f.ca.URL+`/dir"}}`, http.StatusCreated)["id"].(string)
+	if c := f.do(admin, "PATCH", path, `{"issuer_id":"`+issuer+`"}`, http.StatusOK); c["provider_kind"] != "acme" {
+		t.Fatalf("after assigning an issuer: %v", c)
+	}
+
+	sequence := func(c map[string]any) any { return c["latest_version"].(map[string]any)["sequence"] }
+	var c map[string]any
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if c = f.do(admin, "GET", path, "", http.StatusOK); sequence(c) != 1.0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not renewed\n%s", f.logs)
+		}
+	}
+	if c["key_exposed"] != false || c["status"] != "issued" || c["source"] != "imported" {
+		t.Errorf("after renewal: %v", c)
+	}
+	if key := latestLeaf(t, f.st, domain.DefaultTenant, list[0].ID.String()).PublicKey.(*ecdsa.PublicKey); key.Equal(&private.PublicKey) {
+		t.Error("the exposed key was used again")
+	}
+	time.Sleep(time.Second) // several more polls
+	if c := f.do(admin, "GET", path, "", http.StatusOK); sequence(c) != 2.0 {
+		t.Errorf("renewed again at once: version %v", sequence(c))
+	}
 }

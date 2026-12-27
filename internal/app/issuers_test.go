@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,12 +11,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/dns/route53test"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 )
 
-// The CA account in the environment is paid for by whoever runs this installation. A configured issuer
+// The CA account and address in the environment are those of whoever runs this installation. A configured issuer
 // has only its own.
 func TestIssuers_accounts(t *testing.T) {
 	_, st, cleanup := testAppDeps(t)
@@ -31,7 +34,7 @@ func TestIssuers_accounts(t *testing.T) {
 		dir, who string
 	}{
 		"default tenant":     {domain.DefaultTenant, nil, map[string]string{env: "env", own: "env"}, "", "env@a.test"},
-		"other tenant":       {"other", nil, nil, "", "env@a.test"},
+		"other tenant":       {"other", nil, nil, "", ""},
 		"configured":         {"other", configured, map[string]string{own: "own"}, own, "own@a.test"},
 		"configured, no EAB": {domain.DefaultTenant, plain, nil, own, ""},
 	} {
@@ -97,5 +100,32 @@ func TestAWSOnce(t *testing.T) {
 			t.Fatalf("got %q %v", cfg.Region, err)
 		}
 		t.Setenv("AWS_REGION", "eu-west-2")
+	}
+}
+
+func TestIssuers_assumesTheZonesRole(t *testing.T) {
+	_, st, cleanup := testAppDeps(t)
+	defer cleanup()
+	r53 := route53test.New(t, map[string]string{"Z1": "a.test"})
+	b := newIssuers(config.ACMEConfig{}, st)
+	b.aws = func(context.Context) (aws.Config, error) { return r53.Config(), nil }
+	store := st.Tenant(domain.DefaultTenant)
+	zone := &domain.DNSZone{Provider: domain.ZoneRoute53, Domain: "a.test", HostedZoneID: "Z1", RoleARN: "arn:aws:iam::123456789012:role/dns"}
+	if err := store.CreateDNSZone(t.Context(), zone); err != nil {
+		t.Fatal(err)
+	}
+	solver, err := b.solver(t.Context(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanUp, err := solver.Present(t.Context(), []port.DNS01Record{{FQDN: "_acme-challenge.a.test.", Value: "v"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if keys := r53.AccessKeys(); !slices.Contains(keys, "ASSUMED") {
+		t.Errorf("used the keys %v", keys)
 	}
 }

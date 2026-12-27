@@ -258,6 +258,8 @@ paths:
       description: |
         Giving a certificate to another consumer lets that consumer read its private keys, so only an administrator may do it.
         A certificate whose `acme_provider` no longer exists can be changed only if its renewal is, or is being, disabled.
+        An `issuer_id` without a `provider_kind` changes a manual or imported certificate to `acme`, so that it is renewed.
+        `provider_kind: manual` cannot be combined with an issuer.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1921,7 +1923,7 @@ components:
         metadata: {type: object, additionalProperties: {type: string}}
         consumer_id: {type: string, format: uuid, nullable: true, description: "Owner. Its rules limit the names, profile and issuer"}
         profile_id: {type: string, format: uuid, nullable: true}
-        issuer_id: {type: string, format: uuid, nullable: true, description: "Configured CA to order from, in place of acme_provider and custom_acme_url"}
+        issuer_id: {type: string, format: uuid, nullable: true, description: "Configured CA to order from, in place of acme_provider and custom_acme_url. Not allowed for the provider_kind manual"}
         destination_ids: {type: array, items: {type: string, format: uuid}}
         renewal_enabled: {type: boolean, description: "Defaults to true. When false, automated renewal is skipped"}
         sunset_at: {type: string, format: date-time, nullable: true, description: "Stop automated renewal from this time. The year must be 1 to 9999 in UTC"}
