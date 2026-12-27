@@ -235,10 +235,13 @@ func TestMemoryLimit(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only on Linux")
 	}
-	out, err := exec.Command("/proc/self/exe", eatMemory).Output()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() == exitFailed || len(out) != 0 {
-		t.Errorf("got %v, output %q", err, out)
+	// Repeated, because with the wrong kind of limit it fails only most of the time.
+	for range 20 {
+		out, err := exec.Command("/proc/self/exe", eatMemory).Output()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() == exitFailed || len(out) != 0 {
+			t.Fatalf("got %v, output %q", err, out)
+		}
 	}
 }
 
@@ -277,7 +280,7 @@ func TestChildLimitsItself(t *testing.T) {
 			t.Fatal(err)
 		}
 		for line := range strings.Lines(string(limits)) {
-			if rest, ok := strings.CutPrefix(line, "Max data size"); ok {
+			if rest, ok := strings.CutPrefix(line, "Max address space"); ok {
 				return !strings.HasPrefix(strings.TrimSpace(rest), "unlimited")
 			}
 		}
