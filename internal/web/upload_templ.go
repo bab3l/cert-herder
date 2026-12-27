@@ -6,10 +6,12 @@ package web
 
 //lint:file-ignore SA4006 This context is only used if a nested component is present.
 
-import "github.com/a-h/templ"
-import templruntime "github.com/a-h/templ/runtime"
+import (
+	"strings"
 
-import "strings"
+	"github.com/a-h/templ"
+	templruntime "github.com/a-h/templ/runtime"
+)
 
 func fileFields() templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
@@ -28,7 +30,7 @@ func fileFields() templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"field\"><label for=\"files\">Files</label> <input id=\"files\" type=\"file\" name=\"files\" multiple aria-describedby=\"files-h\"><p class=\"hint\" id=\"files-h\">PEM, DER or PFX (PKCS#12), up to 5 MB in total. The certificate, its chain and its private key can be in one file or in several.</p></div><div class=\"field\"><label for=\"pem\">Or paste PEM text</label> <textarea id=\"pem\" class=\"mono\" name=\"pem\" rows=\"5\" spellcheck=\"false\" autocomplete=\"off\" placeholder=\"-----BEGIN CERTIFICATE-----\"></textarea></div><div class=\"field\"><label for=\"password\">Password of the files</label> <input id=\"password\" class=\"medium\" type=\"password\" name=\"password\" autocomplete=\"off\" aria-describedby=\"password-h\"><p class=\"hint\" id=\"password-h\">Only for PFX files and encrypted keys. It is not stored.</p></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"field\"><label for=\"files\">Files</label> <input id=\"files\" type=\"file\" name=\"files\" multiple aria-describedby=\"files-h\"><p class=\"hint\" id=\"files-h\">PEM, DER or PFX (PKCS#12), up to 1 MB each and 5 MB in total. The certificate, its chain and its private key can be in one file or in several.</p></div><div class=\"field\"><label for=\"pem\">Or paste PEM text</label> <textarea id=\"pem\" class=\"mono\" name=\"pem\" rows=\"5\" spellcheck=\"false\" autocomplete=\"off\" placeholder=\"-----BEGIN CERTIFICATE-----\"></textarea></div><div class=\"field\"><label for=\"password\">Password of the files</label> <input id=\"password\" class=\"medium\" type=\"password\" name=\"password\" autocomplete=\"off\" aria-describedby=\"password-h\"><p class=\"hint\" id=\"password-h\">Only for PFX files and encrypted keys. It is not stored.</p></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

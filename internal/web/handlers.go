@@ -5,8 +5,6 @@
 // log and the treatment of secrets are the same for both.
 package web
 
-//go:generate go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate .
-
 import (
 	"bytes"
 	"errors"

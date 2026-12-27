@@ -400,7 +400,7 @@ func createCertificate(c *call) error {
 		return c.done(cert.path(), "created")
 	}
 	if err := c.api(http.MethodPost, "/certificates/"+cert.ID+"/issue", nil, nil); err != nil {
-		c.explain(err) // logs what is not the user's fault
+		_ = c.explain(err) // logs what is not the user's fault
 		return c.done(cert.path(), "created-unqueued")
 	}
 	return c.done(cert.path(), "created-queued")

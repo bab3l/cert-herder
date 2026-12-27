@@ -144,8 +144,9 @@ func TestLoad_StaleAfterTooShort(t *testing.T) {
 func TestLoad_TrustedProxies(t *testing.T) {
 	t.Setenv("CERT_HERDER_DEV_MODE", "true")
 	t.Setenv("CERT_HERDER_AUTH_MODE", "disabled")
+	const spaced = " 10.1.2.3/8 , fd00::1/64,"
 	for value, want := range map[string]string{
-		"": "", "10.0.0.7": "10.0.0.7/32", " 10.1.2.3/8 , fd00::1/64,": "10.1.2.3/8 fd00::1/64",
+		"": "", "10.0.0.7": "10.0.0.7/32", spaced: "10.1.2.3/8 fd00::1/64",
 		"0.0.0.0/0": "error", "::/0": "error", "proxy.test": "error", "10.0.0.0/33": "error", "::ffff:10.0.0.1": "error",
 	} {
 		t.Setenv("CERT_HERDER_TRUSTED_PROXIES", value)
