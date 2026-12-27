@@ -40,7 +40,7 @@ func TestAssess(t *testing.T) {
 		"fine":                    {func(*domain.CertificateOverview) {}, "Valid", good, "", "Renewal on 2026-07-21 12:00 UTC (in 50 days): 30 days before expiry, which is the default"},
 		"own lead":                {func(o *domain.CertificateOverview) { n := 20 * daySeconds; o.RenewalLeadSeconds = &n }, "Valid", good, "", "20 days before expiry, because of the setting on the certificate"},
 		"profile's lead":          {func(o *domain.CertificateOverview) { n := 20 * daySeconds; o.ProfileLeadSeconds = &n }, "Valid", good, "", "because of the setting on the profile"},
-		"lead too long":   {func(o *domain.CertificateOverview) { n := 100 * daySeconds; o.ProfileLeadSeconds = &n }, "Valid", good, "", "30 days before expiry, because the time set on the profile is longer"},
+		"lead too long":           {func(o *domain.CertificateOverview) { n := 100 * daySeconds; o.ProfileLeadSeconds = &n }, "Valid", good, "", "30 days before expiry, because the time set on the profile is longer"},
 		"due just now":            {func(o *domain.CertificateOverview) { left(o, 30*day-time.Minute) }, "Valid", good, "", "Renewal on"},
 		"renewal stuck":           {func(o *domain.CertificateOverview) { left(o, 20*day) }, "Expires soon", warning, issueExpiring, "should have been renewed"},
 		"being renewed":           {func(o *domain.CertificateOverview) { left(o, 20*day); o.JobState = domain.JobRunning }, "In progress", neutral, issueWaiting, "should have been renewed"},
