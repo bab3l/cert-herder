@@ -34,6 +34,8 @@ type resource[T, In any] struct {
 	apply func(In, *T, bool) error
 	// meta returns the fields that every object has.
 	meta func(*T) (id uuid.UUID, name string, created, updated time.Time)
+	// revisions returns the one sent with an update, and the object's; see checkRevision.
+	revisions func(In, *T) (sent, read int64)
 	// secrets is nil if the object has none.
 	secrets func(*T) domain.Secrets
 	// mayWrite, if set, can refuse to create or change an object.
@@ -206,6 +208,9 @@ func (rs *resource[T, In]) handleUpdate(h *Handlers, c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
+	if err := checkRevision(rs.revisions(in, v)); err != nil {
+		return err
+	}
 	if err := rs.apply(in, v, h.DevMode); err != nil {
 		return err
 	}
@@ -249,6 +254,7 @@ type consumerInput struct {
 	NamePatterns []string    `json:"name_patterns"`
 	ProfileIDs   []uuid.UUID `json:"profile_ids"`
 	IssuerIDs    []uuid.UUID `json:"issuer_ids"`
+	Revision     int64       `json:"revision"`
 }
 
 var consumers = &resource[domain.Consumer, consumerInput]{
@@ -256,13 +262,14 @@ var consumers = &resource[domain.Consumer, consumerInput]{
 	list: port.TenantStore.ListConsumers, get: port.TenantStore.GetConsumer,
 	create: port.TenantStore.CreateConsumer, update: port.TenantStore.UpdateConsumer, remove: port.TenantStore.DeleteConsumer,
 	input: func(c *domain.Consumer) (consumerInput, error) {
-		return consumerInput{c.Name, noNil(c.NamePatterns), noNil(c.ProfileIDs), noNil(c.IssuerIDs)}, nil
+		return consumerInput{c.Name, noNil(c.NamePatterns), noNil(c.ProfileIDs), noNil(c.IssuerIDs), c.Revision}, nil
 	},
 	apply: func(in consumerInput, c *domain.Consumer, _ bool) error {
 		c.Name, c.NamePatterns = in.Name, in.NamePatterns
 		c.ProfileIDs, c.IssuerIDs = uniqueIDs(in.ProfileIDs), uniqueIDs(in.IssuerIDs)
 		return c.Validate()
 	},
+	revisions: func(in consumerInput, c *domain.Consumer) (int64, int64) { return in.Revision, c.Revision },
 	meta: func(c *domain.Consumer) (uuid.UUID, string, time.Time, time.Time) {
 		return c.ID, c.Name, c.CreatedAt, c.UpdatedAt
 	},
@@ -276,6 +283,7 @@ type profileInput struct {
 	RenewalLeadSeconds *int         `json:"renewal_lead_seconds,omitempty"`
 	ReuseKey           bool         `json:"reuse_key"`
 	NamePatterns       []string     `json:"name_patterns"`
+	Revision           int64        `json:"revision"`
 }
 
 var profiles = &resource[domain.Profile, profileInput]{
@@ -284,7 +292,7 @@ var profiles = &resource[domain.Profile, profileInput]{
 	create: port.TenantStore.CreateProfile, update: port.TenantStore.UpdateProfile, remove: port.TenantStore.DeleteProfile,
 	input: func(p *domain.Profile) (profileInput, error) {
 		return profileInput{
-			p.Name, p.Usage, p.KeyType, clonePtr(p.LifetimeSeconds), clonePtr(p.RenewalLeadSeconds), p.ReuseKey, noNil(p.NamePatterns),
+			p.Name, p.Usage, p.KeyType, clonePtr(p.LifetimeSeconds), clonePtr(p.RenewalLeadSeconds), p.ReuseKey, noNil(p.NamePatterns), p.Revision,
 		}, nil
 	},
 	apply: func(in profileInput, p *domain.Profile, _ bool) error {
@@ -292,6 +300,7 @@ var profiles = &resource[domain.Profile, profileInput]{
 		p.LifetimeSeconds, p.RenewalLeadSeconds = in.LifetimeSeconds, in.RenewalLeadSeconds
 		return p.Validate()
 	},
+	revisions: func(in profileInput, p *domain.Profile) (int64, int64) { return in.Revision, p.Revision },
 	meta: func(p *domain.Profile) (uuid.UUID, string, time.Time, time.Time) {
 		return p.ID, p.Name, p.CreatedAt, p.UpdatedAt
 	},
@@ -316,14 +325,15 @@ func (in secretsInput) merge(old domain.Secrets) domain.Secrets {
 }
 
 type issuerInput struct {
-	Name    string                  `json:"name"`
-	Type    domain.IssuerType       `json:"type"`
-	Config  domain.ACMEIssuerConfig `json:"config"`
-	Secrets secretsInput            `json:"secrets,omitempty"`
+	Name     string                  `json:"name"`
+	Type     domain.IssuerType       `json:"type"`
+	Config   domain.ACMEIssuerConfig `json:"config"`
+	Secrets  secretsInput            `json:"secrets,omitempty"`
+	Revision int64                   `json:"revision"`
 }
 
 func issuerSettings(i *domain.Issuer) (issuerInput, error) {
-	in := issuerInput{Name: i.Name, Type: i.Type}
+	in := issuerInput{Name: i.Name, Type: i.Type, Revision: i.Revision}
 	if len(i.Config) == 0 {
 		return in, nil
 	}
@@ -349,6 +359,7 @@ var issuers = &resource[domain.Issuer, issuerInput]{
 		i.Name, i.Type, i.Secrets = in.Name, in.Type, in.Secrets.merge(i.Secrets)
 		return i.ValidateACME(in.Config, dev)
 	},
+	revisions: func(in issuerInput, i *domain.Issuer) (int64, int64) { return in.Revision, i.Revision },
 	meta: func(i *domain.Issuer) (uuid.UUID, string, time.Time, time.Time) {
 		return i.ID, i.Name, i.CreatedAt, i.UpdatedAt
 	},
@@ -356,14 +367,15 @@ var issuers = &resource[domain.Issuer, issuerInput]{
 }
 
 type destinationInput struct {
-	Name    string                 `json:"name"`
-	Type    domain.DestinationType `json:"type"`
-	Config  domain.VaultKVConfig   `json:"config"`
-	Secrets secretsInput           `json:"secrets,omitempty"`
+	Name     string                 `json:"name"`
+	Type     domain.DestinationType `json:"type"`
+	Config   domain.VaultKVConfig   `json:"config"`
+	Secrets  secretsInput           `json:"secrets,omitempty"`
+	Revision int64                  `json:"revision"`
 }
 
 func destinationSettings(d *domain.Destination) (destinationInput, error) {
-	in := destinationInput{Name: d.Name, Type: d.Type}
+	in := destinationInput{Name: d.Name, Type: d.Type, Revision: d.Revision}
 	if len(d.Config) == 0 {
 		return in, nil
 	}
@@ -393,6 +405,7 @@ var destinations = &resource[domain.Destination, destinationInput]{
 		d.Name, d.Type, d.Secrets = in.Name, in.Type, in.Secrets.merge(d.Secrets)
 		return d.ValidateVaultKV(in.Config, dev)
 	},
+	revisions: func(in destinationInput, d *domain.Destination) (int64, int64) { return in.Revision, d.Revision },
 	meta: func(d *domain.Destination) (uuid.UUID, string, time.Time, time.Time) {
 		return d.ID, d.Name, d.CreatedAt, d.UpdatedAt
 	},
@@ -407,6 +420,7 @@ type zoneInput struct {
 	HostedZoneID string `json:"hosted_zone_id"`
 	Region       string `json:"region,omitempty"`
 	RoleARN      string `json:"role_arn,omitempty"`
+	Revision     int64  `json:"revision"`
 }
 
 var zones = &resource[domain.DNSZone, zoneInput]{
@@ -414,12 +428,13 @@ var zones = &resource[domain.DNSZone, zoneInput]{
 	list: port.TenantStore.ListDNSZones, get: port.TenantStore.GetDNSZone,
 	create: port.TenantStore.CreateDNSZone, update: port.TenantStore.UpdateDNSZone, remove: port.TenantStore.DeleteDNSZone,
 	input: func(z *domain.DNSZone) (zoneInput, error) {
-		return zoneInput{z.Provider, z.Domain, z.HostedZoneID, z.Region, z.RoleARN}, nil
+		return zoneInput{z.Provider, z.Domain, z.HostedZoneID, z.Region, z.RoleARN, z.Revision}, nil
 	},
 	apply: func(in zoneInput, z *domain.DNSZone, _ bool) error {
 		z.Provider, z.Domain, z.HostedZoneID, z.Region, z.RoleARN = in.Provider, in.Domain, in.HostedZoneID, in.Region, in.RoleARN
 		return z.Validate()
 	},
+	revisions: func(in zoneInput, z *domain.DNSZone) (int64, int64) { return in.Revision, z.Revision },
 	meta: func(z *domain.DNSZone) (uuid.UUID, string, time.Time, time.Time) {
 		return z.ID, z.Domain, z.CreatedAt, z.UpdatedAt
 	},
