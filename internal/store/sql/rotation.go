@@ -77,7 +77,7 @@ func (s *Store) rotateMasterKey(ctx context.Context) error {
 	}
 	if len(s.others) > 0 {
 		slog.Info("all data keys are encrypted with CERT_HERDER_MASTER_KEY; once every replica has started with it, "+
-			"CERT_HERDER_OTHER_MASTER_KEYS is no longer needed, except for older backups",
+			"and no replica with the former setting still runs, CERT_HERDER_OTHER_MASTER_KEYS is no longer needed, except for older backups",
 			"master_key_id", s.master.ID(), "changed", changed, "data_keys", len(rows))
 	}
 	return nil
