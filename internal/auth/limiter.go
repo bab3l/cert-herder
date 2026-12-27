@@ -2,7 +2,6 @@ package auth
 
 import (
 	"crypto/sha256"
-	"net"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -13,7 +12,7 @@ const (
 	loginWindow = 15 * time.Minute
 	// Per username and address together, so one attacker cannot lock a user out from elsewhere.
 	maxFailuresPerUser = 10
-	// Per address over all usernames. Higher, because a reverse proxy makes many users share one.
+	// Per address over all usernames. Higher, because many users can share one.
 	maxFailuresPerAddr = 100
 	maxLimiterEntries  = 10000
 )
@@ -23,6 +22,8 @@ type LoginLimiter struct {
 	mu  sync.Mutex
 	m   map[string]*loginCount
 	now func() time.Time
+	// trusted are the reverse proxies in front of this service.
+	trusted []netip.Prefix
 }
 
 type loginCount struct {
@@ -30,9 +31,9 @@ type loginCount struct {
 	reset time.Time
 }
 
-// NewLoginLimiter returns an empty limiter.
-func NewLoginLimiter() *LoginLimiter {
-	return &LoginLimiter{m: map[string]*loginCount{}, now: time.Now}
+// NewLoginLimiter returns an empty limiter. trusted are the networks of reverse proxies; see [ClientAddr].
+func NewLoginLimiter(trusted ...netip.Prefix) *LoginLimiter {
+	return &LoginLimiter{m: map[string]*loginCount{}, now: time.Now, trusted: trusted}
 }
 
 // Attempt records a login attempt and reports whether it may proceed. Attempts are counted
@@ -40,7 +41,7 @@ func NewLoginLimiter() *LoginLimiter {
 func (l *LoginLimiter) Attempt(r *http.Request, username string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	addr, user := limiterKeys(r, username)
+	addr, user := l.keys(r, username)
 	// The address comes first, so a blocked client cannot add entries by varying the username.
 	a := l.get(addr)
 	if a.n >= maxFailuresPerAddr {
@@ -59,7 +60,7 @@ func (l *LoginLimiter) Attempt(r *http.Request, username string) bool {
 func (l *LoginLimiter) Succeeded(r *http.Request, username string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	addr, user := limiterKeys(r, username)
+	addr, user := l.keys(r, username)
 	delete(l.m, user)
 	if a := l.get(addr); a.n > 0 {
 		a.n--
@@ -70,7 +71,7 @@ func (l *LoginLimiter) Succeeded(r *http.Request, username string) {
 func (l *LoginLimiter) Cancel(r *http.Request, username string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	addr, user := limiterKeys(r, username)
+	addr, user := l.keys(r, username)
 	for _, key := range []string{addr, user} {
 		if c := l.get(key); c.n > 0 {
 			c.n--
@@ -101,14 +102,12 @@ func (l *LoginLimiter) get(key string) *loginCount {
 	return c
 }
 
-func limiterKeys(r *http.Request, username string) (addr, user string) {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	// One IPv6 customer usually controls a whole /64.
-	if ip, err := netip.ParseAddr(host); err == nil && ip.Is6() && !ip.Is4In6() {
-		if p, err := ip.WithZone("").Prefix(64); err == nil {
+func (l *LoginLimiter) keys(r *http.Request, username string) (addr, user string) {
+	host := r.RemoteAddr
+	if ip := ClientAddr(r, l.trusted); ip.IsValid() {
+		host = ip.String()
+		// One IPv6 customer usually controls a whole /64.
+		if p, err := ip.Prefix(64); err == nil && ip.Is6() {
 			host = p.String()
 		}
 	}

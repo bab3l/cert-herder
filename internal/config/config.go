@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +15,8 @@ type Config struct {
 	APIBootstrapJSON                             string
 	// SessionRedisAddr is a host:port TCP address for Redis (gomodule/redigo). Empty uses in-memory session store.
 	SessionRedisAddr string
+	// TrustedProxies are the networks of reverse proxies whose X-Forwarded-For header is believed.
+	TrustedProxies []netip.Prefix
 	// MasterKey encrypts private keys at rest (base64, 32 bytes). Empty only in development mode.
 	MasterKey string
 	// DevMode allows running without the protections a real deployment needs.
@@ -58,6 +61,9 @@ func Load() (Config, error) {
 	}
 	var err error
 	if c.DevMode, err = getenvBool("CERT_HERDER_DEV_MODE"); err != nil {
+		return Config{}, err
+	}
+	if c.TrustedProxies, err = parseNetworks("CERT_HERDER_TRUSTED_PROXIES"); err != nil {
 		return Config{}, err
 	}
 	if err := c.Auth.finish(c.DevMode); err != nil {
@@ -134,6 +140,28 @@ func getenvBool(k string) (bool, error) {
 		return false, fmt.Errorf("%s must be true or false", k)
 	}
 	return b, nil
+}
+
+// parseNetworks reads a comma-separated list of networks and single addresses.
+func parseNetworks(k string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for s := range strings.SplitSeq(os.Getenv(k), ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(s)
+		if a, aerr := netip.ParseAddr(s); aerr == nil {
+			p, err = netip.PrefixFrom(a, a.BitLen()), nil
+		}
+		if err != nil || p.Addr().Is4In6() {
+			return nil, fmt.Errorf("%s must list networks such as 10.0.0.0/8 or addresses, separated by commas; %q is neither", k, s)
+		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("%s must not contain %s: every client could then claim any address", k, s)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // secretFromEnv reads a secret from the variable k, or from the file named by k_FILE.
