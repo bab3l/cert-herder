@@ -84,6 +84,15 @@ func certificateJSON(c *domain.Certificate) (domains string, metadata sql.NullSt
 }
 
 func (t *tenantStore) CreateCertificate(ctx context.Context, c *domain.Certificate) error {
+	insert, err := t.prepareCertificate(ctx, c)
+	if err != nil {
+		return err
+	}
+	return t.inTx(ctx, insert)
+}
+
+// prepareCertificate returns what stores a new certificate, to be run in a transaction.
+func (t *tenantStore) prepareCertificate(ctx context.Context, c *domain.Certificate) (func(q *sqlcgen.Queries) error, error) {
 	now := time.Now().UTC()
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = now
@@ -92,16 +101,17 @@ func (t *tenantStore) CreateCertificate(ctx context.Context, c *domain.Certifica
 		c.Source = domain.CertificateSource(c.ProviderKind)
 	}
 	if err := domain.CheckTime("sunset_at", c.SunsetAt); err != nil {
-		return err
+		return nil, err
 	}
 	c.TenantID, c.UpdatedAt, c.Revision = t.id, now, 1
 	domains, metadata, err := certificateJSON(c)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+	id := newID(&c.ID)
+	return func(q *sqlcgen.Queries) error {
 		if err := q.InsertCertificate(ctx, sqlcgen.InsertCertificateParams{
-			TenantID: t.tenant, ID: newID(&c.ID), Name: c.Name, ProviderKind: string(c.ProviderKind),
+			TenantID: t.tenant, ID: id, Name: c.Name, ProviderKind: string(c.ProviderKind),
 			AcmeProvider: nullString(string(c.ACMEProvider)), CustomAcmeUrl: nullString(c.CustomACMEURL),
 			ChallengeType: nullString(string(c.ChallengeType)), DomainsJson: domains, MetadataJson: metadata,
 			ConsumerID: nullID(c.ConsumerID), ProfileID: nullID(c.ProfileID), IssuerID: nullID(c.IssuerID),
@@ -112,7 +122,7 @@ func (t *tenantStore) CreateCertificate(ctx context.Context, c *domain.Certifica
 			return writeError(err)
 		}
 		return t.insertDestinations(ctx, q, c)
-	})
+	}, nil
 }
 
 func (t *tenantStore) UpdateCertificate(ctx context.Context, c *domain.Certificate) error {
@@ -278,21 +288,30 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 }
 
 func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error {
+	insert, err := t.prepareVersion(ctx, v)
+	if err != nil {
+		return err
+	}
+	return t.inTx(ctx, insert)
+}
+
+// prepareVersion returns what stores a new version, to be run in a transaction.
+func (t *tenantStore) prepareVersion(ctx context.Context, v *domain.CertificateVersion) (func(q *sqlcgen.Queries) error, error) {
 	if v.CreatedAt.IsZero() {
 		v.CreatedAt = time.Now().UTC()
 	}
 	if err := errors.Join(domain.CheckTime("not_before", &v.NotBefore), domain.CheckTime("not_after", &v.NotAfter)); err != nil {
-		return err
+		return nil, err
 	}
 	id := newID(&v.ID)
 	key, err := t.sealKey(ctx, v.PrivateKeyPEM, labelVersionKey, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	v.HasPrivateKey = key != ""
 	v.Fingerprint, v.Serial = domain.LeafIdentity(v.LeafPEM)
 	certificate := v.CertificateID.String()
-	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+	return func(q *sqlcgen.Queries) error {
 		n, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: certificate})
 		if err != nil {
 			return err
@@ -317,7 +336,7 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 			CustomAcmeUrl: nullString(v.CustomACMEURL), ChallengeType: nullString(string(v.ChallengeType)),
 			Fingerprint: v.Fingerprint, Serial: v.Serial, RenewAfter: nullMillis(v.RenewAfter), CreatedAt: formatTime(v.CreatedAt),
 		}))
-	})
+	}, nil
 }
 
 func (t *tenantStore) ListVersions(ctx context.Context, certificateID uuid.UUID) ([]domain.CertificateVersion, error) {

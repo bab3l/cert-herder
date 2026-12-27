@@ -29,6 +29,7 @@ const (
 	CodeCAKey                 Code = "ca_key"
 	CodeWeakKey               Code = "weak_key"
 	CodeWeakSignature         Code = "weak_signature"
+	CodeEd25519               Code = "ed25519"
 	CodeIncompleteChain       Code = "incomplete_chain"
 	CodeWrongChain            Code = "wrong_chain"
 	CodeExpiredChain          Code = "expired_chain"

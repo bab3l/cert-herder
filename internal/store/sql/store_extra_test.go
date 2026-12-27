@@ -85,7 +85,7 @@ func TestStore_UpdateCertificate_NotFound(t *testing.T) {
 	}
 }
 
-func TestStore_CSRAndManualCert(t *testing.T) {
+func TestStore_CSR(t *testing.T) {
 	ctx := t.Context()
 	s := openTestDB(t)
 	cert := &domain.Certificate{Name: "m", ProviderKind: domain.ProviderKindManual, Domains: []string{"m.test"}, Status: domain.StatusDraft}
@@ -98,25 +98,12 @@ func TestStore_CSRAndManualCert(t *testing.T) {
 	if err := s.SaveCSR(ctx, id, csr, key); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.GetCSR(ctx, id)
-	if err != nil || string(got) != string(csr) {
-		t.Fatalf("csr: %v %q", err, got)
-	}
 	csr2, key2, err := s.GetCSRKey(ctx, id)
 	if err != nil || string(csr2) != string(csr) || string(key2) != string(key) {
 		t.Fatalf("csrkey: %v", err)
 	}
-	art := domain.ManualCertArtifacts{
-		CertificatePEM: []byte("-----BEGIN CERTIFICATE-----\nZ\n-----END CERTIFICATE-----"),
-		ChainPEM:       []byte(""),
-		PrivateKeyPEM:  key,
-	}
-	if err := s.SaveManualCert(ctx, id, art); err != nil {
-		t.Fatal(err)
-	}
-	back, err := s.GetManualCert(ctx, id)
-	if err != nil || back == nil || string(back.CertificatePEM) != string(art.CertificatePEM) {
-		t.Fatalf("manual cert: %v %+v", err, back)
+	if none, _, err := s.GetCSRKey(ctx, uuid.New()); none != nil || err != nil {
+		t.Fatalf("no CSR: %q %v", none, err)
 	}
 }
 

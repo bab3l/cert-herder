@@ -42,7 +42,8 @@ type TenantStore interface {
 	CertificateRepository
 	JobQueue
 	ACMEAccountRepository
-	ManualStore
+	CSRStore
+	ImportRepository
 	CredentialRepository
 	InventoryRepository
 	DeliveryRepository
@@ -127,14 +128,6 @@ type DeliveryRepository interface {
 type ACMEAccountRepository interface {
 	GetACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string) (id uuid.UUID, enc []byte, err error)
 	SaveACMEAccountKeyEnc(ctx context.Context, directoryURL, eabKID string, enc []byte) error
-}
-
-// ManualStore keeps CSRs, certificates and private keys for manual workflows.
-type ManualStore interface {
-	SaveCSR(ctx context.Context, certificateID uuid.UUID, csrPEM, keyPEM []byte) error
-	GetCSR(ctx context.Context, certificateID uuid.UUID) ([]byte, error)
-	SaveManualCert(ctx context.Context, certificateID uuid.UUID, art domain.ManualCertArtifacts) error
-	GetManualCert(ctx context.Context, certificateID uuid.UUID) (*domain.ManualCertArtifacts, error)
 }
 
 // CredentialRepository persists a tenant's API credentials.

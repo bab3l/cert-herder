@@ -31,6 +31,28 @@ func testMasterKey(t *testing.T) *keystore.MasterKey {
 	return m
 }
 
+// Nothing uses the table manual_certs any more, but keys that older versions put there are kept, and kept
+// encrypted.
+func saveOldManualKey(t *testing.T, s testStore, id uuid.UUID, key []byte) error {
+	t.Helper()
+	sealed, err := s.sealKey(t.Context(), key, labelManualCertKey, id.String())
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(s.db.Rebind(`INSERT INTO manual_certs (tenant_id, certificate_id, cert_pem, chain_pem, key_pem, updated_at)
+		VALUES (?, ?, 'cert', '', ?, '2026-01-01T00:00:00Z')`), s.tenant, id.String(), sealed)
+	return err
+}
+
+func oldManualKey(t *testing.T, s testStore, id uuid.UUID) ([]byte, error) {
+	t.Helper()
+	var sealed string
+	if err := s.db.Get(&sealed, s.db.Rebind(`SELECT key_pem FROM manual_certs WHERE certificate_id = ?`), id.String()); err != nil {
+		t.Fatal(err)
+	}
+	return s.openKey(t.Context(), sealed, labelManualCertKey, id.String())
+}
+
 // keyFixture stores one private key in every column that holds them.
 type keyFixture struct{ id uuid.UUID }
 
@@ -46,7 +68,7 @@ func (f *keyFixture) write(t *testing.T, s testStore) {
 		s.CreateCertificate(ctx, req),
 		s.InsertCertificateVersion(ctx, &domain.CertificateVersion{CertificateID: f.id, NotBefore: now, NotAfter: now.Add(time.Hour), PrivateKeyPEM: key}),
 		s.SaveCSR(ctx, f.id, []byte("csr"), key),
-		s.SaveManualCert(ctx, f.id, domain.ManualCertArtifacts{CertificatePEM: []byte("cert"), PrivateKeyPEM: key}),
+		saveOldManualKey(t, s, f.id, key),
 		s.SaveACMEAccountKeyEnc(ctx, "https://ca.test/"+f.id.String(), "", key),
 		s.CreateIssuer(ctx, &domain.Issuer{ID: f.id, Name: f.id.String(), Type: domain.IssuerACME, Config: []byte("{}"), Secrets: secrets}),
 		s.CreateDestination(ctx, &domain.Destination{ID: f.id, Name: f.id.String(), Type: domain.DestinationVaultKV, Config: []byte("{}"), Secrets: secrets}),
@@ -66,14 +88,14 @@ func (f *keyFixture) read(t *testing.T, s testStore) {
 	}
 	versionKey, err1 := s.GetVersionKey(ctx, f.id, v.ID)
 	_, csrKey, err2 := s.GetCSRKey(ctx, f.id)
-	man, err3 := s.GetManualCert(ctx, f.id)
+	man, err3 := oldManualKey(t, s, f.id)
 	_, acct, err4 := s.GetACMEAccountKeyEnc(ctx, "https://ca.test/"+f.id.String(), "")
 	issuer, err5 := s.GetIssuer(ctx, f.id)
 	dest, err6 := s.GetDestination(ctx, f.id)
 	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
 		t.Fatal(err)
 	}
-	for name, got := range map[string][]byte{"version": versionKey, "csr": csrKey, "manual": man.PrivateKeyPEM, "account": acct,
+	for name, got := range map[string][]byte{"version": versionKey, "csr": csrKey, "manual": man, "account": acct,
 		"issuer": []byte(issuer.Secrets["s"]), "destination": []byte(dest.Secrets["s"])} {
 		if string(got) != testKeyMarker {
 			t.Errorf("%s key: got %q", name, got)
@@ -128,7 +150,7 @@ func checkEncryption(t *testing.T, db *sqlx.DB, dialect string) {
 	if _, err := New(db, dialect).EnableEncryption(ctx, testMasterKey(t)); !errors.Is(err, keystore.ErrWrongMasterKey) {
 		t.Fatalf("wrong master key: %v", err)
 	}
-	if _, err := newTestStore(db, dialect).GetManualCert(ctx, legacy.id); err == nil {
+	if _, err := oldManualKey(t, newTestStore(db, dialect), legacy.id); err == nil {
 		t.Fatal("reading an encrypted key without a master key must fail")
 	}
 
@@ -137,7 +159,7 @@ func checkEncryption(t *testing.T, db *sqlx.DB, dialect string) {
 		(SELECT key_pem FROM manual_certs WHERE certificate_id = ?) WHERE certificate_id = ?`), fresh.id.String(), legacy.id.String()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GetManualCert(ctx, legacy.id); err == nil {
+	if _, err := oldManualKey(t, s, legacy.id); err == nil {
 		t.Fatal("a swapped key was accepted")
 	}
 }

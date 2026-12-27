@@ -3,8 +3,6 @@ package port
 import (
 	"context"
 
-	"github.com/google/uuid"
-
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
@@ -22,11 +20,4 @@ type IssuedCertificate struct {
 	PrivateKeyPEM  []byte
 	// DirectoryURL is the ACME directory it was ordered from.
 	DirectoryURL string
-}
-
-// ManualCertificateManager handles non-ACME certificate lifecycle pieces.
-type ManualCertificateManager interface {
-	GenerateCSR(ctx context.Context, cert *domain.Certificate, keyType string) (*domain.CSRBundle, error)
-	StoreUploaded(ctx context.Context, certificateID uuid.UUID, art domain.ManualCertArtifacts) error
-	GetArtifacts(ctx context.Context, certificateID uuid.UUID) (*domain.ManualCertArtifacts, error)
 }

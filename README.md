@@ -50,6 +50,16 @@ a stop timeout of a minute (`docker stop -t 60`, or `stop_grace_period: 1m` in C
 job interrupted by a restart is picked up again. Posting again while a job waits for a retry runs
 it immediately.
 
+## Importing
+
+`cert-herder-cli` imports a directory of PEM and PFX files, such as the Git repository that
+cert-herder is to replace. See [docs/import.md](docs/import.md). It is in the container image, at
+`/usr/local/bin/cert-herder-cli`.
+
+For a certificate that you request from a CA yourself, create it with `provider_kind` `manual`, get
+a CSR from `POST /api/v1/certificates/{id}/csr`, and upload the result to
+`POST /api/v1/certificates/{id}/versions`. The key made with the CSR is added to it.
+
 ## Access
 
 Each API key has a role:

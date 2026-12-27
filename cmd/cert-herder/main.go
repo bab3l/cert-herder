@@ -12,9 +12,13 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/cert-herder/cert-herder/internal/keystore"
+	"github.com/cert-herder/cert-herder/internal/pfxproc"
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == pfxproc.Command {
+		pfxproc.Main()
+	}
 	if len(os.Args) > 1 {
 		if err := command(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)

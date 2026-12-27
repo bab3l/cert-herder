@@ -2,6 +2,7 @@ package certimport
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -74,16 +75,18 @@ type fileReader struct {
 	*collector
 	File
 	ctx context.Context
+	err error // a failure that is not the file's fault
 }
 
-// read examines one file and records it if it is of interest. It fails only when ctx ends.
+// read examines one file and records it if it is of interest. It fails when ctx ends or
+// PKCS#12 files cannot be opened at all.
 func (c *collector) read(ctx context.Context, name string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	r := &fileReader{collector: c, File: File{Path: name}, ctx: ctx}
 	recognised := r.content(data)
-	if err := ctx.Err(); err != nil {
+	if err := cmp.Or(ctx.Err(), r.err); err != nil {
 		return err
 	}
 	if !recognised && looksRelevant(name) {
@@ -450,25 +453,32 @@ func (r *fileReader) noPassword(what string) {
 }
 
 func (r *fileReader) pfx(der []byte) {
-	content, err := openPFX(r.ctx, der, r.passwords, &r.hashing)
+	open := openPFX
+	if r.opts.PFXProcess != nil {
+		open = r.opts.PFXProcess.open
+	}
+	content, err := open(r.ctx, der, r.passwords, &r.hashing)
+	var failed processError
 	switch {
 	case r.ctx.Err() != nil:
+	case errors.As(err, &failed):
+		r.err = err
 	case errors.Is(err, errWrongPassword):
 		r.noPassword("the PKCS#12 file")
-	case errors.Is(err, errTooCostly):
+	case errors.Is(err, errTooCostly), errors.Is(err, ErrPFXLimit):
 		r.Findings.add(CodeLimit, Error, "the PKCS#12 file was not opened: %s", err)
-	case errors.Is(err, errMalformed):
-		r.Findings.add(CodeUnparsable, Error, "the PKCS#12 file cannot be read: %s", err)
+	case errors.Is(err, errMalformed), errors.Is(err, errKey):
+		r.Findings.add(CodeUnparsable, Error, "the PKCS#12 file cannot be read: %s", clean(err.Error()))
 	case err != nil:
 		r.Findings.add(CodeUnsupported, Error, "the PKCS#12 file cannot be opened (%s); convert it with: openssl pkcs12 -in FILE -out NEWFILE -nodes", clean(err.Error()))
 	default:
 		for _, cert := range content.certs {
-			r.certificate(cert.Raw)
+			r.certificate(cert)
 		}
 		if content.key == nil {
 			return
 		}
-		if err := r.addParsedKey(content.key); err != nil {
+		if err := r.addKey(content.key); err != nil {
 			r.Findings.add(CodeUnparsable, Error, "%s", err)
 		}
 	}

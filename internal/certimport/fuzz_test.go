@@ -64,7 +64,7 @@ func FuzzPFX(f *testing.F) {
 		left := fuzzLimits.KDFIterations
 		content, err := openPFX(context.Background(), data, []string{"", fixturePassword}, &left)
 		if (content == nil) == (err == nil) {
-			t.Errorf("content %v with error %v", content, err)
+			t.Errorf("content %v with error %v", content != nil, err)
 		}
 		if left < 0 {
 			t.Error("the limit was exceeded")

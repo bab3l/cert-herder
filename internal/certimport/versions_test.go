@@ -75,3 +75,41 @@ func TestSuperseding(t *testing.T) {
 		})
 	}
 }
+
+func TestCompareTo(t *testing.T) {
+	old := leaf(t, nil, "a.example", validity(testNow.AddDate(0, -3, 0), testNow.AddDate(0, 1, 0)))
+	next := leaf(t, nil, "a.example")
+	found := func(c issued, withKey bool) *Certificate {
+		t.Helper()
+		in := []Input{NewInput("c.pem", c.certPEM())}
+		if withKey {
+			in = append(in, NewInput("c.key", c.keyPEM(t)))
+		}
+		return onlyCertificate(t, parse(t, Options{}, in...))
+	}
+	future := leaf(t, nil, "a.example", validity(testNow.AddDate(0, 1, 0), testNow.AddDate(2, 0, 0)))
+	for name, tc := range map[string]struct {
+		c        *Certificate
+		other    issued
+		otherKey bool
+		want     Relation
+	}{
+		"newer":             {found(next, true), old, true, Newer},
+		"older":             {found(old, true), next, true, Older},
+		"newer without key": {found(next, false), old, true, Independent},
+		"not yet valid":     {found(future, true), old, true, Independent},
+		"other names":       {found(next, true), leaf(t, nil, "b.example"), true, Unrelated},
+		"other key type":    {found(next, true), issue(t, nil, "a.example", rsaKey(t, 2048), withDNS("a.example")), true, Unrelated},
+	} {
+		if got := tc.c.CompareTo(tc.other.cert, tc.otherKey, testNow); got != tc.want {
+			t.Errorf("%s: got %d, want %d", name, got, tc.want)
+		}
+	}
+}
+
+func TestEd25519IsReported(t *testing.T) {
+	c := issue(t, nil, "ed.example", edKey(t), withDNS("ed.example"))
+	got := onlyCertificate(t, parse(t, Options{}, NewInput("c.pem", c.certPEM()), NewInput("c.key", c.keyPEM(t))))
+	checkKey(t, got)
+	wantFinding(t, got.Findings, CodeEd25519, Warning)
+}
