@@ -196,7 +196,7 @@ func (a *attempt) pending(ctx context.Context, text string, result error) error 
 		if result == nil {
 			return err
 		}
-		slog.Error("record delivery", "certificate_id", a.version.CertificateID, "destination_id", a.destination.ID, "error", err)
+		slog.ErrorContext(ctx, "record delivery", "certificate_id", a.version.CertificateID, "destination_id", a.destination.ID, "error", err)
 	}
 	return result
 }

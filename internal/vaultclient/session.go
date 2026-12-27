@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 // suspicionInterval is how long to wait, after a login that did not cure a 403, before another
@@ -169,6 +170,7 @@ func (c *Client) login(ctx context.Context) (*session, error) {
 	s, err := c.tryLogin(ctx)
 	pause := loginPauseOther
 	if errors.Is(err, port.ErrRejected) {
+		telemetry.LoginRefused(ctx, "vault")
 		err = loginError(err)
 		pause = loginPauseRefused
 	}
@@ -230,6 +232,7 @@ func (c *Client) tokenLost(ctx context.Context, s *session, denied error) (bool,
 	}
 
 	if c.appRole == nil {
+		telemetry.LoginRefused(ctx, "vault")
 		return false, loginError(denied)
 	}
 

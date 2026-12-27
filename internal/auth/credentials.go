@@ -75,6 +75,7 @@ func validateLDAPCredentials(ctx context.Context, cfg config.AuthConfig, usernam
 			return fmt.Errorf("%w: %w", ErrLDAPMisconfigured, err)
 		}
 	}
+	dialer = tracedLDAP{ctx, dialer}
 	conn, err := dialer.DialURL(ldapURL(cfg))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrLDAPDown, err)

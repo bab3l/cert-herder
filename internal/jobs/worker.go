@@ -14,13 +14,13 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 const (
@@ -220,19 +220,19 @@ func (w *Worker) run(ctx context.Context, j *domain.Job) {
 	var retry retryError
 	switch {
 	case errors.As(err, &retry) && retry.free:
-		lg.Debug("job postponed", "reason", err, "next_attempt", j.RunAt)
+		lg.DebugContext(ctx, "job postponed", "reason", err, "next_attempt", j.RunAt)
 	case err != nil:
-		span.SetStatus(codes.Error, j.LastError)
-		lg.Warn("job attempt failed", "error", err, "next_attempt", j.RunAt)
+		telemetry.Failed(span, err)
+		lg.WarnContext(ctx, "job attempt failed", "error", err, "next_attempt", j.RunAt)
 	default:
-		lg.Info("job done")
+		lg.InfoContext(ctx, "job done")
 	}
 	rctx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
 	if ok, err := w.repo.ReleaseJob(rctx, j); err != nil {
-		lg.Error("store job result; the job will run again when its lock expires", "error", err)
+		lg.ErrorContext(ctx, "store job result; the job will run again when its lock expires", "error", err)
 	} else if !ok {
-		lg.Warn("job was taken over by another worker")
+		lg.WarnContext(ctx, "job was taken over by another worker")
 	}
 }
 
@@ -280,7 +280,7 @@ func (w *Worker) handle(ctx context.Context, j *domain.Job) (err error) {
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			slog.Error("job panicked", "job_id", j.ID, "kind", j.Kind, "panic", p, "stack", string(debug.Stack()))
+			slog.ErrorContext(ctx, "job panicked", "job_id", j.ID, "kind", j.Kind, "panic", p, "stack", string(debug.Stack()))
 			err = Permanent(errors.New("internal error"))
 		}
 	}()
@@ -305,7 +305,7 @@ func (w *Worker) keepLease(ctx context.Context, j *domain.Job) (stop func()) {
 				ok, err := w.repo.ExtendJob(ectx, &ref, time.Now().Add(w.lease))
 				cancel()
 				if ctx.Err() == nil && (err != nil || !ok) {
-					slog.Warn("could not extend job lock", "job_id", ref.ID, "error", err)
+					slog.WarnContext(ctx, "could not extend job lock", "job_id", ref.ID, "error", err)
 				}
 			}
 		}

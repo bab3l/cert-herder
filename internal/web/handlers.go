@@ -61,7 +61,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, port.ErrExists):
 		http.Error(w, err.Error(), http.StatusConflict)
 	default:
-		slog.Error("web request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		slog.ErrorContext(r.Context(), "web request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 	}
 }

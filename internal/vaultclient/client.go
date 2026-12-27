@@ -19,6 +19,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
 
 const (
@@ -184,6 +188,38 @@ type authInfo struct {
 }
 
 func (c *Client) send(ctx context.Context, token, method, path string, body, out any) (*authInfo, error) {
+	ctx, end := telemetry.Request(ctx, "vault", operation(method, path), attribute.String("server.address", c.base.Hostname()))
+	auth, err := c.request(ctx, token, method, path, body, out)
+	var e *Error
+	switch {
+	case errors.As(err, &e) && e.Status == http.StatusNotFound: // an answer like any other
+		end(nil)
+	case errors.As(err, &e):
+		end(telemetry.StatusError(e.Status))
+	default:
+		end(err)
+	}
+	return auth, err
+}
+
+// operation says what a request is for without its path, which names certificates.
+func operation(method, path string) string {
+	switch {
+	case strings.HasPrefix(path, "auth/token/renew"):
+		return "renew token"
+	case strings.HasPrefix(path, "auth/token/"):
+		return "look up token"
+	case strings.HasPrefix(path, "auth/"):
+		return "login"
+	case strings.HasPrefix(path, "sys/"):
+		return "look up mount"
+	case method == http.MethodGet:
+		return "read"
+	}
+	return "write"
+}
+
+func (c *Client) request(ctx context.Context, token, method, path string, body, out any) (*authInfo, error) {
 	if err := checkPath(path); err != nil {
 		return nil, fmt.Errorf("vault path: %w", err)
 	}
