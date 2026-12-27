@@ -160,6 +160,10 @@ func (c *Client) login(ctx context.Context) (*session, error) {
 	if c.loginErr != nil && c.now().Before(c.loginAfter) {
 		return nil, c.loginErr
 	}
+	// Vault may count a login without an answer as refused, so do not waste another on a server that is down.
+	if c.loginErr != nil && !errors.Is(c.loginErr, ErrLogin) && !Unprocessed(c.loginErr) && c.Down(ctx) {
+		return nil, c.loginErr
+	}
 	done := func(error) {}
 	if c.gate != nil {
 		var err error

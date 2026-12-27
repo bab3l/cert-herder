@@ -126,10 +126,10 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
 - **Errors** are retried after 1, 2, 4 minutes and so on up to an hour, or up to 5 minutes if Vault is
   sealed or cannot be reached, for as long as it takes, and at once when the destination is changed.
 - **A slow or unavailable server** gets at most two of a tenant's certificates at a time from each
-  replica. After a timeout or a 503 answer cert-herder asks `sys/health`. Unless the server says that it is
-  active and unsealed, it gets nothing for 30 seconds, then one certificate to find out whether it is back,
-  and after further failures nothing for up to 5 minutes at a time. If the server is well, or after a 429,
-  another 5xx answer or a TLS error, only that destination waits like this. Certificates that wait have
+  replica. After a request without an answer cert-herder asks `sys/health`. If that gets no answer or
+  a 5xx one, the server gets nothing for 30 seconds, then one certificate to find out whether it is back,
+  and after further failures nothing for up to 5 minutes at a time. In all
+  other cases, and after a 429 or 5xx answer, only that destination waits like this. Certificates that wait have
   no `last_error` of their own if they were never tried. However many there are, they do not delay other
   servers, except that two servers that do not answer can take all of a tenant's four places until the
   first requests time out, for up to 2 minutes.
@@ -141,6 +141,8 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
   that is refused too, the next new one waits until 16 minutes after the last refusal.
   If more than three secret IDs of a role are wrong, they take turns, three every 16 minutes.
   When a login works, all destinations with the same credentials go on at once.
+  A login without a clear answer, such as one that timed out, may have been refused, so it counts too until
+  another works. After four of them, or three with one secret ID, the next waits 16 minutes.
   Logins that others make with the role are not counted, nor is a server recognised under a second name.
 - **Existing entries are checked** every 6 hours. A changed or deleted entry is written again, but at
   most once in 24 hours: if something else keeps writing there, the state stays `drifted`.

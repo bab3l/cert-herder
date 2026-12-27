@@ -298,8 +298,25 @@ func checkLoginAttempts(t *testing.T, s testStore) {
 	if all := list(); len(all) != 1 || all[0].ID != got[3].ID {
 		t.Errorf("left %+v", all)
 	}
+	// One that got no answer counts until a later login works, whether that has the same credentials or not.
+	for i, credential := range []string{"a", "b"} {
+		at := now.Add(time.Duration(i+1) * time.Hour)
+		lost := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: "a", At: at}
+		recent := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: "a", At: at.Add(59 * time.Second)}
+		works := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: credential, At: at.Add(time.Minute)}
+		for _, a := range []*domain.LoginAttempt{lost, recent, works} {
+			must(s.ReserveLogin(ctx, a, func([]domain.LoginAttempt) error { return nil }))
+		}
+		must(s.LoginEnded(ctx, works, true))
+		for _, a := range list() {
+			if (a.ID == lost.ID && !a.Forgiven) || (a.ID == recent.ID && a.Forgiven) {
+				t.Errorf("%s: got %+v", credential, a)
+			}
+		}
+		must(s.LoginEnded(ctx, recent, false))
+	}
 	// Old ones go.
-	must(s.ReserveLogin(ctx, &domain.LoginAttempt{Role: uuid.New(), Credential: "a", At: now.Add(25 * time.Hour)}, limit))
+	must(s.ReserveLogin(ctx, &domain.LoginAttempt{Role: uuid.New(), Credential: "a", At: now.Add(27 * time.Hour)}, limit))
 	if all := list(); len(all) != 1 || all[0].Role == role {
 		t.Errorf("left %+v", all)
 	}
