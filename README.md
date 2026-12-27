@@ -33,7 +33,8 @@ The service refuses to start without a master key and a login method.
 recovered. With both, anyone can read them all.
 
 Put a TLS reverse proxy in front and set `CERT_HERDER_PUBLIC_URL` to the `https://` address, so
-that session cookies are sent only over TLS.
+that session cookies are sent only over TLS. Name the proxy in `CERT_HERDER_TRUSTED_PROXIES`, so that the
+limit on failed logins counts for each client. See [docs/web.md](docs/web.md) for this and for the web interface.
 
 **Back up the database and stop every replica before upgrading.** Older versions cannot use the new
 tables, and the upgrade cannot be undone. Keys and issued certificates left behind by a deleted request are kept in tables
@@ -116,6 +117,7 @@ Consumers restrict who gets which names.
 | `CERT_HERDER_DEV_MODE` | `false` | Permits no master key, no login and unencrypted LDAP |
 | `CERT_HERDER_LISTEN` | `:8080` | Listen address |
 | `CERT_HERDER_PUBLIC_URL` | `http://127.0.0.1:8080` | External address |
+| `CERT_HERDER_TRUSTED_PROXIES` | none | Reverse proxies that name the client in `X-Forwarded-For`: addresses or networks, separated by commas |
 | `CERT_HERDER_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
 | `CERT_HERDER_DATABASE_URL` | local SQLite file | Database connection |
 | `CERT_HERDER_SESSION_REDIS_ADDR` | in memory | Redis `host:port` for web sessions |

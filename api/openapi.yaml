@@ -2136,9 +2136,20 @@ components:
 
     VersionInput:
       type: object
-      required: [certificate_pem]
+      description: Either certificate_pem or files is required.
       properties:
         certificate_pem: {type: string, description: "May also contain the chain and the private key"}
+        files:
+          type: array
+          maxItems: 20
+          description: "PEM, DER or PKCS#12 files that together hold one certificate, and optionally its chain and private key"
+          items:
+            type: object
+            required: [name, content]
+            properties:
+              name: {type: string, minLength: 1, maxLength: 1024, description: "Used in error messages"}
+              content: {type: string, format: byte}
+        passwords: {type: array, maxItems: 64, items: {type: string}, writeOnly: true, description: "Tried on PKCS#12 files and old encrypted PEM keys"}
         chain_pem: {type: string}
         private_key_pem: {type: string, writeOnly: true, description: Not encrypted}
         key_exposed: {type: boolean, nullable: true, description: "Others may have the private key. If not sent, the key of the current version stays as it is marked, one of an earlier version is marked, and a new one is not"}

@@ -1,0 +1,113 @@
+package web
+
+templ apiKeysPageView(v apiKeysView) {
+	@layout(v.page) {
+		<h1>API keys</h1>
+		<p>Programs use a key to reach the API at <code>/api/v1</code>: they send it as <code>Authorization: Bearer</code> or <code>X-API-Key</code>.</p>
+		if len(v.keys) == 0 {
+			<p class="empty">There are none yet.</p>
+		} else {
+			<table role="table" class="cards">
+				<thead role="rowgroup">
+					<tr role="row">
+						<th role="columnheader" scope="col">Name</th>
+						<th role="columnheader" scope="col">State</th>
+						<th role="columnheader" scope="col">Role</th>
+						<th role="columnheader" scope="col">Begins with</th>
+						<th role="columnheader" scope="col">Expires</th>
+						<th role="columnheader" scope="col">Action</th>
+					</tr>
+				</thead>
+				<tbody role="rowgroup">
+					for _, k := range v.keys {
+						{{ text, l := k.state(v.now) }}
+						<tr role="row">
+							<td role="cell" class="first">{ k.Name }</td>
+							<td role="cell">
+								@badge(l, text)
+							</td>
+							<td role="cell" data-label="Role">{ k.Role }</td>
+							<td role="cell" data-label="Begins with"><code>ch_{ k.KeyID }</code></td>
+							<td role="cell" data-label="Expires">
+								@moment(k.ExpiresAt)
+							</td>
+							<td role="cell">
+								if k.RevokedAt == nil {
+									<a class="button" href={ templ.SafeURL("/web/api-keys/" + k.ID + "/revoke") } aria-label={ "Revoke " + k.Name }>Revoke</a>
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+		<h2>New key</h2>
+		@problem(v.Error)
+		<form class="edit" method="post" action="/web/api-keys">
+			<div class="field">
+				<label for="name">Name</label>
+				<input id="name" name="name" value={ v.get("name") } required maxlength="200" autocomplete="off" aria-describedby="name-h"/>
+				<p class="hint" id="name-h">What uses the key. The audit log shows it.</p>
+			</div>
+			<div class="field">
+				<label for="role">Role</label>
+				<select id="role" name="role">
+					for _, r := range webRoles {
+						<option value={ r.Path } selected?={ v.has("role", r.Path) }>{ r.Text }</option>
+					}
+				</select>
+			</div>
+			<div class="field">
+				<label for="expires_at">Expires (UTC)</label>
+				<input id="expires_at" class="medium" name="expires_at" type="datetime-local" value={ v.get("expires_at") } required/>
+			</div>
+			<div class="actions"><button class="primary" type="submit">Create key</button></div>
+		</form>
+	}
+}
+
+templ apiKeyCreated(p page, k apiKey) {
+	@layout(p) {
+		<h1>API key created</h1>
+		<div class="notice warning" role="status">
+			<p><strong>Copy the key of { k.Name } now.</strong> It is not shown again. If you lose it, revoke it and create another.</p>
+		</div>
+		<pre class="secret">{ k.Key }</pre>
+		<p><a href="/web/api-keys">Back to the API keys</a></p>
+	}
+}
+
+templ auditPageView(v auditView) {
+	@layout(v.page) {
+		<h1>Audit log</h1>
+		<p>The last { count(len(v.events), "event", "events") }, newest first. Older ones are in the database.</p>
+		<table role="table" class="cards">
+			<thead role="rowgroup">
+				<tr role="row">
+					<th role="columnheader" scope="col">Time</th>
+					<th role="columnheader" scope="col">Who</th>
+					<th role="columnheader" scope="col">Event</th>
+					<th role="columnheader" scope="col">Details</th>
+				</tr>
+			</thead>
+			<tbody role="rowgroup">
+				for _, e := range v.events {
+					<tr role="row">
+						<td role="cell" class="first">
+							@moment(e.CreatedAt)
+						</td>
+						<td role="cell" class="who" data-label="Who">{ e.Actor }</td>
+						<td role="cell" class="wide" data-label="Event">
+							if p := eventPath(e); p != "" {
+								<a href={ templ.SafeURL(p) }><code>{ string(e.Action) }</code></a>
+							} else {
+								<code>{ string(e.Action) }</code>
+							}
+						</td>
+						<td role="cell" data-label="Details"><span class="error">{ eventDetails(e) }</span></td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	}
+}

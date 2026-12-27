@@ -203,3 +203,28 @@ func TestShouldRenewACME_minimumAge(t *testing.T) {
 		}
 	}
 }
+
+func TestRenewalTime_reason(t *testing.T) {
+	issued := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	const day = 24 * time.Hour
+	lead := func(n int) *int { n *= 24 * 60 * 60; return &n }
+	advice := func(d time.Duration) *time.Time { a := issued.Add(d); return &a }
+	for name, tc := range map[string]struct {
+		r    RenewalCandidate
+		want RenewalReason
+		at   time.Duration
+	}{
+		"nothing said":     {RenewalCandidate{}, RenewalByLifetime, 60 * day},
+		"CA":               {RenewalCandidate{RenewAfter: advice(50 * day)}, RenewalByCA, 50 * day},
+		"CA too late":      {RenewalCandidate{RenewAfter: advice(89 * day)}, RenewalByCALate, 75 * day},
+		"certificate":      {RenewalCandidate{RenewalLeadSeconds: lead(20)}, RenewalByLead, 70 * day},
+		"profile":          {RenewalCandidate{ProfileLeadSeconds: lead(20)}, RenewalByLead, 70 * day},
+		"before the CA":    {RenewalCandidate{RenewAfter: advice(63 * day), RenewalLeadSeconds: lead(40)}, RenewalByLead, 50 * day},
+		"at once, too new": {RenewalCandidate{RenewAfter: advice(-day)}, RenewalByAge, day},
+	} {
+		tc.r.NotBefore, tc.r.NotAfter, tc.r.VersionCreatedAt, tc.r.VersionProvider = issued, issued.Add(90*day), issued, ACMELetsEncrypt
+		if at, why := RenewalTime(tc.r, issued, 30*day); why != tc.want || !at.Equal(issued.Add(tc.at)) {
+			t.Errorf("%s: %s after %s", name, why, at.Sub(issued))
+		}
+	}
+}

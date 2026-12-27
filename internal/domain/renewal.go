@@ -58,26 +58,46 @@ func ShouldRenewACME(r RenewalCandidate, now time.Time, defaultLead time.Duratio
 	return true
 }
 
-// renewalTime returns when to renew: at the moment the CA advises, or else a lead before expiry.
+// RenewalReason says what decides when a certificate is renewed.
+type RenewalReason string
+
+const (
+	RenewalByCA       RenewalReason = "ca"        // the CA's advice
+	RenewalByLead     RenewalReason = "lead"      // the lead set on the certificate or its profile
+	RenewalByLifetime RenewalReason = "lifetime"  // the default lead or a part of the lifetime
+	RenewalByAge      RenewalReason = "age"       // the least age of a version
+	RenewalByCALate   RenewalReason = "ca_capped" // the CA's advice was too close to expiry
+)
+
+func renewalTime(r RenewalCandidate, now time.Time, defaultLead time.Duration) time.Time {
+	at, _ := RenewalTime(r, now, defaultLead)
+	return at
+}
+
+// RenewalTime returns when to renew, and why: at the moment the CA advises, or else a lead before expiry.
 //
 // A lead that someone has set is kept even if the CA advises a later moment. Without one, the CA's advice
 // may be later than the default, but not so late that less than half the default lead is left for retries.
-func renewalTime(r RenewalCandidate, now time.Time, defaultLead time.Duration) time.Time {
+func RenewalTime(r RenewalCandidate, now time.Time, defaultLead time.Duration) (time.Time, RenewalReason) {
 	lead, set := renewalLead(r, defaultLead)
-	at := r.NotAfter.Add(-lead)
+	at, why := r.NotAfter.Add(-lead), RenewalByLifetime
+	if set {
+		why = RenewalByLead
+	}
 	if r.RenewAfter != nil {
-		latest := at
+		latest, capped := at, why
 		if !set {
-			latest = r.NotAfter.Add(-lead / 2)
+			latest, capped = r.NotAfter.Add(-lead/2), RenewalByCALate
 		}
-		if at = *r.RenewAfter; at.After(latest) {
-			at = latest
+		at, why = *r.RenewAfter, RenewalByCA
+		if at.After(latest) {
+			at, why = latest, capped
 		}
 	}
 	if earliest := minimumAge(r, now); at.Before(earliest) {
-		return earliest
+		return earliest, RenewalByAge
 	}
-	return at
+	return at, why
 }
 
 const minRenewalAge = 15 * time.Minute

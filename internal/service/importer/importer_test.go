@@ -681,3 +681,23 @@ func TestExposed_oldKeyComesBack(t *testing.T) {
 		t.Error("the import lost the mark")
 	}
 }
+
+func TestUpload_files(t *testing.T) {
+	f := newFixture(t)
+	c := f.manualCert("files", "files.test")
+	ca := certtest.CA(t, certtest.CA(t, nil, "Root"), "CA")
+	leaf := certtest.Server(t, ca, "files.test")
+	parts := Upload{Files: []certimport.Input{
+		certimport.NewInput("cert.der", leaf.Raw), certimport.NewInput("ca.pem", ca.PEM()), certimport.NewInput("key.pem", leaf.KeyPEM(t)),
+	}}
+	got, err := f.upload(c, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Version.LeafPEM, leaf.PEM()) || !bytes.Equal(got.Version.ChainPEM, ca.PEM()) || !strings.Contains(f.key(got.Version), "PRIVATE KEY") {
+		t.Errorf("%+v", got.Version)
+	}
+	if _, err := f.upload(c, Upload{Files: files([]byte("nothing"))}); invalid(err) == "" {
+		t.Errorf("a file without a certificate: %v", err)
+	}
+}

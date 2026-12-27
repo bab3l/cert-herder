@@ -1,0 +1,127 @@
+package web
+
+import (
+	"time"
+
+	"github.com/cert-herder/cert-herder/internal/api/apierr"
+)
+
+templ head(title string) {
+	<head>
+		<meta charset="utf-8"/>
+		<meta name="viewport" content="width=device-width, initial-scale=1"/>
+		<meta name="color-scheme" content="light dark"/>
+		<meta name="htmx-config" content={ htmxConfig }/>
+		<title>{ title } - cert-herder</title>
+		<link rel="icon" href="/web/static/icon.svg" type="image/svg+xml"/>
+		<link rel="stylesheet" href="/web/static/app.css"/>
+		<script src={ htmxFile } defer></script>
+	</head>
+}
+
+templ layout(p page) {
+	<!DOCTYPE html>
+	<html lang="en">
+		@head(p.Title)
+		<body hx-history="false">
+			<a class="skip" href="#main">Skip to the content</a>
+			<header class="top">
+				<a class="brand" href="/"><img src="/web/static/icon.svg" alt="" width="24" height="24"/>cert-herder</a>
+				<nav aria-label="Main">
+					for _, l := range p.Links {
+						<a href={ templ.SafeURL(l.Path) } if l.Path == p.Section {
+	aria-current="page"
+}>{ l.Text }</a>
+					}
+				</nav>
+				if p.Actor != "" {
+					<form class="account" method="post" action="/web/logout">
+						<span>{ p.Actor }</span>
+						<button class="quiet" type="submit">Sign out</button>
+					</form>
+				}
+			</header>
+			<main id="main" tabindex="-1">
+				if p.Notice != "" {
+					<p class="notice good" role="status">{ p.Notice }</p>
+				}
+				{ children... }
+			</main>
+		</body>
+	</html>
+}
+
+templ errorPage(p page, e *apierr.Error) {
+	@layout(p) {
+		<h1>{ p.Title }</h1>
+		<p role="alert">{ e.Message }</p>
+		<p><a href="/">Go to the certificates</a></p>
+	}
+}
+
+// problem is the message above a form that was refused.
+templ problem(message string) {
+	if message != "" {
+		<p class="notice bad" role="alert"><strong>Not done.</strong> { message }</p>
+	}
+}
+
+templ badge(l level, text string) {
+	<span class={ "badge", l.class() }><span aria-hidden="true">{ l.symbol() }</span> { text }</span>
+}
+
+templ moment(t time.Time) {
+	<time datetime={ t.UTC().Format(time.RFC3339) }>{ formatTime(t) }</time>
+}
+
+templ momentAnd(t, now time.Time) {
+	@moment(t)
+	{ " " }
+	<span class="hint">{ distance(t, now) }</span>
+}
+
+templ confirmationPage(p page, q confirmation) {
+	@layout(p) {
+		<h1>{ q.Title }</h1>
+		@problem(q.Error)
+		for _, t := range q.Text {
+			<p>{ t }</p>
+		}
+		<form method="post" action={ templ.SafeURL(q.Action) }>
+			if q.Tick != "" {
+				<label class="box"><input type="checkbox" name="confirm" value="yes" required/> { q.Tick }</label>
+			}
+			<div class="actions">
+				<button class="danger" type="submit">{ q.Button }</button>
+				<a class="button" href={ templ.SafeURL(q.Cancel) }>Back</a>
+			</div>
+		</form>
+	}
+}
+
+templ loginPage(v loginView) {
+	<!DOCTYPE html>
+	<html lang="en">
+		@head("Sign in")
+		<body>
+			<main class="login">
+				<h1><img src="/web/static/icon.svg" alt="" width="32" height="32"/> cert-herder</h1>
+				if v.err != "" {
+					<p class="notice bad" role="alert">{ v.err }</p>
+				}
+				<form method="post" action="/web/login">
+					<input type="hidden" name="next" value={ v.next }/>
+					<div class="field">
+						<label for="username">User name</label>
+						<input id="username" name="username" value={ v.user } required autocomplete="username" autocapitalize="none" autofocus?={ v.user == "" }/>
+					</div>
+					<div class="field">
+						<label for="password">Password</label>
+						<input id="password" type="password" name="password" required autocomplete="current-password" autofocus?={ v.user != "" }/>
+					</div>
+					<div class="actions"><button class="primary" type="submit">Sign in</button></div>
+				</form>
+			</main>
+		</body>
+	</html>
+}
