@@ -1,0 +1,167 @@
+package web
+
+import (
+	"github.com/google/uuid"
+	"strconv"
+	"strings"
+)
+
+templ overviewView(o overview) {
+	@layout(o.page) {
+		<div class="title">
+			<h1>Certificates</h1>
+			if o.mayWrite {
+				<div class="actions">
+					<a class="button primary" href="/web/certificates/new">New certificate</a>
+					<a class="button" href="/web/certificates/import">Import</a>
+				</div>
+			}
+		</div>
+		if len(o.groups) + len(o.logins) > 0 {
+			<section class="attention" aria-labelledby="attention">
+				<h2 id="attention">Needs attention</h2>
+				<div class="groups">
+					if len(o.logins) > 0 {
+						<section class="group bad">
+							<h3><span aria-hidden="true">✕</span> Login refused by a destination</h3>
+							<ul>
+								for _, l := range o.logins {
+									<li>
+										<a href={ templ.SafeURL("/web/destinations/" + l.ID) }>{ l.Name }</a>
+										<p>{ l.Error } Nothing new is delivered there until this is solved.</p>
+									</li>
+								}
+							</ul>
+						</section>
+					}
+					for _, g := range o.groups {
+						@attentionGroup(g)
+					}
+				</div>
+			</section>
+		} else if o.total > 0 {
+			<p class="notice good"><strong>Nothing needs attention.</strong> All certificates are valid and delivered.</p>
+		}
+		<section aria-labelledby="all">
+			<h2 id="all">All certificates</h2>
+			<form
+				class="filter"
+				role="search"
+				method="get"
+				action="/"
+				hx-get="/"
+				hx-trigger="input delay:300ms, submit"
+				hx-target="#results"
+				hx-select="#results"
+				hx-swap="outerHTML"
+				hx-select-oob="#count:innerHTML"
+				hx-replace-url="true"
+				hx-sync="this:replace"
+			>
+				<div class="field">
+					<label for="q">Search names and domains</label>
+					<input id="q" type="search" name="q" value={ o.query } autocomplete="off"/>
+				</div>
+				<div class="field">
+					<label for="state">State</label>
+					<select id="state" name="state">
+						<option value="">Any</option>
+						for _, f := range stateFilters {
+							<option value={ f.value } selected?={ f.value == o.state }>{ f.text }</option>
+						}
+					</select>
+				</div>
+				<div class="field">
+					<label for="expires">Expires within</label>
+					<select id="expires" name="expires">
+						<option value="">Any time</option>
+						for _, f := range expiryFilters {
+							<option value={ f.value } selected?={ f.value == o.expires }>{ f.text }</option>
+						}
+					</select>
+				</div>
+				<button type="submit">Show</button>
+			</form>
+			<p id="count" role="status">{ o.summary() }</p>
+			@results(o)
+		</section>
+	}
+}
+
+templ attentionGroup(g group) {
+	<section class={ "group", g.level.class() }>
+		<h3><span aria-hidden="true">{ g.level.symbol() }</span> { g.heading } <span class="number">{ strconv.Itoa(g.total) }</span></h3>
+		<ul>
+			for _, h := range g.items {
+				<li>
+					<a href={ templ.SafeURL("/web/certificates/" + h.CertificateID.String()) }>{ h.Name }</a>
+					<p>{ h.textOf(g.kind) }</p>
+				</li>
+			}
+		</ul>
+		if g.total > len(g.items) {
+			<p><a href={ templ.SafeURL("/?state=" + g.kind + "#all") }>Show all { strconv.Itoa(g.total) }</a></p>
+		}
+	</section>
+}
+
+templ results(o overview) {
+	<div id="results">
+		if o.total == 0 {
+			<p class="empty">
+				There are no certificates yet.
+				if o.mayWrite {
+					Create the first one, or import the ones you have.
+				}
+			</p>
+		} else if o.found == 0 {
+			<p class="empty">No certificate fits. <a href="/">Show all</a></p>
+		} else {
+			<table role="table" class="cards">
+				<thead role="rowgroup">
+					<tr role="row">
+						<th role="columnheader" scope="col">Name</th>
+						<th role="columnheader" scope="col">State</th>
+						<th role="columnheader" scope="col">Domains</th>
+						<th role="columnheader" scope="col">Expires (UTC)</th>
+					</tr>
+				</thead>
+				<tbody role="rowgroup">
+					for _, h := range o.list {
+						<tr role="row">
+							<td role="cell" class="first name"><a href={ templ.SafeURL("/web/certificates/" + h.CertificateID.String()) }>{ h.Name }</a></td>
+							<td role="cell">
+								@badge(h.level(), h.label())
+							</td>
+							<td role="cell" data-label="Domains">
+								<span class="names">{ strings.Join(h.Domains[:min(3, len(h.Domains))], ", ") }</span>
+								if len(h.Domains) > 3 {
+									<span class="hint">and { strconv.Itoa(len(h.Domains) - 3) } more</span>
+								}
+							</td>
+							<td role="cell" data-label="Expires">
+								if h.VersionID == uuid.Nil {
+									<span class="hint">Not issued</span>
+								} else {
+									<time datetime={ h.NotAfter.Format("2006-01-02T15:04:05Z07:00") }>{ h.NotAfter.UTC().Format("2006-01-02") }</time>
+									<span class="hint">{ distance(h.NotAfter, o.now) }</span>
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+			if o.pages > 1 {
+				<nav class="pages" aria-label="Pages">
+					if o.number > 1 {
+						<a class="button" rel="prev" href={ templ.SafeURL(o.at(o.number-1) + "#all") }>Previous</a>
+					}
+					<span>Page { strconv.Itoa(o.number) } of { strconv.Itoa(o.pages) }</span>
+					if o.number < o.pages {
+						<a class="button" rel="next" href={ templ.SafeURL(o.at(o.number+1) + "#all") }>Next</a>
+					}
+				</nav>
+			}
+		}
+	</div>
+}

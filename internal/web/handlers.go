@@ -1,15 +1,26 @@
+// Package web serves the pages for people. They work without JavaScript; htmx adds live search and progress.
+//
+// The pages have no rules of their own. What they change, and nearly all they show, goes through the JSON API
+// inside this process, as the signed-in user: see [call.api]. So validation, permissions, tenants, the audit
+// log and the treatment of secrets are the same for both.
 package web
 
 //go:generate go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate .
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
+	"net/url"
+	"time"
 
+	"github.com/a-h/templ"
 	"github.com/alexedwards/scs/v2"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
+	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
@@ -18,123 +29,244 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 )
 
-// Handlers serves HTMX-friendly HTML for interactive management.
+// Handlers serves the web interface.
 type Handlers struct {
-	Stores   port.Stores
-	Audit    *audit.Logger
+	// API is the router of the JSON API, without its check of API keys.
+	API    http.Handler
+	Stores port.Stores
+	Audit  *audit.Logger
+	// Session is nil if no login is needed.
 	Session  *scs.SessionManager
 	AuthCfg  config.AuthConfig
 	AuthOpts []auth.MiddlewareOption
 	// Limiter restricts failed logins; nil means no limit.
 	Limiter *auth.LoginLimiter
-	// DevMode permits plain HTTP addresses.
-	DevMode bool
+	// PublicURL is the address that people use. Requests from its own pages are accepted even if a proxy
+	// changes the Host header.
+	PublicURL string
+	// RenewalLead is how long before expiry to renew when nothing else says so.
+	RenewalLead time.Duration
 }
 
-const maxFormBody = 64 << 10
+const (
+	maxForm = 1 << 20
+	// maxFiles is what fits in the API's limit once it is written as base64.
+	maxFiles = 5 << 20
+	readTime = 60 * time.Second // to receive a form
+)
 
-// begin authorizes the signed-in user, as the API does, and reads the form. It returns nil after
-// answering a request that must not continue.
-func (h *Handlers) begin(w http.ResponseWriter, r *http.Request, perm apiauth.Permission) port.TenantStore {
-	p, err := apiauth.Authorize(r.Context(), perm)
-	if err != nil {
-		http.Error(w, "You are not allowed to do that", http.StatusForbidden)
-		return nil
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBody)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
-		return nil
-	}
-	return h.Stores.Tenant(p.TenantID)
+type route struct {
+	method, path string
+	perm         apiauth.Permission
+	handle       func(*call) error
 }
 
-// fail explains errors the user can correct. Others may contain internal details, so they go to the
-// log only.
-func fail(w http.ResponseWriter, r *http.Request, err error) {
-	var invalid domain.InvalidError
-	switch {
-	case errors.As(err, &invalid):
-		http.Error(w, invalid.Error(), http.StatusBadRequest)
-	case errors.Is(err, port.ErrNotFound):
-		http.NotFound(w, r)
-	case errors.Is(err, port.ErrExists):
-		http.Error(w, err.Error(), http.StatusConflict)
-	default:
-		slog.Error("web request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-		http.Error(w, "Internal error", http.StatusInternalServerError)
-	}
+// call is one request of a signed-in user who may make it.
+type call struct {
+	*http.Request
+	h   *Handlers
+	w   http.ResponseWriter
+	who domain.Principal
+	now time.Time
 }
 
-func (h *Handlers) audit(r *http.Request, action domain.AuditAction, resource, id string, details map[string]string) {
-	p, _ := auth.Principal(r.Context())
-	_ = h.Audit.Log(r.Context(), p.TenantID, domain.AuditEvent{
-		Actor: p.Actor, Action: action, ResourceType: resource, ResourceID: id, Details: details,
+// Mount adds all pages to r.
+func (h *Handlers) Mount(r chi.Router) {
+	r.Group(func(r chi.Router) {
+		r.Use(secureHeaders, h.sameOriginOnly())
+		r.Get("/web/static/{file}", serveStatic)
+		r.Group(func(r chi.Router) {
+			r.Use(noStore)
+			if h.Session != nil {
+				r.Use(h.Session.LoadAndSave)
+				r.Post("/web/logout", h.LogoutPOST)
+			}
+			r.Get("/web/login", h.LoginGET)
+			r.Post("/web/login", h.LoginPOST)
+			r.Group(func(r chi.Router) {
+				r.Use(auth.WebSessionMiddleware(h.AuthCfg, h.Session))
+				for _, rt := range h.routes() {
+					r.Method(rt.method, rt.path, h.serve(rt))
+				}
+			})
+		})
 	})
 }
 
-// Index renders the list of certificates.
-func (h *Handlers) Index(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	store := h.begin(w, r, apiauth.CertificatesRead)
-	if store == nil {
-		return
+func (h *Handlers) routes() []route {
+	const (
+		cert    = "/web/certificates/{id}"
+		version = cert + "/versions/{version_id}"
+	)
+	list := []route{
+		{"GET", "/", apiauth.InventoryRead, overviewPage},
+
+		{"GET", "/web/certificates/new", apiauth.CertificatesWrite, newCertificatePage},
+		{"POST", "/web/certificates", apiauth.CertificatesWrite, createCertificate},
+		{"GET", "/web/certificates/import", apiauth.CertificatesWrite, importPage},
+		{"POST", "/web/certificates/import", apiauth.CertificatesWrite, importFiles},
+		{"GET", cert, apiauth.InventoryRead, certificatePage},
+		{"POST", cert, apiauth.CertificatesWrite, updateCertificate},
+		{"GET", cert + "/edit", apiauth.CertificatesWrite, editCertificatePage},
+		{"POST", cert + "/issue", apiauth.CertificatesWrite, issueCertificate},
+		{"POST", cert + "/deliver", apiauth.CertificatesWrite, deliverCertificate},
+		{"POST", cert + "/csr", apiauth.CertificatesWrite, createCSR},
+		{"GET", cert + "/upload", apiauth.CertificatesWrite, uploadPage},
+		{"POST", cert + "/upload", apiauth.CertificatesWrite, uploadVersion},
+		{"GET", cert + "/delete", apiauth.CertificatesWrite, deleteCertificatePage},
+		{"POST", cert + "/delete", apiauth.CertificatesWrite, deleteCertificate},
+		{"GET", version + "/download", apiauth.CertificatesRead, downloadVersion},
+		{"GET", version + "/private-key", apiauth.PrivateKeysRead, privateKeyPage},
+		{"POST", version + "/private-key", apiauth.PrivateKeysRead, downloadPrivateKey},
+
+		{"GET", "/web/api-keys", apiauth.CredentialsManage, apiKeysPage},
+		{"POST", "/web/api-keys", apiauth.CredentialsManage, createAPIKey},
+		{"GET", "/web/api-keys/{id}/revoke", apiauth.CredentialsManage, revokeAPIKeyPage},
+		{"POST", "/web/api-keys/{id}/revoke", apiauth.CredentialsManage, revokeAPIKey},
+
+		{"GET", "/web/audit", apiauth.AuditRead, auditPage},
 	}
-	list, err := store.ListCertificates(ctx)
-	if err != nil {
-		fail(w, r, err)
-		return
+	for _, k := range inventoryKinds {
+		list = append(list, k.routes()...)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	sessionAuth := h.AuthCfg.Mode != "disabled"
-	if err := IndexPage(list, auth.Actor(ctx), sessionAuth).Render(ctx, w); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	return list
+}
+
+func (h *Handlers) serve(rt route) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c := &call{Request: r, h: h, w: w, now: time.Now().UTC()}
+		var err error
+		if c.who, err = apiauth.Authorize(r.Context(), rt.perm); err == nil {
+			if err = c.readForm(); err == nil {
+				err = rt.handle(c)
+			}
+		}
+		if err != nil {
+			c.fail(err)
+		}
 	}
 }
 
-// CreateCertificate handles HTMX and plain form posts for new certificates.
-func (h *Handlers) CreateCertificate(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	store := h.begin(w, r, apiauth.CertificatesWrite)
-	if store == nil {
-		return
+// readForm keeps uploaded files in memory: they can hold private keys, which must not reach a disk.
+func (c *call) readForm() error {
+	if c.Method != http.MethodPost {
+		return nil
 	}
-	var names []string
-	for d := range strings.SplitSeq(r.FormValue("domains"), ",") {
-		if d = strings.TrimSpace(d); d != "" {
-			names = append(names, d)
-		}
+	control := http.NewResponseController(c.w)
+	_ = control.SetReadDeadline(time.Now().Add(readTime)) // not every ResponseWriter has deadlines
+	defer func() { _ = control.SetReadDeadline(time.Time{}) }()
+	c.Body = http.MaxBytesReader(c.w, c.Body, maxFiles+maxForm)
+	err := c.ParseMultipartForm(maxFiles + maxForm)
+	if errors.Is(err, http.ErrNotMultipart) {
+		err = nil // it was an ordinary form, which has been read
 	}
-	cert := domain.Certificate{
-		Name:           strings.TrimSpace(r.FormValue("name")),
-		ProviderKind:   domain.ProviderKind(strings.TrimSpace(r.FormValue("provider_kind"))),
-		ACMEProvider:   domain.ACMEProviderName(strings.TrimSpace(r.FormValue("acme_provider"))),
-		ChallengeType:  domain.ChallengeType(strings.TrimSpace(r.FormValue("challenge_type"))),
-		Status:         domain.StatusDraft,
-		RenewalEnabled: true,
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return apierr.New(http.StatusRequestEntityTooLarge, "too_large", "That is too much for one upload. Files may have 5 MB in total.")
+	case err != nil:
+		return apierr.New(http.StatusBadRequest, "invalid", "The form could not be read. Go back and try again.")
 	}
-	err := domain.CheckObjectName(cert.Name)
-	if err == nil {
-		cert.Domains, err = domain.NormalizeNames(names)
-	}
-	if err == nil {
-		err = cert.ValidateSettings(h.DevMode)
-	}
-	if err == nil {
-		err = store.CreateCertificate(ctx, &cert)
-	}
+	return nil
+}
+
+func (c *call) store() port.TenantStore { return c.h.Stores.Tenant(c.who.TenantID) }
+
+// may reports whether to offer something. Whether it is allowed is decided again when it is asked for.
+func (c *call) may(p apiauth.Permission) bool {
+	_, err := apiauth.Authorize(c.Context(), p)
+	return err == nil
+}
+
+// id returns an ID from the path. Anything but a UUID cannot exist.
+func (c *call) id(name string) (string, error) {
+	id, err := uuid.Parse(chi.URLParam(c.Request, name))
 	if err != nil {
-		fail(w, r, err)
-		return
+		return "", apierr.ErrNotFound
 	}
-	h.audit(r, domain.AuditCertCreate, "certificate", cert.ID.String(), map[string]string{"name": cert.Name, "source": "web"})
-	if r.Header.Get("HX-Request") != "" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := CertRowsPartial([]domain.Certificate{cert}).Render(ctx, w); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+	return id.String(), nil
+}
+
+// render sends a page once it is complete, so that an error cannot leave half of one.
+func (c *call) render(status int, page templ.Component) error {
+	return render(c.w, c.Request, status, page)
+}
+
+func render(w http.ResponseWriter, r *http.Request, status int, page templ.Component) error {
+	var b bytes.Buffer
+	if err := page.Render(r.Context(), &b); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(b.Bytes()) // #nosec G705 -- templ escapes the page's data
+	return nil
+}
+
+func (c *call) redirect(path string) error {
+	http.Redirect(c.w, c.Request, path, http.StatusSeeOther)
+	return nil
+}
+
+// done redirects to a page that then shows one of the notices.
+func (c *call) done(path, notice string) error {
+	return c.redirect(path + "?done=" + url.QueryEscape(notice))
+}
+
+// attachment sends a file to save.
+func (c *call) attachment(name string, content []byte) error {
+	c.w.Header().Set("Content-Type", "application/x-pem-file")
+	c.w.Header().Set("Content-Disposition", `attachment; filename="`+fileName(name)+`"`)
+	_, _ = c.w.Write(content) // #nosec G705 -- not HTML
+	return nil
+}
+
+// fileName leaves only characters that are harmless in a header and on every system.
+func fileName(s string) string {
+	b := []byte(s)
+	for i, ch := range b {
+		if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') && ch != '-' && (ch != '.' || i == 0) {
+			b[i] = '_'
 		}
-		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	return string(b)
+}
+
+// fail shows an error page.
+func (c *call) fail(err error) {
+	e := c.explain(err)
+	if rerr := c.render(e.Status, errorPage(c.page(errorTitle(e.Status), ""), e)); rerr != nil {
+		slog.ErrorContext(c.Context(), "render error page", "error", rerr)
+		http.Error(c.w, "Internal error", http.StatusInternalServerError)
+	}
+}
+
+// explain turns an error into one to show. Those that are not made for people may contain internal details,
+// so they go to the log only.
+func (c *call) explain(err error) *apierr.Error {
+	var known *apierr.Error
+	var invalid domain.InvalidError
+	switch {
+	case errors.As(err, &known):
+	case errors.As(err, &invalid):
+		known = apierr.New(http.StatusBadRequest, "invalid", invalid.Error())
+	case errors.Is(err, port.ErrNotFound):
+		known = apierr.ErrNotFound
+	default:
+		slog.ErrorContext(c.Context(), "web request failed", "method", c.Method, "path", c.URL.Path, "error", err)
+		known = apierr.ErrInternal
+	}
+	return apierr.New(known.Status, known.Code, plain(known))
+}
+
+func errorTitle(status int) string {
+	switch status {
+	case http.StatusNotFound:
+		return "Not found"
+	case http.StatusForbidden, http.StatusUnauthorized:
+		return "Not allowed"
+	case http.StatusInternalServerError:
+		return "Something went wrong"
+	}
+	return "That did not work"
 }
