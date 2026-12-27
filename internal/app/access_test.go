@@ -16,9 +16,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/audit"
+	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
@@ -37,6 +39,7 @@ var roles = map[string]string{
 	"GET /api/v1/certificates/{id}": "aovc", "PATCH /api/v1/certificates/{id}": "ao", "DELETE /api/v1/certificates/{id}": "ao",
 	"POST /api/v1/certificates/{id}/issue": "ao", "POST /api/v1/certificates/{id}/renew": "ao", "POST /api/v1/certificates/{id}/csr": "ao",
 	"GET /api/v1/certificates/{id}/jobs": "aovc", "GET /api/v1/certificates/{id}/deliveries": "aovc",
+	"POST /api/v1/certificates/{id}/deliver": "ao",
 	"GET /api/v1/certificates/{id}/versions": "aovc", "GET /api/v1/certificates/{id}/versions/{version_id}": "aovc",
 	"GET /api/v1/certificates/{id}/versions/{version_id}/private-key": "ac",
 	"GET /api/v1/jobs/{id}":            "aovc",
@@ -85,7 +88,7 @@ type accessFixture struct {
 func newAccessFixture(t *testing.T) *accessFixture {
 	cfg, st, cleanup := testAppDeps(t)
 	t.Cleanup(cleanup)
-	return &accessFixture{t, st, newRouter(cfg, checkOnce{st, map[string]*domain.Principal{}}, &audit.Logger{Repo: st}, &acmesvc.Service{Store: st}, renewal.NewPolicy(cfg.ACME))}
+	return &accessFixture{t, st, newRouter(cfg, checkOnce{st, map[string]*domain.Principal{}}, &audit.Logger{Repo: st}, &acmesvc.Service{Store: st}, delivery.New(st, nil, clock.Real{}, true), renewal.NewPolicy(cfg.ACME))}
 }
 
 // routes returns every route of the running program, and fails on one that is not in the table.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"sync"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
@@ -34,15 +36,22 @@ func Compose(cfg config.Config, st *sqlstore.Store) (http.Handler, func(context.
 	alog := &audit.Logger{Repo: st}
 	policy := renewal.NewPolicy(cfg.ACME)
 	clk := clock.Real{}
-	acmeSvc := &acmesvc.Service{Store: st, Issuer: newIssuers(cfg.ACME, st).build, Audit: alog, Clock: clk, StaleAfter: policy.StaleAfter}
-	worker := jobs.NewWorker(st, acmeSvc.JobHandlers(policy.DefaultLead))
-	acmeSvc.Wake = worker.Wake
+	deliveries := delivery.New(st, alog, clk, cfg.DevMode)
+	acmeSvc := &acmesvc.Service{
+		Store: st, Issuer: newIssuers(cfg.ACME, st).build, Stored: deliveries.VersionStored, Audit: alog, Clock: clk,
+		StaleAfter: policy.StaleAfter,
+	}
+	handlers := acmeSvc.JobHandlers(policy.DefaultLead)
+	maps.Copy(handlers, deliveries.JobHandlers())
+	worker := jobs.NewWorker(st, handlers)
+	acmeSvc.Wake, deliveries.Wake = worker.Wake, worker.Wake
 	advisor := &renewal.Advisor{Repo: st, Store: st, CA: &acme.Issuer{UserAgent: cfg.ACME.UserAgent}, Interval: cfg.ACME.RenewalPollInterval, Clock: clk}
 	acmeSvc.Advise = advisor.Wake
-	h := NewHandler(cfg, st, alog, acmeSvc, policy)
+	h := NewHandler(cfg, st, alog, acmeSvc, deliveries, policy)
 	start := func(ctx context.Context) func() {
 		var wg sync.WaitGroup
 		wg.Go(func() { worker.Run(ctx) })
+		wg.Go(func() { deliveries.Run(ctx) })
 		wg.Go(func() {
 			(&renewal.Scheduler{
 				Repo:   st,

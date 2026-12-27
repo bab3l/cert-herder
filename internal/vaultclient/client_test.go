@@ -31,6 +31,7 @@ type fakeVault struct {
 	renewTTL  int  // ttl granted by a renewal
 	explicit  bool // name the invalid token in errors, as newer Vault versions do
 	noLookup  bool // the policy denies lookup-self
+	noMounts  bool // a proxy denies sys/internal/ui/mounts
 	loginFail func(w http.ResponseWriter) bool
 	renewFail func(w http.ResponseWriter) bool
 }
@@ -77,6 +78,8 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		auth(token, f.renewTTL)
 	case path == "auth/token/lookup-self" && !f.noLookup:
 		_, _ = fmt.Fprintf(w, `{"data":{"ttl":%d,"renewable":true}}`, f.ttl)
+	case path == "sys/internal/ui/mounts" && !f.noMounts:
+		_, _ = io.WriteString(w, `{"data":{"auth":{},"secret":{}}}`)
 	case path == "secret/ok":
 		_, _ = io.WriteString(w, `{"data":{"value":"v"}}`)
 	default:
@@ -279,10 +282,10 @@ func TestRevokedToken(t *testing.T) {
 }
 
 func TestDeniedByPolicy_NoLoginStorm(t *testing.T) {
-	for _, noLookup := range []bool{false, true} {
-		t.Run(fmt.Sprintf("noLookup=%v", noLookup), func(t *testing.T) {
+	for _, noMounts := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noMounts=%v", noMounts), func(t *testing.T) {
 			f, c, clk := newFake(t)
-			f.noLookup = noLookup
+			f.noLookup, f.noMounts = true, noMounts
 			var wg sync.WaitGroup
 			for range 20 {
 				wg.Go(func() {
@@ -292,7 +295,7 @@ func TestDeniedByPolicy_NoLoginStorm(t *testing.T) {
 				})
 			}
 			wg.Wait()
-			if !noLookup {
+			if !noMounts {
 				wantCounts(t, f, 1, 0)
 				return
 			}
@@ -369,6 +372,11 @@ func TestStaticToken(t *testing.T) {
 	if err := get(c, "secret/other"); !errors.Is(err, port.ErrRejected) || errors.Is(err, ErrLogin) {
 		t.Fatalf("denied by policy: got %v", err)
 	}
+	f.noLookup = true
+	restricted := mustNew(t, Config{Address: roleClient.base.String(), AllowHTTP: true, Token: "fixed"})
+	if err := get(restricted, "secret/other"); !errors.Is(err, port.ErrRejected) || errors.Is(err, ErrLogin) {
+		t.Fatalf("denied by policy, without lookup-self: got %v", err)
+	}
 	f.revokeAll()
 	err := get(c, "secret/ok")
 	if !errors.Is(err, ErrLogin) || errors.Is(err, port.ErrRejected) || strings.Contains(err.Error(), "fixed") {
@@ -404,7 +412,7 @@ func TestErrorClassification(t *testing.T) {
 			t.Errorf("login, %d: the status looks like an answer about the path", tc.status)
 		}
 		err = get(token, "secret/ok")
-		if tc.status == 403 { // this server denies lookup-self too, so it is the token
+		if tc.status == 403 { // this server denies everything, so it is the token
 			if !errors.Is(err, ErrLogin) || errors.Is(err, port.ErrRejected) {
 				t.Errorf("invalid token: got %v", err)
 			}

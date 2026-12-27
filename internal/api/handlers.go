@@ -19,6 +19,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	"github.com/cert-herder/cert-herder/internal/service/importer"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
 )
@@ -32,6 +33,8 @@ type Handlers struct {
 	Tenants port.TenantRepository
 	Audit   *audit.Logger
 	ACME    *acmesvc.Service
+	// Delivery is told about changes. Without it they are found later.
+	Delivery *delivery.Service
 	// DevMode permits plain HTTP addresses.
 	DevMode bool
 	// Import stores certificates that were not issued here.
@@ -75,6 +78,7 @@ func (h *Handlers) Routes() chi.Router {
 		{"POST", cert + "/csr", apiauth.CertificatesWrite, h.generateCSR},
 		{"GET", cert + "/jobs", apiauth.CertificatesRead, h.listJobs},
 		{"GET", cert + "/deliveries", apiauth.CertificatesRead, h.listDeliveries},
+		{"POST", cert + "/deliver", apiauth.CertificatesWrite, h.deliver},
 		{"GET", cert + "/versions", apiauth.CertificatesRead, h.listVersions},
 		{"GET", version, apiauth.CertificatesRead, h.getVersion},
 		{"GET", version + "/private-key", apiauth.PrivateKeysRead, h.getPrivateKey},
@@ -144,7 +148,7 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 		return apierr.New(http.StatusConflict, "in_use", err.Error())
 	case errors.Is(err, port.ErrJobRunning), errors.Is(err, acmesvc.ErrInProgress):
 		return apierr.New(http.StatusConflict, "in_progress", err.Error())
-	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual):
+	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
 	}
 	slog.ErrorContext(r.Context(), "API request failed", "method", r.Method, "path", r.URL.Path, "error", err)

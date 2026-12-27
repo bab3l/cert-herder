@@ -35,6 +35,8 @@ type DeliveryState struct {
 	Fingerprint string
 	// Revision is the destination's own version of the entry, such as a Vault KV version.
 	Revision string
+	// Written is set by Deliver if it changed what is there.
+	Written bool
 }
 
 // VersionStored tells whoever delivers that a certificate has a new current version, or new

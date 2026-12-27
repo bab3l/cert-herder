@@ -1,8 +1,8 @@
 # cert-herder
 
-Issues, renews and will deliver TLS certificates. Early development: see
-[ROADMAP.md](ROADMAP.md) for what works. HTTP-01 is currently the only usable validation method,
-and issued certificates are not yet delivered anywhere.
+Issues and renews TLS certificates and delivers them to HashiCorp Vault or OpenBao. Early development: see
+[ROADMAP.md](ROADMAP.md) for what works. Names are validated with DNS-01 through
+Route 53, or with HTTP-01.
 
 ## Run it locally
 
@@ -60,6 +60,19 @@ For a certificate that you request from a CA yourself, create it with `provider_
 a CSR from `POST /api/v1/certificates/{id}/csr`, and upload the result to
 `POST /api/v1/certificates/{id}/versions`. The key made with the CSR is added to it.
 
+## Delivery and download
+
+Create a destination with `POST /api/v1/destinations` and name it in a certificate's
+`destination_ids`. Every version is then delivered there, and entries that are missing or were changed
+are repaired. [docs/vault.md](docs/vault.md) describes the setup and what happens after errors.
+
+A certificate can also be downloaded, for example with a `consumer` key:
+
+1. `GET /api/v1/certificates/{id}/versions/current` returns the certificate, its chain and the
+   version's `id`.
+2. `GET /api/v1/certificates/{id}/versions/{version_id}/private-key`, with that `id`, returns the key
+   that belongs to it, even if the certificate was renewed in between.
+
 ## Access
 
 Each API key has a role:
@@ -86,7 +99,7 @@ whichever is shorter.
 
 The dns-01 challenge needs a DNS zone in Route 53: see [docs/route53.md](docs/route53.md).
 
-Consumers restrict who gets which names. Nothing is delivered to destinations yet.
+Consumers restrict who gets which names.
 
 ## Settings
 

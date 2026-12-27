@@ -39,6 +39,8 @@ type resource[T, In any] struct {
 	mayWrite func(*call) error
 	// param is the path parameter with the object's ID, or empty for "id".
 	param string
+	// updated, if set, runs after an update was stored.
+	updated func(*Handlers)
 }
 
 type inventoryDTO[In any] struct {
@@ -189,6 +191,9 @@ func (rs *resource[T, In]) handleUpdate(h *Handlers, c *call) error {
 		return err
 	}
 	rs.log(h, c, "update", v)
+	if rs.updated != nil {
+		rs.updated(h)
+	}
 	return rs.send(c, http.StatusOK, v)
 }
 
@@ -370,6 +375,7 @@ var destinations = &resource[domain.Destination, destinationInput]{
 		return d.ID, d.Name, d.CreatedAt, d.UpdatedAt
 	},
 	secrets: func(d *domain.Destination) domain.Secrets { return d.Secrets },
+	updated: func(h *Handlers) { h.Delivery.DestinationChanged() },
 }
 
 type zoneInput struct {

@@ -95,10 +95,49 @@ too; the applications using them have to log in again, which cert-herder does by
 vault token revoke -mode=path auth/approle
 ```
 
-After a refused login cert-herder waits a minute before it tries again, unless its configuration
-changes. Vault itself locks a role out for 15 minutes after five refused logins, and then refuses a
+cert-herder uses a new secret ID at once; [otherwise](#when-cert-herder-delivers) it waits between
+refused logins. Vault itself locks a role out for 15 minutes after five refused logins, and then refuses a
 correct secret ID too. An administrator can end that early; the commands are under
 [Problems](#problems).
+
+## When cert-herder delivers
+
+Each new version is delivered at once to every destination of its certificate. Every 30 seconds
+cert-herder also looks for deliveries that are missing: after a crash, or because a destination, its
+settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the state of each:
+
+| State | Meaning |
+|---|---|
+| `pending` | Not delivered yet. After an error, `last_error` has the reason and cert-herder keeps trying |
+| `delivered` | The entry holds the current version |
+| `failed` | Vault or cert-herder refused it. Nothing is tried until there is a new version, the path or destination changes, or you ask for it |
+| `drifted` | Someone changed or deleted the entry, and it is not repaired yet |
+| `superseded` | An older version that is no longer needed there |
+
+`delivery_state` of the certificate is the worst of these for its current version. The metric
+`cert_herder_deliveries` counts them, with `retrying` for a `pending` one that had an error.
+
+- **Errors**, such as a sealed or unreachable Vault, are retried after 1, 2, 4 minutes and so on up
+  to an hour, for as long as it takes.
+- **A refused login** holds up everything for that destination, so that many certificates do not
+  lock the role out. cert-herder tries again after 90 seconds, after 4 more minutes and then every
+  16 minutes, and at once when the destination is changed.
+- **Existing entries are checked** every 6 hours. A changed or deleted entry is written again, but at
+  most once in 24 hours: if something else keeps writing there, the state stays `drifted`.
+
+`POST /api/v1/certificates/{id}/deliver` delivers at once, also after `failed`. It does not hurry a
+refused login. To retry that, and everything else at the destination, without changing anything, send
+`PATCH /api/v1/destinations/{id}` with `{}`.
+
+After a path changes, or a certificate or destination is removed, the old entry stays in Vault.
+cert-herder may not delete entries, so do that yourself.
+
+### Versions without a private key
+
+If cert-herder does not have the key, as with a certificate made from your own CSR, the entry gets an
+empty `private_key`, and the delivery shows `has_private_key: false`. Such a version does not replace
+an entry that has a key, because consumers that load both would break. The delivery is then `failed`;
+delete the entry and deliver again if you want it without a key.
 
 ## What an entry contains
 
@@ -176,16 +215,16 @@ otherwise.
 | Nothing, or a deleted entry | Written |
 | The same version, unchanged | Nothing is written, so no new KV version appears |
 | The same version, changed by someone | Written again |
-| An older version of the same certificate | Replaced |
+| An older version of the same certificate | Replaced, unless it has a private key and the new one does not |
 | A newer version of the same certificate | Refused |
 | A version of the same certificate whose `sequence` is missing or unreadable, or equal to that of the version being delivered | Refused |
 | Another certificate from cert-herder | Refused |
 | Anything cert-herder did not write | Refused |
 
 `sequence` decides which version is newer, not the dates in the certificate, so an older certificate
-can be put back by delivering it as a new version. If `sequence` was damaged, cert-herder cannot
-tell whether it would replace something newer. Delivering the version named in `version_id` again
-repairs the entry; otherwise delete it as described below. Delete it too if cert-herder's database
+can be put back by storing it as a new version. If `sequence` was damaged, cert-herder cannot
+tell whether it would replace something newer. If `version_id` names the current version, delivering
+again repairs the entry; otherwise delete it as described below. Delete it too if cert-herder's database
 was restored from a backup and Vault holds a later version than the database knows.
 
 Every write names the KV version
@@ -193,7 +232,7 @@ it replaces, so a change made at the same moment is noticed and the entry is rea
 
 To let cert-herder take over a path, first look at what is there, then delete it with
 `vault kv delete -mount=secret <path>`. Its older versions can still be restored with
-`vault kv undelete` until Vault removes them.
+`vault kv undelete` until Vault removes them. Then deliver again.
 
 KV version 2 keeps old versions, private keys included: 10 of them by default. To keep fewer:
 
@@ -209,7 +248,9 @@ vault kv metadata put -mount=secret -max-versions=2 certs/web-team/www.example.c
 | `preflight capability check returned 403` | The mount does not exist, or the policy covers nothing in it |
 | `is not a KV version 2 mount` | The mount is version 1, another engine, or part of a longer mount path |
 | `vault login failed` | Vault does not accept cert-herder's credentials. With `invalid role or secret ID`, the secret ID is wrong, expired or destroyed: create a new one. Deliveries are tried again, so none are lost |
-| `a newer version of the certificate is already there` | Expected for a late delivery of an old version. After a database restore, or if someone raised `sequence`, delete the entry |
+| `this version has no private key` | See [versions without a private key](#versions-without-a-private-key) |
+| `someone had changed or deleted the entry` | It was repaired. Find out who writes there |
+| `a newer version of the certificate is already there` | The database was restored from a backup, or someone raised `sequence`. Delete the entry and deliver again |
 | `no readable sequence`, `with the same sequence` | See [existing entries](#how-cert-herder-treats-existing-entries) |
 | `Vault is sealed` | Unseal Vault. cert-herder keeps trying |
 | `unexpected redirect` | A standby server answered. Use the address of the load balancer or active server |

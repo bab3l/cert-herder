@@ -29,6 +29,8 @@
 //
 // Vault delivery and login: see vault_integration_test.go. VAULT_ADDR and VAULT_TOKEN (root) select another
 // server, which can be OpenBao. CERT_HERDER_INTEGRATION_SEALED_VAULT_ADDR enables the test against a sealed one.
+// Delivery through the whole service: see delivery_integration_test.go. CERT_HERDER_INTEGRATION_EMPTY_VAULT_ADDR
+// enables the test that seals a server; it must be one that was never initialised.
 //
 // ACME against Pebble, with a fake Route 53 (needs only the pebble and challtestsrv services):
 // go test -tags=integration -run Pebble. See acme_pebble_integration_test.go.
