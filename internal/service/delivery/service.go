@@ -72,6 +72,10 @@ func New(store Store, alog *audit.Logger, clk clock.Clock, allowHTTP bool) *Serv
 	return s
 }
 
+// Held returns the destinations whose jobs must wait, because their server is down or has enough to do. Give
+// it to the worker that runs the service's jobs: they do not wait by themselves.
+func (s *Service) Held() []port.HeldDestination { return s.clients.held() }
+
 func (s *Service) now() time.Time { return s.clock.Now().UTC() }
 
 // VersionStored queues a delivery to each destination that does not have the current version and has not

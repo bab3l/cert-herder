@@ -60,12 +60,16 @@ func Postpone(err error, at time.Time) error { return retryError{error: err, at:
 //
 // Deliveries and all other jobs have separate slots, so that neither waits for the other.
 type Worker struct {
+	// Held, if set, returns the destinations that must get no deliveries now. Set it before calling Run.
+	Held func() []port.HeldDestination
+	// Poll is how often to look for jobs without being woken. Set it before calling Run.
+	Poll time.Duration
+
 	repo     port.JobRunner
 	handlers map[domain.JobKind]Handler
 	pools    []*pool
 	id       string
 	lease    time.Duration
-	poll     time.Duration
 }
 
 // pool is a number of slots for one sort of job.
@@ -117,7 +121,7 @@ func (p *pool) wakeUp() {
 func NewWorker(repo port.JobRunner, handlers map[domain.JobKind]Handler) *Worker {
 	return &Worker{
 		repo: repo, handlers: handlers, pools: []*pool{newPool(false), newPool(true)}, id: uuid.NewString(),
-		lease: lease, poll: pollInterval,
+		lease: lease, Poll: pollInterval,
 	}
 }
 
@@ -161,7 +165,7 @@ func (w *Worker) serve(ctx context.Context, p *pool) {
 		select {
 		case <-ctx.Done():
 		case <-p.wake:
-		case <-time.After(w.poll):
+		case <-time.After(w.Poll):
 		}
 	}
 }
@@ -172,8 +176,12 @@ func (w *Worker) claim(ctx context.Context, p *pool) (*domain.Job, error) {
 	// Not cancelled by shutdown: a claim made but not read back would block the job for a while.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
 	defer cancel()
+	var held []port.HeldDestination
+	if p.delivery && w.Held != nil {
+		held = w.Held()
+	}
 	j, err := w.repo.ClaimJob(cctx, port.JobClaim{
-		Delivery: p.delivery, Skip: p.full, Now: now, Until: now.Add(w.lease),
+		Delivery: p.delivery, Skip: p.full, Held: held, Now: now, Until: now.Add(w.lease),
 		// Unique per claim, so a worker that lost its lock cannot release a later one.
 		LockedBy: w.id + "/" + uuid.NewString(),
 	})

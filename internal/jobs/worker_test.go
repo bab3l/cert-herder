@@ -172,7 +172,7 @@ func TestWorker_Run_wakesAndFinishesBeforeStopping(t *testing.T) {
 		finished.Store(true)
 		return nil
 	}})
-	w.poll = time.Hour
+	w.Poll = time.Hour
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); w.Run(ctx) }()
@@ -274,7 +274,7 @@ func TestWorker_slowJobsDoNotBlockOthers(t *testing.T) {
 	var replicas sync.WaitGroup
 	for range 2 {
 		w := NewWorker(st, map[domain.JobKind]Handler{"slow": issuing.run, "quick": quick, domain.JobDeliver: quick})
-		w.poll = 20 * time.Millisecond
+		w.Poll = 20 * time.Millisecond
 		replicas.Go(func() { w.Run(ctx) })
 	}
 	defer func() { cancel(); replicas.Wait() }()
@@ -302,7 +302,7 @@ func TestWorker_slowJobsDoNotBlockOthers(t *testing.T) {
 func TestWorker_finishedJobMakesRoom(t *testing.T) {
 	st, slow := testStore(t), newSlowJobs()
 	w := NewWorker(st, map[domain.JobKind]Handler{"slow": slow.run})
-	w.poll = time.Hour
+	w.Poll = time.Hour
 	const total = slots + 1
 	for range total {
 		if err := st.EnqueueJob(t.Context(), &domain.Job{Kind: "slow", SubjectID: uuid.New(), MaxAttempts: 1, RunAt: time.Now()}); err != nil {

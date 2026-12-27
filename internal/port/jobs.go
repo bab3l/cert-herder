@@ -31,15 +31,24 @@ type JobClaim struct {
 	// Delivery asks for a delivery, and otherwise for any other kind. See [domain.JobKind.IsDelivery].
 	Delivery bool
 	// Skip, if set, reports whether to leave out a tenant's jobs.
-	Skip       func(domain.TenantID) bool
+	Skip func(domain.TenantID) bool
+	// Held destinations get no deliveries.
+	Held       []HeldDestination
 	LockedBy   string
 	Now, Until time.Time
+}
+
+// HeldDestination has to wait unless its settings have changed since this revision.
+type HeldDestination struct {
+	ID       uuid.UUID
+	Revision int64
 }
 
 // JobRunner is what the worker needs. It covers all tenants; each job names its own.
 type JobRunner interface {
 	// ClaimJob locks the next runnable job, or returns nil. Tenants take turns: the one with the fewest
-	// running jobs of the same sort comes first. A job whose lock has expired is runnable, because its
+	// running jobs of the same sort comes first. Deliveries to a destination whose login was refused are left
+	// out until its [domain.JobDestinationLogin] has ended. A job whose lock has expired is runnable, because its
 	// worker must have died.
 	ClaimJob(ctx context.Context, c JobClaim) (*domain.Job, error)
 	// ExtendJob and ReleaseJob return false if the job is no longer locked by j.LockedBy.

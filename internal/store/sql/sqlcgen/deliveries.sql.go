@@ -638,3 +638,27 @@ func (q *Queries) WakeDestinationJobs(ctx context.Context, arg WakeDestinationJo
 	_, err := q.db.ExecContext(ctx, wakeDestinationJobs, arg.RunAt, arg.TenantID, arg.DestinationID)
 	return err
 }
+
+const wakeLoginJob = `-- name: WakeLoginJob :exec
+UPDATE jobs SET run_at = ?1
+WHERE tenant_id = ?2 AND subject_id = ?3 AND kind = 'delivery.login' AND baseline = ?4
+  AND state = 'queued' AND run_at > ?1
+`
+
+type WakeLoginJobParams struct {
+	RunAt         int64
+	TenantID      string
+	DestinationID string
+	Revision      string
+}
+
+// Runs the job that waits to try a destination's login again, unless the destination has changed since.
+func (q *Queries) WakeLoginJob(ctx context.Context, arg WakeLoginJobParams) error {
+	_, err := q.db.ExecContext(ctx, wakeLoginJob,
+		arg.RunAt,
+		arg.TenantID,
+		arg.DestinationID,
+		arg.Revision,
+	)
+	return err
+}
