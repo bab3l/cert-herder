@@ -100,7 +100,7 @@ func checkMasterKeyRotation(t *testing.T, db *sqlx.DB, dialect string) {
 	if err := s.CreateTenant(ctx, tenant); err != nil {
 		t.Fatal(err)
 	}
-	inTenant := func(s testStore) testStore { return s.Store.Tenant(tenant.ID).(*tenantStore) }
+	inTenant := func(s testStore) testStore { return s.Tenant(tenant.ID).(*tenantStore) }
 	other.write(t, inTenant(s))
 	readAll := func(s testStore) {
 		t.Helper()
