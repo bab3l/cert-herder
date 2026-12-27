@@ -177,3 +177,18 @@ type DeliveryCount struct {
 	Retrying bool
 	Total    int64
 }
+
+// LoginAttempt is a login to a role of a destination's server that was refused, or has not ended yet.
+type LoginAttempt struct {
+	ID uuid.UUID
+	// Role identifies the server and the role there.
+	Role          uuid.UUID
+	DestinationID uuid.UUID
+	// Credential stands for what was used to log in, without revealing it.
+	Credential string
+	At         time.Time
+	// Refusal is empty while the result is unknown.
+	Refusal string
+	// Forgiven means that a later login to the role worked, after which the server counts from zero.
+	Forgiven bool
+}

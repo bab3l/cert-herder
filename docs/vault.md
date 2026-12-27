@@ -56,6 +56,9 @@ The first command allows secret IDs to last 90 days. Without it Vault silently c
 `secret_id_ttl` to the server's maximum, 32 days by default. If AppRole is already enabled, use
 `vault auth tune -max-lease-ttl=2160h approle`.
 
+Give each tenant a role of its own: Vault locks a role after refused logins, whoever caused them, and
+cert-herder counts them for each tenant separately. Several destinations of one tenant can share a role.
+
 Give cert-herder the role ID and the secret ID. Treat the secret ID as a password. To accept it only
 from cert-herder's own addresses, add `secret_id_bound_cidrs` and `token_bound_cidrs` to the role.
 
@@ -78,7 +81,7 @@ expires after 90 days, and deliveries then wait until there is a new one.
    vault write -f auth/approle/role/cert-herder/secret-id
    ```
 
-2. Give the new secret ID to cert-herder and check that a delivery works.
+2. Give the new secret ID to every destination that uses the role, and check that a delivery works.
 3. Find and remove the old one:
 
    ```sh
@@ -95,6 +98,9 @@ too; the applications using them have to log in again, which cert-herder does by
 vault token revoke -mode=path auth/approle
 ```
 
+If Vault refuses the secret ID, `login_error` of the destination says so, even while deliveries still work
+with the token from an earlier login.
+
 cert-herder uses a new secret ID at once; [otherwise](#when-cert-herder-delivers) it waits between
 refused logins. Vault itself locks a role out for 15 minutes after five refused logins, and then refuses a
 correct secret ID too. An administrator can end that early; the commands are under
@@ -110,7 +116,7 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
 |---|---|
 | `pending` | Not delivered yet. After an error, `last_error` has the reason and cert-herder keeps trying |
 | `delivered` | The entry holds the current version |
-| `failed` | Vault or cert-herder refused it. Nothing is tried until there is a new version, the path or destination changes, or you ask for it |
+| `failed` | Vault or cert-herder refused it. Nothing is tried until there is a new version, the path or destination changes, or you ask for it. If the version was there before, cert-herder looks again every 6 hours, and it recovers by itself |
 | `drifted` | Someone changed or deleted the entry, and it is not repaired yet |
 | `superseded` | An older version that is no longer needed there |
 
@@ -118,10 +124,15 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
 `cert_herder_deliveries` counts them, with `retrying` for a `pending` one that had an error.
 
 - **Errors**, such as a sealed or unreachable Vault, are retried after 1, 2, 4 minutes and so on up
-  to an hour, for as long as it takes.
+  to an hour, for as long as it takes, and at once when the destination is changed.
+- **A slow or unavailable server** gets at most two of a tenant's certificates at a time from each
+  replica, and none for 30 seconds after a timeout, a 429 or a 5xx answer. Other servers do not wait for it.
 - **A refused login** holds up everything for that destination, so that many certificates do not
   lock the role out. cert-herder tries again after 90 seconds, after 4 more minutes and then every
-  16 minutes, and at once when the destination is changed.
+  16 minutes, and at once when the destination is changed. All of a tenant's destinations with the same
+  address, namespace, auth mount and role ID count together, on every replica. After four refusals with
+  less than 16 minutes between them, even a new secret ID waits until 16 minutes after the last one.
+  Logins that others make with the role are not counted, nor is a server recognised under a second name.
 - **Existing entries are checked** every 6 hours. A changed or deleted entry is written again, but at
   most once in 24 hours: if something else keeps writing there, the state stays `drifted`.
 

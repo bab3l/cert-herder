@@ -23,6 +23,8 @@ const (
 	// JobDestinationLogin waits until a destination accepts our login again. Its subject is the destination,
 	// and its baseline the destination's revision. Deliveries there wait for it.
 	JobDestinationLogin JobKind = "delivery.login"
+	// JobLoginAttempt is never queued. It marks stored login attempts; see [LoginAttempt].
+	JobLoginAttempt JobKind = "delivery.login_attempt"
 )
 
 // IsDelivery reports whether the job delivers certificates. Deliveries take seconds and issuing can take

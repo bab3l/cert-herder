@@ -130,6 +130,16 @@ type DeliveryRepository interface {
 	DeliverySummaries(ctx context.Context, certificateID *uuid.UUID) ([]domain.DeliverySummary, error)
 	// DestinationPath returns the path of any certificate at the destination, or "" if there is none.
 	DestinationPath(ctx context.Context, destinationID uuid.UUID) (string, error)
+	// ReserveLogin stores a, unless allow objects to it. allow gets the earlier attempts at a.Role, newest
+	// first, and must not use the store. Only one reservation of a tenant runs at a time.
+	ReserveLogin(ctx context.Context, a *domain.LoginAttempt, allow func(earlier []domain.LoginAttempt) error) error
+	// ListLoginAttempts returns those of all roles, newest first.
+	ListLoginAttempts(ctx context.Context) ([]domain.LoginAttempt, error)
+	// LoginRefused completes a reserved attempt.
+	LoginRefused(ctx context.Context, id uuid.UUID, reason string) error
+	// LoginEnded removes an attempt that was not refused. If it was accepted, refusals of the same
+	// credential go too, and others at the role are forgiven.
+	LoginEnded(ctx context.Context, a *domain.LoginAttempt, accepted bool) error
 }
 
 // ACMEAccountRepository stores encrypted ACME account private keys per CA directory (+ optional EAB kid).

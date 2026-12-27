@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -23,13 +24,14 @@ import (
 const (
 	jobTimeout  = 2 * time.Minute
 	maxErrorLen = 1000
-
-	// Vault locks a role for 15 minutes after five refused logins, and forgets them after 15 minutes
-	// without one. So there are few quick attempts and then slightly longer pauses than that.
-	firstLoginRetry  = 90 * time.Second
-	secondLoginRetry = 4 * time.Minute
-	loginRetry       = 16 * time.Minute
+	// saveTimeout is for recording a result, for which a job that ran out of time still needs some.
+	saveTimeout = 15 * time.Second
 )
+
+// recording returns a context for storing what happened, even if ctx has expired.
+func recording(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
+}
 
 // JobHandlers returns the job kinds this service runs.
 func (s *Service) JobHandlers() map[domain.JobKind]jobs.Handler {
@@ -93,6 +95,9 @@ func (s *Service) deliverJob(ctx context.Context, j *domain.Job) error {
 	// While this job runs no other can be queued, so look again for a newer version or other settings.
 	for range 5 {
 		w, err := load(ctx, st, j.SubjectID, *j.TargetID)
+		if err != nil && last != nil {
+			break // the result counts, and the reconciler finds what is new
+		}
 		if err != nil {
 			return s.retry(j, err)
 		}
@@ -133,12 +138,14 @@ func (a *attempt) run(ctx context.Context) error {
 			Path: a.target.Path, DestinationRevision: a.target.DestinationRevision,
 		}
 	}
+	// What was rejected is only looked at if it was once there.
 	check := applies && a.job.Kind == domain.JobDeliveryCheck
-	if check && a.next.State == domain.DeliveryFailed {
+	failed := a.next.State == domain.DeliveryFailed
+	if check && failed && a.next.DeliveredAt == nil {
 		return nil
 	}
 	if a.target.LoginRetryAt != nil {
-		if a.inPlace() {
+		if a.inPlace() || (check && failed) {
 			return nil
 		}
 		return a.pending(ctx, loginText(a.target), nil)
@@ -147,10 +154,23 @@ func (a *attempt) run(ctx context.Context) error {
 	if a.client, err = a.clients.get(a.job.TenantID, a.destination); err != nil {
 		return a.failed(ctx, fmt.Errorf("%w: %w", err, port.ErrRejected))
 	}
-	if check && a.next.State == domain.DeliveryDelivered {
+	leave, err := a.client.server.enter(ctx)
+	if errors.Is(err, errBusy) {
+		return postpone(a.job, a.now())
+	}
+	if err != nil {
+		return a.failed(ctx, err)
+	}
+	defer leave()
+	if check && (failed || a.next.State == domain.DeliveryDelivered) {
 		return a.check(ctx)
 	}
 	return a.deliver(ctx)
+}
+
+// postpone puts a job off without counting the attempt. The delays differ, to spread the jobs.
+func postpone(j *domain.Job, now time.Time) error {
+	return jobs.Postpone(errBusy, now.Add(busyPause+time.Duration(j.ID[0]%16)*time.Second))
 }
 
 // inPlace reports whether the version was once delivered with the present settings.
@@ -159,6 +179,8 @@ func (a *attempt) inPlace() bool {
 }
 
 func (a *attempt) save(ctx context.Context) error {
+	ctx, cancel := recording(ctx)
+	defer cancel()
 	if err := a.st.SaveDelivery(ctx, &a.next); err != nil {
 		if errors.Is(err, port.ErrBadReference) {
 			return nil // the certificate was deleted
@@ -179,7 +201,10 @@ func (a *attempt) pending(ctx context.Context, text string, result error) error 
 	}
 	a.next.LastError = text
 	if err := a.save(ctx); err != nil {
-		return err
+		if result == nil {
+			return err
+		}
+		slog.Error("record delivery", "certificate_id", a.version.CertificateID, "destination_id", a.destination.ID, "error", err)
 	}
 	return result
 }
@@ -192,9 +217,10 @@ func (a *attempt) check(ctx context.Context) error {
 	}
 	now := a.now()
 	a.next.CheckedAt = &now
-	repaired := a.next.LastError != "" && a.next.DeliveredAt != nil && now.Sub(*a.next.DeliveredAt) < repairInterval
+	repaired := a.next.State == domain.DeliveryDelivered && a.next.LastError != "" && a.next.DeliveredAt != nil && now.Sub(*a.next.DeliveredAt) < repairInterval
 	if held.Fingerprint == a.version.Fingerprint {
 		if held.Revision == a.next.Revision {
+			a.next.State = domain.DeliveryDelivered
 			if !repaired {
 				a.next.LastError = ""
 			}
@@ -202,6 +228,7 @@ func (a *attempt) check(ctx context.Context) error {
 		}
 		if !repaired {
 			// The certificate is right, but other fields may not be. Delivering writes only if so.
+			a.next.State = domain.DeliveryDelivered
 			return a.deliver(ctx)
 		}
 	}
@@ -231,7 +258,9 @@ func (a *attempt) deliver(ctx context.Context) error {
 	wasThere := a.row != nil && a.row.Path == a.next.Path && (a.row.State == domain.DeliveryDelivered || a.row.State == domain.DeliveryDrifted)
 	if state.Written || !wasThere {
 		// Before the delivery is recorded, so that a crash between the two repeats the event rather than losing it.
-		_ = a.audit.Log(ctx, a.job.TenantID, domain.AuditEvent{
+		actx, cancel := recording(ctx)
+		defer cancel()
+		_ = a.audit.Log(actx, a.job.TenantID, domain.AuditEvent{
 			Actor: auth.Actor(ctx), Action: domain.AuditStorageWrite, ResourceType: "certificate", ResourceID: a.version.CertificateID.String(),
 			Details: map[string]string{
 				"version_id": a.version.ID.String(), "destination_id": a.destination.ID.String(), "destination": a.destination.Name,
@@ -270,6 +299,8 @@ func (a *attempt) request(ctx context.Context) (port.DeliveryRequest, error) {
 // failed records an error of the destination and decides when to try again.
 func (a *attempt) failed(ctx context.Context, err error) error {
 	text := errorText(err)
+	ctx, cancel := recording(ctx)
+	defer cancel()
 	switch {
 	case errors.Is(err, vaultclient.ErrLogin):
 		if gerr := a.holdLogins(ctx); gerr != nil {
@@ -300,8 +331,12 @@ func (a *attempt) failed(ctx context.Context, err error) error {
 // holdLogins stops all deliveries to the destination, on every replica and across restarts, until one job
 // has logged in.
 func (a *attempt) holdLogins(ctx context.Context) error {
+	at, err := a.loginAt(ctx, a.st, a.destination, 1)
+	if err != nil {
+		return err
+	}
 	j := &domain.Job{
-		Kind: domain.JobDestinationLogin, SubjectID: a.destination.ID, MaxAttempts: maxAttempts, RunAt: a.now().Add(firstLoginRetry),
+		Kind: domain.JobDestinationLogin, SubjectID: a.destination.ID, MaxAttempts: maxAttempts, RunAt: at,
 		RequestedBy: domain.ActorDelivery, Baseline: revision(a.destination.Revision),
 	}
 	ok, err := a.st.EnqueueJobIfNone(ctx, j)
@@ -342,16 +377,27 @@ func (s *Service) loginJob(ctx context.Context, j *domain.Job) error {
 	if err != nil {
 		return nil //nolint:nilerr // every delivery reports this itself
 	}
-	_, err = c.Inspect(ctx, path)
+	leave, err := c.server.enter(ctx)
+	if errors.Is(err, errBusy) {
+		return postpone(j, s.now())
+	}
+	if err == nil {
+		defer leave()
+		_, err = c.Inspect(ctx, path)
+	}
 	switch {
 	case err == nil, errors.Is(err, port.ErrRejected): // refused for this path only, so the login works
 		return nil
 	case !errors.Is(err, vaultclient.ErrLogin):
 		return jobs.RetryAt(err, s.now().Add(time.Minute))
-	case j.Attempts <= 1:
-		return jobs.RetryAt(err, s.now().Add(secondLoginRetry))
 	}
-	return jobs.RetryAt(err, s.now().Add(loginRetry))
+	rctx, stop := recording(ctx)
+	defer stop()
+	at, aerr := s.loginAt(rctx, st, d, j.Attempts+1)
+	if aerr != nil {
+		at = s.now().Add(loginRetry)
+	}
+	return jobs.RetryAt(err, at)
 }
 
 func loginText(t domain.DeliveryTarget) string {

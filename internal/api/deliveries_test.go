@@ -99,6 +99,21 @@ func TestAPI_deliveries(t *testing.T) {
 	}
 	c.do("PATCH", "/destinations/"+dest, `{"secrets":{"secret_id":"hush-2"}}`, 200)
 	states("pending")
+
+	// A refused login shows at the destination until its credentials change.
+	refused := &domain.LoginAttempt{Role: uuid.New(), Credential: dest + ":2", At: now}
+	if err := store.ReserveLogin(t.Context(), refused, func([]domain.LoginAttempt) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LoginRefused(t.Context(), refused.ID, "invalid secret id"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.do("GET", "/destinations/"+dest, "", 200); got["login_error"] != "invalid secret id" {
+		t.Errorf("got %v", got)
+	}
+	if got, _ := c.do("PATCH", "/destinations/"+dest, `{}`, 200); got["login_error"] != nil {
+		t.Errorf("got %v", got)
+	}
 }
 
 func TestAPI_currentVersion(t *testing.T) {
