@@ -194,11 +194,16 @@ func (c *Client) tokenLost(ctx context.Context, s *session, denied error) (bool,
 	var e *Error
 	certain := errors.As(denied, &e) && e.Has("invalid token")
 	if !certain {
-		_, err := c.send(ctx, s.token, http.MethodGet, "auth/token/lookup-self", nil, nil)
-		if err == nil {
+		// Vault and OpenBao answer this for every valid token, whatever its policies say. Without the
+		// default policy a token may not even look itself up.
+		_, err := c.send(ctx, s.token, http.MethodGet, "sys/internal/ui/mounts", nil, nil)
+		switch {
+		case err == nil:
 			return false, nil
-		}
-		if !isForbidden(err) {
+		case isForbidden(err):
+		case errors.Is(err, port.ErrRejected):
+			return false, nil // not a question this server knows; its status says nothing about the caller's path
+		default:
 			return false, err
 		}
 	}
@@ -213,7 +218,7 @@ func (c *Client) tokenLost(ctx context.Context, s *session, denied error) (bool,
 		return true, nil
 	}
 	if !certain {
-		// A policy can forbid lookup-self too, and then every denied request ends up here.
+		// Something in between, such as a proxy, may forbid that too, and then every denied request ends up here.
 		now := c.now()
 		if !c.suspected.IsZero() && now.Sub(c.suspected) < suspicionInterval {
 			return false, nil
