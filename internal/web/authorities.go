@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -70,7 +71,7 @@ func (a *authority) state(now time.Time) (string, level, string) {
 		return "Waiting for its certificate", neutral, "cert-herder has made its key and a signing request (CSR). " +
 			"Have your offline root sign the request and upload the result. Until then it signs nothing."
 	case a.revoked():
-		return "Revoked", bad, "It signs nothing and is out of the trust bundle. Programs that use the new bundle no longer trust its certificates."
+		return "Revoked", bad, "It signs nothing any more. Its root leaves the trust bundle, unless another CA has the same root."
 	case a.NotAfter != nil && !a.NotAfter.After(now):
 		return "Expired", bad, "It and its certificates are no longer valid."
 	case a.State == "ready":
@@ -78,12 +79,13 @@ func (a *authority) state(now time.Time) (string, level, string) {
 	case a.State == "active":
 		return "Active", good, "It signs new certificates and the revocation list."
 	}
-	return "Retired", neutral, "It signs no new certificates. It still signs the revocation list, and stays in the trust bundle until its last certificate has expired."
+	return "Retired", neutral, "It signs no new certificates. It still signs the revocation list, and stays in the trust bundle until its last certificate has expired; " +
+		"an imported CA stays until it expires itself."
 }
 
-// trusted reports whether it is in the trust bundle.
-func (a *authority) trusted() bool {
-	return !a.revoked() && (a.State == "ready" || a.State == "active" || a.State == "retired" && a.CertificatesUnexpired > 0)
+// trusted reports whether it may be in the trust bundle. Which retired ones are, only the API knows.
+func (a *authority) trusted(now time.Time) bool {
+	return !a.pending() && !a.revoked() && a.NotAfter != nil && a.NotAfter.After(now)
 }
 
 func (a *authority) rootText() string {
@@ -114,7 +116,12 @@ func (l *caList) path(a authority, action string) string {
 	return l.issuer + "/authorities/" + a.ID + "/" + action
 }
 func (l *caList) trusted() bool {
-	return slices.ContainsFunc(l.items, func(a authority) bool { return a.trusted() })
+	return slices.ContainsFunc(l.items, func(a authority) bool { return a.trusted(l.now) })
+}
+
+// distrusted reports whether there were CAs to trust, and none is left.
+func (l *caList) distrusted() bool {
+	return !l.trusted() && slices.ContainsFunc(l.items, func(a authority) bool { return !a.pending() })
 }
 
 func (c *call) authorities(issuerID string) (*caList, error) {
@@ -191,6 +198,10 @@ func downloadTrustBundle(c *call) error {
 	}
 	var bundle []byte
 	if err := c.api(http.MethodGet, "/issuers/"+issuer.text("id")+"/trust-bundle", nil, &bundle); err != nil {
+		var e *apierr.Error
+		if errors.As(err, &e) && e.Code == "no_trusted_ca" {
+			return apierr.New(http.StatusConflict, e.Code, noTrustedCA)
+		}
 		return err
 	}
 	return c.attachment(issuer.text("name")+"-trust.pem", bundle)
@@ -206,6 +217,9 @@ func downloadCACSR(c *call) error {
 	}
 	return c.attachment(issuer.text("name")+"-ca.csr", []byte(a.CSRPEM))
 }
+
+const noTrustedCA = "There is no CA left to trust. Stop using any trust bundle that you have from here, " +
+	"and refuse the client certificates of this issuer until there is a new one."
 
 // The ways to add a CA.
 const (
@@ -342,6 +356,7 @@ func createAuthority(c *call) error {
 	}
 	if err != nil {
 		e := c.explain(err)
+		e.Message = strings.ReplaceAll(e.Message, "common_name", "the name of the CA")
 		v := map[string][]string{}
 		// Never the private key.
 		for _, name := range []string{
@@ -434,6 +449,13 @@ func (x caAction) do(c *call) error {
 		return x.ask(c, http.StatusBadRequest, "Tick both boxes to confirm what would be lost.")
 	}
 	notice, err := x.run(c, list, a)
+	var known *apierr.Error
+	if errors.As(err, &known) && known.Code == "in_use" { // the API knows of more that would be lost
+		_, lost, _ := strings.Cut(known.Message, ": ")
+		q.Text = append(q.Text, "Would be lost: "+lost+".")
+		q.Force, q.Cancel, q.Error = "Delete it anyway, and lose what is listed above", list.issuer, "It is still of use. Read what would be lost, and tick both boxes."
+		return c.confirm(known.Status, "/web/issuers", q)
+	}
 	if err != nil {
 		e := c.explain(err)
 		return x.ask(c, e.Status, e.Message)
@@ -479,8 +501,11 @@ var caActions = map[string]caAction{
 				Tick: "I understand that this cannot be undone",
 				Text: []string{
 					"Do this only if the CA's key may be in the wrong hands, or the CA was made by mistake. It cannot be undone.",
-					"The CA is retired and leaves the trust bundle. Its " + count(a.CertificatesUnexpired, "certificate that has", "certificates that have") +
-						" not expired stop being trusted wherever the new bundle is used, so activate another CA and renew them first.",
+					"The CA is retired. Its root leaves the trust bundle, unless another CA of this issuer has the same root.",
+					"With a root of its own, its " + count(a.CertificatesUnexpired, "certificate that has", "certificates that have") +
+						" not expired stop being trusted wherever the new bundle is used, so activate another CA and renew them first. " +
+						"With a shared root they are still accepted by every program that does not check the root's revocation list: " +
+						"replace the other CAs too, by one with a new root.",
 				},
 			}
 			if a.Root == nil || !a.Root.HasKey {

@@ -27,7 +27,7 @@ func TestRoutes_permissions(t *testing.T) {
 	want := map[string]string{
 		"GET /": "aov", "GET " + cert: "aov", "GET " + cert + "/versions/{version_id}/download": "aovc",
 		"GET /web/certificates/new": "ao", "POST /web/certificates": "ao", "GET /web/certificates/import": "ao", "POST /web/certificates/import": "ao",
-		"POST " + cert: "ao", "GET " + cert + "/edit": "ao", "POST " + cert + "/issue": "ao", "POST " + cert + "/deliver": "ao", "POST " + cert + "/csr": "ao",
+		"POST " + cert: "ao", "GET " + cert + "/edit": "ao", "GET " + cert + "/issue": "ao", "POST " + cert + "/issue": "ao", "POST " + cert + "/deliver": "ao", "POST " + cert + "/csr": "ao",
 		"GET " + cert + "/upload": "ao", "POST " + cert + "/upload": "ao", "GET " + cert + "/delete": "ao", "POST " + cert + "/delete": "ao",
 		"GET " + cert + "/versions/{version_id}/private-key": "ac", "POST " + cert + "/versions/{version_id}/private-key": "ac",
 		"GET " + cert + "/versions/{version_id}/bundle": "ac", "POST " + cert + "/versions/{version_id}/bundle": "ac",

@@ -280,7 +280,7 @@ func (s *site) fill() filled {
 }
 
 func ofBuiltinCA(path string) bool {
-	for _, s := range []string{"/authorities", "/trust-bundle", "/sign-csr", "/revoke"} {
+	for _, s := range []string{"/authorities", "/trust-bundle", "/sign-csr", "/revoke", "/issue"} {
 		if strings.Contains(path, s) && !strings.HasPrefix(path, "/web/api-keys") {
 			return true
 		}

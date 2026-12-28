@@ -53,6 +53,7 @@ var roles = map[string]string{
 	"GET /web/certificates/{id}/versions/{version_id}/pfx": "web", "POST /web/certificates/{id}/versions/{version_id}/pfx": "web",
 	"GET /web/certificates/{id}/versions/{version_id}/revoke": "web", "POST /web/certificates/{id}/versions/{version_id}/revoke": "web",
 	"GET /web/certificates/{id}/sign-csr": "web", "POST /web/certificates/{id}/sign-csr": "web",
+	"GET /web/certificates/{id}/issue":   "web",
 	"GET /web/issuers/{id}/trust-bundle": "web", "GET /web/issuers/{id}/authorities/new": "web", "POST /web/issuers/{id}/authorities": "web",
 	"GET /web/issuers/{id}/authorities/{authority_id}/csr":         "web",
 	"GET /web/issuers/{id}/authorities/{authority_id}/certificate": "web", "POST /web/issuers/{id}/authorities/{authority_id}/certificate": "web",

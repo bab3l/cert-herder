@@ -68,6 +68,8 @@ templ certificateDetails(v certificateView) {
 				<div class="actions">
 					if v.manual() {
 						<a class="button primary" href={ templ.SafeURL(v.certificate.path() + "/upload") }>Upload new version</a>
+					} else if v.revokedStatus() {
+						<a class="button primary" href={ templ.SafeURL(v.certificate.path() + "/issue") }>Issue again</a>
 					} else {
 						<form method="post" action={ templ.SafeURL(v.certificate.path() + "/issue") }>
 							<button class="primary" type="submit">{ v.issueText() }</button>
@@ -95,6 +97,7 @@ templ certificateDetails(v certificateView) {
 				</ul>
 			}
 		</section>
+		@revocationResult(v)
 		<div class="columns">
 			<div>
 				<section id="current" aria-labelledby="current-h">
@@ -233,6 +236,9 @@ templ signingRequest(v certificateView) {
 }
 
 templ downloads(v certificateView, of version) {
+	if of.RevokedAt != nil {
+		<p class="error">Revoked: do not install these files.</p>
+	}
 	<ul class="links">
 		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=full") } download>Certificate with chain</a></li>
 		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=certificate") } download>Certificate only</a></li>
