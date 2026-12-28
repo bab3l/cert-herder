@@ -274,8 +274,8 @@ func (c *call) textOrFile(name string) (string, error) {
 		return text, nil
 	}
 	if c.MultipartForm != nil {
-		for _, header := range c.MultipartForm.File[name+"_file"] {
-			f, err := header.Open()
+		if files := c.MultipartForm.File[name+"_file"]; len(files) > 0 {
+			f, err := files[0].Open()
 			if err != nil {
 				return "", err
 			}
