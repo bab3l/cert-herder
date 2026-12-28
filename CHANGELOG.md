@@ -17,7 +17,6 @@
 - Fix: an IP address with a zone, such as `fe80::1%eth0`, was accepted as a name
 - Fix: Vault could lock a role out if wrong secrets for it were tried while a login with the right one was answered
   slowly
-- Fix: a shorter configuration in an update of an issuer was stored damaged, and the issuer could not be read any more
 
 Upgrading migrates the database (009 and 010). Make a backup first: going back is refused once there are CAs.
 
