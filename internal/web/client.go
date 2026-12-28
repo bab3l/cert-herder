@@ -54,6 +54,9 @@ type version struct {
 	CreatedAt      time.Time `json:"created_at"`
 	CertificatePEM string    `json:"certificate_pem"`
 	ChainPEM       string    `json:"chain_pem"`
+	// RevokedAt is set for a revoked version.
+	RevokedAt        *time.Time `json:"revoked_at"`
+	RevocationReason string     `json:"revocation_reason"`
 }
 
 type job struct {

@@ -1,0 +1,243 @@
+package web
+
+import "strings"
+
+templ authorityList(l caList) {
+	<section aria-labelledby="cas-h">
+		<div class="title">
+			<h2 id="cas-h">Certificate authorities</h2>
+			if l.mayWrite {
+				<div class="actions"><a class="button primary" href={ templ.SafeURL(l.issuer + "/authorities/new") }>Add a CA</a></div>
+			}
+		</div>
+		if len(l.items) == 0 {
+			<p class="empty">This issuer has no CA yet, so it can issue nothing. Add one and activate it.</p>
+		}
+		if l.trusted() {
+			<p><a href={ templ.SafeURL(l.issuer + "/trust-bundle") } download>Download the trust bundle</a>: the root certificates that programs must trust. Fetch it again after you change a CA.</p>
+		}
+		for _, a := range l.items {
+			@authorityCard(l, a)
+		}
+	</section>
+}
+
+templ authorityCard(l caList, a authority) {
+	{{ text, lv, explanation := a.state(l.now) }}
+	<article class="ca">
+		<h3>{ a.name() }</h3>
+		<p>
+			@badge(lv, text)
+		</p>
+		<p>{ explanation }</p>
+		if a.Warning != "" {
+			<p class="notice warning">{ a.Warning }</p>
+		}
+		<dl>
+			if a.NotAfter != nil {
+				<dt>Expires</dt>
+				<dd>
+					@momentAnd(*a.NotAfter, l.now)
+				</dd>
+			}
+			if a.revoked() {
+				<dt>Revoked</dt>
+				<dd>
+					@moment(*a.RevokedAt)
+					{ " " }
+					<span class="hint">{ reasonText(a.RevocationReason) }</span>
+				</dd>
+			}
+			if !a.pending() {
+				<dt>May sign for</dt>
+				<dd>
+					if len(a.PermittedDNSNames) == 0 {
+						Any name
+					} else {
+						<code>{ strings.Join(a.PermittedDNSNames, ", ") }</code> and names below
+					}
+					if a.ClientOnly {
+						, client certificates only
+					}
+				</dd>
+				<dt>Certificates</dt>
+				<dd>{ count(a.CertificatesIssued, "signed", "signed") }, { count(a.CertificatesUnexpired, "not expired", "not expired") }</dd>
+				<dt>CRL address</dt>
+				<dd>
+					if a.CRLURL != "" {
+						<code>{ a.CRLURL }</code>
+					} else {
+						None, because this service has no address that others can reach. Give the issuer a CRL address below.
+					}
+				</dd>
+			}
+			<dt>Root</dt>
+			<dd>{ a.rootText() }</dd>
+		</dl>
+		if l.mayWrite {
+			<div class="actions">
+				if a.pending() {
+					<a class="button" href={ templ.SafeURL(l.path(a, "csr")) } download>Download the request (CSR)</a>
+					<a class="button primary" href={ templ.SafeURL(l.path(a, "certificate")) }>Upload the signed certificate</a>
+				}
+				if a.State == "ready" {
+					<a class="button primary" href={ templ.SafeURL(l.path(a, "activate")) }>Activate</a>
+				}
+				if a.Root != nil && a.Root.HasKey {
+					if a.Root.KeyExportedAt == nil {
+						<a class="button" href={ templ.SafeURL(l.path(a, "export-root-key")) }>Export the root key</a>
+					}
+					<a class="button" href={ templ.SafeURL(l.path(a, "delete-root-key")) }>Delete the root key</a>
+				}
+				if !a.pending() && !a.revoked() {
+					<a class="button" href={ templ.SafeURL(l.path(a, "revoke")) }>Revoke</a>
+				}
+				<a class="button" href={ templ.SafeURL(l.path(a, "delete")) }>Delete</a>
+			</div>
+		}
+	</article>
+}
+
+// pemInput takes PEM text, pasted or as a file.
+templ pemInput(name, label, hint, value string) {
+	<div class="field">
+		<label for={ name }>{ label }</label>
+		<textarea id={ name } class="mono" name={ name } rows="6" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby={ name + "-h" }>{ value }</textarea>
+		<p class="hint" id={ name + "-h" }>{ hint }</p>
+		<label for={ name + "_file" }>Or choose a file</label>
+		<input id={ name + "_file" } type="file" name={ name + "_file" }/>
+	</div>
+}
+
+templ newAuthorityView(v newCA) {
+	@layout(v.page) {
+		<p class="crumb"><a href={ templ.SafeURL(v.path()) }>{ v.issuer.text("name") }</a></p>
+		<h1>{ v.Title }</h1>
+		@problem(v.Error)
+		switch v.method {
+			case "":
+				<p>Choose how to make it.</p>
+				<ul class="choices">
+					<li>
+						<a class="button" href={ templ.SafeURL(v.path() + "/authorities/new?method=generate") }>For home use: make everything here</a>
+						<p>cert-herder makes a root and an issuing CA. Simplest. Later, export the root's key and delete it here.</p>
+					</li>
+					<li>
+						<a class="button" href={ templ.SafeURL(v.path() + "/authorities/new?method=csr") }>With an offline root</a>
+						<p>The root stays on a computer without a network. cert-herder makes a signing request, and you upload the signed certificate.</p>
+					</li>
+					<li>
+						<a class="button" href={ templ.SafeURL(v.path() + "/authorities/new?method=import") }>Import an existing CA</a>
+						<p>Bring a CA and its key that exist already.</p>
+					</li>
+				</ul>
+			default:
+				@authorityForm(v)
+		}
+	}
+}
+
+templ authorityForm(v newCA) {
+	<form class="edit" method="post" action={ templ.SafeURL(v.path() + "/authorities") } enctype="multipart/form-data">
+		<input type="hidden" name="method" value={ v.method }/>
+		if v.method == "import" {
+			<p>cert-herder does not know what this CA signed or revoked before, so its revocation lists only have what you revoke here. A root cannot be imported to sign by itself.</p>
+			@pemInput("certificate_pem", "Certificate, then its chain up to the root", "PEM text.", v.get("certificate_pem"))
+			@pemInput("private_key_pem", "Private key", "PEM text, not encrypted. It is stored encrypted and never shown. Enter it again after an error.", "")
+		} else {
+			<div class="field">
+				<label for="common_name">Name of the CA</label>
+				<input id="common_name" name="common_name" value={ v.get("common_name") } required maxlength="64" autocomplete="off" aria-describedby="cn-h"/>
+				<p class="hint" id="cn-h">Such as Home CA 2026. A year in the name helps when you replace it.</p>
+			</div>
+			<div class="field">
+				<label for="organization">Organisation</label>
+				<input id="organization" name="organization" value={ v.get("organization") } maxlength="64" autocomplete="off" aria-describedby="org-h"/>
+				<p class="hint" id="org-h">Optional.</p>
+			</div>
+			<div class="field">
+				<label for="country">Country code</label>
+				<input id="country" class="short" name="country" value={ v.get("country") } maxlength="2" autocomplete="off" aria-describedby="country-h"/>
+				<p class="hint" id="country-h">Optional, two letters such as DE.</p>
+			</div>
+			if v.method == "generate" {
+				<div class="field">
+					<label for="permitted_dns_names">Domains it may sign for</label>
+					<textarea id="permitted_dns_names" name="permitted_dns_names" rows="3" spellcheck="false" autocapitalize="none" aria-describedby="permitted-h">{ v.get("permitted_dns_names") }</textarea>
+					<p class="hint" id="permitted-h"><strong>Recommended.</strong> One in each line, such as home.example.com; names below are included, and no IP addresses can be signed. Empty means any name, so add such a CA to browsers only if you accept that.</p>
+				</div>
+				<label class="box"><input type="checkbox" name="client_only" checked?={ v.has("client_only", "on") }/> Only for client certificates</label>
+				<p class="hint">Then nobody can pose as a server with it.</p>
+				if len(v.roots) > 0 {
+					<div class="field">
+						<label for="same_root_as">Root</label>
+						<select id="same_root_as" name="same_root_as" aria-describedby="root-h">
+							<option value="">Make a new root</option>
+							for _, r := range v.roots {
+								<option value={ r.Path } selected?={ v.has("same_root_as", r.Path) }>{ r.Text }</option>
+							}
+						</select>
+						<p class="hint" id="root-h">Using the same root keeps the trust bundle as it is.</p>
+					</div>
+				}
+			}
+			<details>
+				<summary>Key and lifetime</summary>
+				<div class="field">
+					<label for="key_type">Type of key</label>
+					<select id="key_type" name="key_type">
+						<option value="ec384">ECDSA P-384 (recommended)</option>
+						<option value="ec256" selected?={ v.has("key_type", "ec256") }>ECDSA P-256</option>
+					</select>
+				</div>
+				if v.method == "generate" {
+					<div class="field">
+						<label for="years">Years the CA is valid</label>
+						<input id="years" class="short" name="years" inputmode="decimal" value={ v.get("years") } aria-describedby="years-h"/>
+						<p class="hint" id="years-h">5 if empty.</p>
+					</div>
+					<div class="field">
+						<label for="root_years">Years a new root is valid</label>
+						<input id="root_years" class="short" name="root_years" inputmode="decimal" value={ v.get("root_years") } aria-describedby="root-years-h"/>
+						<p class="hint" id="root-years-h">20 if empty. Not used with an existing root.</p>
+					</div>
+				}
+			</details>
+		}
+		if v.method != "csr" {
+			<label class="box"><input type="checkbox" name="activate" checked?={ v.has("activate", "on") }/> Activate it at once</label>
+			<p class="hint">It then signs new certificates. A CA that signs now is retired.</p>
+		}
+		<div class="actions">
+			<button class="primary" type="submit">
+				switch v.method {
+					case "csr":
+						Make the request
+					case "import":
+						Import
+					default:
+						Create
+				}
+			</button>
+			<a class="button" href={ templ.SafeURL(v.path()) }>Cancel</a>
+		</div>
+	</form>
+}
+
+templ completeAuthorityView(v completeView) {
+	@layout(v.page) {
+		<p class="crumb"><a href={ templ.SafeURL(v.issuer) }>Back to the issuer</a></p>
+		<h1>{ v.Title }</h1>
+		@problem(v.Error)
+		<p>Have your offline root sign this request, as an issuing CA with a path length of 0. The commands for OpenSSL are in the documentation, docs/internal-ca.md.</p>
+		<p><a href={ templ.SafeURL(v.issuer + "/authorities/" + v.a.ID + "/csr") } download>Download the request (CSR)</a></p>
+		<pre class="secret">{ v.a.CSRPEM }</pre>
+		<form class="edit" method="post" action={ templ.SafeURL(v.issuer + "/authorities/" + v.a.ID + "/certificate") } enctype="multipart/form-data">
+			@pemInput("certificate_pem", "Signed certificate, then the chain up to the root", "PEM text.", v.get("certificate_pem"))
+			<div class="actions">
+				<button class="primary" type="submit">Upload</button>
+				<a class="button" href={ templ.SafeURL(v.issuer) }>Cancel</a>
+			</div>
+		</form>
+	}
+}

@@ -150,3 +150,6 @@ summary { cursor: pointer; font-weight: 600; padding: .4rem 0; }
 	.cards td[data-label]::before { content: attr(data-label) ": "; color: var(--dim); font-size: .9rem; }
 }
 .filter.htmx-request ~ #results { opacity: .6; }
+.ca { margin: 0 0 1rem; padding: .8rem 1rem; background: var(--panel); border: 1px solid var(--line); border-radius: .4rem; }
+.ca h3 { margin-top: 0; overflow-wrap: anywhere; }
+.ca .actions { margin-top: 1rem; }

@@ -19,7 +19,8 @@ const (
 	issueExposed     = "exposed"
 	issueUncollected = "uncollected"
 	issueWaiting     = "waiting"
-	issueEnded       = "ended" // on purpose, so it needs no attention
+	issueEnded       = "ended"   // on purpose, so it needs no attention
+	issueRevoked     = "revoked" // on purpose too
 )
 
 // issue is something about a certificate that a person may have to act on.
@@ -68,6 +69,8 @@ func (h health) label() string {
 		return "Not collected"
 	case issueEnded:
 		return "Ended"
+	case issueRevoked:
+		return "Revoked"
 	default:
 		if h.JobState != "" {
 			return "In progress"
@@ -92,7 +95,9 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 		h.issues = append(h.issues, issue{kind, l, text, sentence(detail)})
 	}
 	issued := o.VersionID != uuid.Nil
-	retired := o.SunsetAt != nil && !now.Before(*o.SunsetAt)
+	revoked := o.Status == domain.StatusRevoked
+	// A retired or revoked certificate is expected to lapse.
+	retired := revoked || o.SunsetAt != nil && !now.Before(*o.SunsetAt)
 	works := h.planRenewal(now, lead)
 
 	if o.Failing() && !retired {
@@ -119,7 +124,10 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 			add(issueExpiring, l, "Expires %s. %s", distance(o.NotAfter, now), h.renewal)
 		}
 	}
-	if issued && retired && !now.Before(o.NotAfter) {
+	if revoked {
+		add(issueRevoked, bad, "The current version was revoked, and it is not renewed. Issue it again to get a new one.")
+	}
+	if issued && retired && !revoked && !now.Before(o.NotAfter) {
 		add(issueEnded, neutral, "Expired %s. %s", distance(o.NotAfter, now), h.renewal)
 	}
 	for _, d := range o.Undelivered {
@@ -187,11 +195,14 @@ func (h *health) uncollected(now time.Time) {
 func (h *health) planRenewal(now time.Time, lead time.Duration) bool {
 	at, why := domain.RenewalTime(h.RenewalCandidate, now, lead)
 	switch {
+	case h.Status == domain.StatusRevoked:
+		h.renewal = "It was revoked, so it is not renewed."
+		return false
 	case !h.ProviderKind.Automatic():
 		h.renewal = "It is not renewed automatically, because you request it from the CA yourself. Upload a new version."
 		return false
 	case h.VersionKind == domain.ProviderKindInternal && h.VersionKeyless:
-		h.renewal = "It is not renewed automatically, because it was signed for a CSR. Send a new CSR through the API."
+		h.renewal = "It is not renewed automatically, because it was signed for a CSR. Sign a new request in time."
 		return false
 	case !h.RenewalEnabled:
 		h.renewal = "Automatic renewal is turned off."

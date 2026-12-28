@@ -2,6 +2,8 @@ package web
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -19,6 +21,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/api"
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
+	"github.com/cert-herder/cert-herder/internal/ca"
 	"github.com/cert-herder/cert-herder/internal/certtest"
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/config"
@@ -37,6 +40,7 @@ type site struct {
 	h      *Handlers
 	st     *sqlstore.Store
 	data   port.TenantStore
+	cas    *ca.Service
 	router http.Handler // with login, as in the program
 	direct http.Handler // for the user in who
 	who    domain.Principal
@@ -53,8 +57,16 @@ func newSite(t testing.TB) *site {
 	st := sqlstore.New(db, "sqlite")
 	log := &audit.Logger{Repo: st}
 	deliveries := deliverysvc.New(st, log, clock.Real{}, true)
+	cas := &ca.Service{Stores: st, CRLs: st, PublicURL: "https://certs.test", Clock: clock.Real{}}
+	// The built-in CA is real; other internal issuers would need their server.
+	signer := func(ctx context.Context, store port.TenantStore, i *domain.Issuer) (port.Signer, error) {
+		if i.Type != domain.IssuerBuiltin {
+			return brokenCA{}, nil
+		}
+		return cas.Signer(ctx, store, i)
+	}
 	a := &api.Handlers{
-		Stores: st, Tenants: st, Audit: log, ACME: &acmesvc.Service{Store: st, Audit: log, Stored: deliveries.VersionStored}, Delivery: deliveries, DevMode: true,
+		Stores: st, Tenants: st, Audit: log, ACME: &acmesvc.Service{Store: st, Audit: log, Stored: deliveries.VersionStored, Signer: signer}, CA: cas, Delivery: deliveries, DevMode: true,
 		Import: &importer.Service{Stored: deliveries.VersionStored, Audit: log},
 	}
 	cfg := config.Config{PublicURL: "https://certs.test", Auth: config.AuthConfig{Mode: "basic", BasicUsersFile: "users"}}
@@ -63,7 +75,7 @@ func newSite(t testing.TB) *site {
 		t.Fatal(err)
 	}
 	users := auth.WithBasicUserLoader(func(string) (map[string]string, error) { return map[string]string{"alice": string(hash)}, nil })
-	s := &site{TB: t, st: st, data: st.Tenant(domain.DefaultTenant)}
+	s := &site{TB: t, st: st, data: st.Tenant(domain.DefaultTenant), cas: cas}
 	s.h = &Handlers{
 		API: a.Routes(), Stores: st, Audit: log, Session: auth.NewSessionManager(cfg), AuthCfg: cfg.Auth, AuthOpts: []auth.MiddlewareOption{users},
 		Limiter: auth.NewLoginLimiter(), PublicURL: cfg.PublicURL, RenewalLead: 30 * 24 * time.Hour,
@@ -267,12 +279,22 @@ func (s *site) fill() filled {
 	return f
 }
 
+func ofBuiltinCA(path string) bool {
+	for _, s := range []string{"/authorities", "/trust-bundle", "/sign-csr", "/revoke"} {
+		if strings.Contains(path, s) && !strings.HasPrefix(path, "/web/api-keys") {
+			return true
+		}
+	}
+	return false
+}
+
 // pages returns every page that can be read, by its path.
 func (s *site) pages(f filled) map[string]string {
 	s.Helper()
 	out := map[string]string{}
 	for _, rt := range s.h.routes() {
-		if rt.method == http.MethodGet && !strings.HasSuffix(rt.path, "/download") {
+		// TestCA_pages has those that need a built-in CA.
+		if rt.method == http.MethodGet && !strings.HasSuffix(rt.path, "/download") && !ofBuiltinCA(rt.path) {
 			out[rt.path] = s.get(f.path(rt.path))
 		}
 	}
@@ -288,4 +310,11 @@ func many(n int) []string {
 		out[i] = fmt.Sprintf("host-%05d.example.com", i)
 	}
 	return out
+}
+
+// brokenCA is a CA whose server cannot be reached.
+type brokenCA struct{ port.Signer }
+
+func (brokenCA) Revoke(context.Context, []byte, port.RevocationReason) error {
+	return port.CAError{Unavailable: true, Text: "Vault cannot be reached", Err: errors.New("dial tcp: connection refused")}
 }
