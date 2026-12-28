@@ -16,6 +16,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/apikey"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 const (
@@ -30,6 +31,8 @@ type attempt struct {
 	*domain.RequestClaim
 	// created is set as soon as the request has changed something.
 	created bool
+	// exists looks for the object, whichever attempt made it.
+	exists func() bool
 }
 
 // newID returns the ID for the object that the request creates.
@@ -49,7 +52,14 @@ func (c *call) created() {
 
 // before returns what an interrupted attempt at the same request has created, or nil.
 func before[T any](c *call, get func(uuid.UUID) (*T, error)) (*T, error) {
-	if c.attempt == nil || !c.attempt.Resumed {
+	if c.attempt == nil {
+		return nil, nil
+	}
+	c.attempt.exists = func() bool {
+		v, err := get(c.attempt.ObjectID)
+		return err == nil && v != nil
+	}
+	if !c.attempt.Resumed {
 		return nil, nil
 	}
 	v, err := get(c.attempt.ObjectID)
@@ -137,6 +147,10 @@ func (h *Handlers) once(handle func(*call) error, replayable ...func(*call) erro
 		in.Request, in.w, in.attempt = &req, out, &attempt{RequestClaim: claim}
 		err = handle(&in)
 		returned = true
+		if errors.Is(err, port.ErrExists) && in.attempt.exists != nil && in.attempt.exists() {
+			// Another attempt at this request made the object in the meantime.
+			err = port.ErrRequestRunning
+		}
 		switch {
 		case err == nil:
 			answer := domain.StoredAnswer{Status: out.status, Header: out.header, Body: out.body.Bytes()}

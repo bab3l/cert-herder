@@ -24,16 +24,20 @@ import (
 type faults struct {
 	AppData
 	answers, activation *atomic.Bool
+	// expired makes every attempt believe that the lease of the one before has ended.
+	expired *atomic.Bool
+	// creating, if set, runs once, before a consumer is stored.
+	creating func()
 }
 
 type faultyTenant struct {
 	port.TenantStore
-	faults
+	*faults
 }
 
 var errFault = errors.New("a fault for this test")
 
-func (f faults) Tenant(id domain.TenantID) port.TenantStore {
+func (f *faults) Tenant(id domain.TenantID) port.TenantStore {
 	return faultyTenant{f.AppData.Tenant(id), f}
 }
 
@@ -42,6 +46,21 @@ func (f faultyTenant) AnswerRequest(ctx context.Context, c *domain.RequestClaim,
 		return errFault
 	}
 	return f.TenantStore.AnswerRequest(ctx, c, a)
+}
+
+func (f faultyTenant) ClaimRequest(ctx context.Context, r domain.IdempotentRequest, now time.Time) (*domain.RequestClaim, error) {
+	if f.expired.Load() {
+		now = now.Add(domain.RequestLease + time.Second)
+	}
+	return f.TenantStore.ClaimRequest(ctx, r, now)
+}
+
+func (f faultyTenant) CreateConsumer(ctx context.Context, c *domain.Consumer) error {
+	if do := f.creating; do != nil {
+		f.creating = nil
+		do()
+	}
+	return f.TenantStore.CreateConsumer(ctx, c)
 }
 
 func (f faultyTenant) ActivateAuthority(ctx context.Context, issuer, id uuid.UUID, now time.Time) error {
@@ -107,7 +126,7 @@ func (f *accessFixture) creating(a objects, name string) map[string]struct{ path
 }
 
 func newFaultyFixture(t *testing.T) (f *accessFixture, a objects, broken *faults) {
-	broken = &faults{answers: &atomic.Bool{}, activation: &atomic.Bool{}}
+	broken = &faults{answers: &atomic.Bool{}, activation: &atomic.Bool{}, expired: &atomic.Bool{}}
 	f = newAccessFixtureWith(t, func(d AppData) AppData {
 		broken.AppData = d
 		return broken
@@ -266,6 +285,28 @@ func TestIdempotency_failures(t *testing.T) {
 	broken.activation.Store(false)
 	if w := f.send(a.key, route, body, once("ca")); w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"state":"active"`) {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// An attempt can be so slow that the next one takes over, and makes the object first.
+func TestIdempotency_slowerThanTheLease(t *testing.T) {
+	f, a, broken := newFaultyFixture(t)
+	const route, body = "POST /api/v1/consumers", `{"name":"slow","name_patterns":["**"]}`
+	broken.creating = func() {
+		broken.expired.Store(true)
+		defer broken.expired.Store(false)
+		if w := f.send(a.key, route, body, once("k")); w.Code != http.StatusCreated {
+			t.Errorf("the attempt that took over: %d %s", w.Code, w.Body)
+		}
+	}
+	if w := f.send(a.key, route, body, once("k")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "in_progress") {
+		t.Errorf("the slow attempt: %d %s", w.Code, w.Body)
+	}
+	if w := f.send(a.key, route, body, once("k")); w.Code != http.StatusCreated || w.Header().Get("Idempotency-Replayed") != "true" {
+		t.Errorf("repeated: %d %s", w.Code, w.Body)
+	}
+	if w := f.send(a.key, route, body, once("other")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "exists") {
+		t.Errorf("another request for the same name: %d %s", w.Code, w.Body)
 	}
 }
 
