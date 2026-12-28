@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +18,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/storage"
 	"github.com/cert-herder/cert-herder/internal/vaultclient"
+	"github.com/cert-herder/cert-herder/internal/vaultlogin"
 )
 
 const (
@@ -402,16 +402,7 @@ func loginText(t domain.DeliveryTarget) string {
 }
 
 // errorText makes an error fit to store and show. Destinations already keep secrets out of their errors.
-func errorText(err error) string {
-	s := strings.TrimSuffix(err.Error(), ": "+port.ErrRejected.Error())
-	if strings.Contains(s, "-----BEGIN") {
-		return "the destination gave an error that cannot be shown"
-	}
-	if len(s) > maxErrorLen {
-		s = s[:maxErrorLen]
-	}
-	return strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "")
-}
+func errorText(err error) string { return vaultlogin.ErrorText(err) }
 
 // certificateNames returns the names in the certificate itself. Those of the managed certificate can have
 // changed since it was issued.
