@@ -731,9 +731,10 @@ func (q *Queries) RevokeAuthority(ctx context.Context, arg RevokeAuthorityParams
 	return result.RowsAffected()
 }
 
-const revokeIssued = `-- name: RevokeIssued :execrows
+const revokeIssued = `-- name: RevokeIssued :one
 UPDATE ca_issued SET revoked_at = ?1, revocation_reason = ?2
 WHERE tenant_id = ?3 AND authority_id = ?4 AND serial = ?5 AND revoked_at IS NULL
+RETURNING fingerprint
 `
 
 type RevokeIssuedParams struct {
@@ -744,18 +745,17 @@ type RevokeIssuedParams struct {
 	Serial           string
 }
 
-func (q *Queries) RevokeIssued(ctx context.Context, arg RevokeIssuedParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, revokeIssued,
+func (q *Queries) RevokeIssued(ctx context.Context, arg RevokeIssuedParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, revokeIssued,
 		arg.RevokedAt,
 		arg.RevocationReason,
 		arg.TenantID,
 		arg.AuthorityID,
 		arg.Serial,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	var fingerprint string
+	err := row.Scan(&fingerprint)
+	return fingerprint, err
 }
 
 const storeCRL = `-- name: StoreCRL :exec

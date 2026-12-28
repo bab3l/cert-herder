@@ -175,6 +175,8 @@ CREATE TABLE certificate_versions (
     created_at TEXT NOT NULL,
     renew_check_at BIGINT,
     key_read_at BIGINT,
+    revoked_at BIGINT,
+    revocation_reason TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, certificate_id, sequence),
     FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE

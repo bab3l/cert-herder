@@ -11,7 +11,7 @@ import (
 )
 
 const getCertificateVersion = `-- name: GetCertificateVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2 AND id = ?3
 `
 
@@ -44,12 +44,14 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 		&i.CreatedAt,
 		&i.RenewCheckAt,
 		&i.KeyReadAt,
+		&i.RevokedAt,
+		&i.RevocationReason,
 	)
 	return i, err
 }
 
 const getLatestVersion = `-- name: GetLatestVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC LIMIT 1
 `
@@ -82,6 +84,8 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 		&i.CreatedAt,
 		&i.RenewCheckAt,
 		&i.KeyReadAt,
+		&i.RevokedAt,
+		&i.RevocationReason,
 	)
 	return i, err
 }
@@ -135,7 +139,7 @@ func (q *Queries) InsertCertificateVersion(ctx context.Context, arg InsertCertif
 }
 
 const listCertificateVersions = `-- name: ListCertificateVersions :many
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC
 `
@@ -174,6 +178,8 @@ func (q *Queries) ListCertificateVersions(ctx context.Context, arg ListCertifica
 			&i.CreatedAt,
 			&i.RenewCheckAt,
 			&i.KeyReadAt,
+			&i.RevokedAt,
+			&i.RevocationReason,
 		); err != nil {
 			return nil, err
 		}
@@ -219,6 +225,29 @@ func (q *Queries) ListVersionsWithoutFingerprint(ctx context.Context) ([]ListVer
 		return nil, err
 	}
 	return items, nil
+}
+
+const markVersionRevoked = `-- name: MarkVersionRevoked :exec
+UPDATE certificate_versions SET revoked_at = ?1, revocation_reason = ?2
+WHERE tenant_id = ?3 AND fingerprint = ?4 AND fingerprint <> '' AND revoked_at IS NULL
+`
+
+type MarkVersionRevokedParams struct {
+	RevokedAt        sql.NullInt64
+	RevocationReason string
+	TenantID         string
+	Fingerprint      string
+}
+
+// Keeps the time and reason of the first revocation.
+func (q *Queries) MarkVersionRevoked(ctx context.Context, arg MarkVersionRevokedParams) error {
+	_, err := q.db.ExecContext(ctx, markVersionRevoked,
+		arg.RevokedAt,
+		arg.RevocationReason,
+		arg.TenantID,
+		arg.Fingerprint,
+	)
+	return err
 }
 
 const nextVersionSequence = `-- name: NextVersionSequence :one

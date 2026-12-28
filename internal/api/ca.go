@@ -585,7 +585,10 @@ func (h *Handlers) revoke(c *call, cert *domain.Certificate, v *domain.Certifica
 	if err != nil {
 		return err
 	}
-	return signer.Revoke(c.Context(), v.LeafPEM, reason)
+	if err := signer.Revoke(c.Context(), v.LeafPEM, reason); err != nil {
+		return err
+	}
+	return c.store.MarkVersionRevoked(c.Context(), v.Fingerprint, reason, time.Now())
 }
 
 const maxSpread = 30 * 24 * 60 * 60

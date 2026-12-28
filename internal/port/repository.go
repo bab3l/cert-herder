@@ -74,6 +74,9 @@ type CertificateRepository interface {
 	GetLatestVersion(ctx context.Context, certificateID uuid.UUID) (*domain.CertificateVersion, error)
 	// GetVersionKey decrypts a version's private key. It returns nil if there is none.
 	GetVersionKey(ctx context.Context, certificateID, versionID uuid.UUID) ([]byte, error)
+	// MarkVersionRevoked is for versions whose CA was told to revoke them. [CARepository.RevokeIssued] does it too.
+	// It changes nothing if the version was marked before.
+	MarkVersionRevoked(ctx context.Context, fingerprint string, reason domain.RevocationReason, at time.Time) error
 	// RecordKeyRead remembers that the key of a version was given out.
 	RecordKeyRead(ctx context.Context, certificateID, versionID uuid.UUID, at time.Time) error
 	// Collections returns that of each certificate with a version, or only of the one with the given ID.

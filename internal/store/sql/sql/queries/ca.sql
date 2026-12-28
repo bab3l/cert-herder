@@ -56,9 +56,10 @@ ORDER BY i.created_at DESC, i.serial;
 -- name: FindIssued :many
 SELECT * FROM ca_issued WHERE tenant_id = sqlc.arg(tenant_id) AND serial = sqlc.arg(serial);
 
--- name: RevokeIssued :execrows
+-- name: RevokeIssued :one
 UPDATE ca_issued SET revoked_at = sqlc.arg(revoked_at), revocation_reason = sqlc.arg(revocation_reason)
-WHERE tenant_id = sqlc.arg(tenant_id) AND authority_id = sqlc.arg(authority_id) AND serial = sqlc.arg(serial) AND revoked_at IS NULL;
+WHERE tenant_id = sqlc.arg(tenant_id) AND authority_id = sqlc.arg(authority_id) AND serial = sqlc.arg(serial) AND revoked_at IS NULL
+RETURNING fingerprint;
 
 -- name: RevokeAuthority :execrows
 UPDATE ca_authorities SET
