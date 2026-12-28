@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/cert-herder/cert-herder/internal/certtest"
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
@@ -88,5 +90,79 @@ func TestCompose_vaultPKIRevocation(t *testing.T) {
 	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"key_compromise"}`, http.StatusNoContent)
 	if got := f.get(path + "/versions/current"); got["revoked_at"] == nil || got["revocation_reason"] != "superseded" {
 		t.Errorf("the first revocation counts: %v", got)
+	}
+}
+
+func TestCompose_vaultPKIFaults(t *testing.T) {
+	type fault struct {
+		status  int
+		message string
+	}
+	for name, c := range map[string]struct {
+		faults map[string]fault // by the start of the path
+		down   bool
+		status int
+		want   string
+	}{
+		"down":          {down: true, status: http.StatusServiceUnavailable, want: "cannot be reached"},
+		"sealed":        {faults: map[string]fault{"": {503, "Vault is sealed"}}, status: http.StatusServiceUnavailable, want: "sealed"},
+		"sealed later":  {faults: map[string]fault{"pki/": {503, "Vault is sealed"}}, status: http.StatusServiceUnavailable, want: "sealed"},
+		"login refused": {faults: map[string]fault{"auth/": {400, "invalid role hush-role or secret hush-secret"}}, status: http.StatusBadGateway, want: "refused cert-herder's login"},
+		"busy":          {faults: map[string]fault{"pki/": {429, "quota exceeded"}}, status: http.StatusServiceUnavailable, want: "busy"},
+		"failing":       {faults: map[string]fault{"pki/": {500, "internal detail"}}, status: http.StatusBadGateway, want: "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var broken atomic.Bool
+			url := newVaultPKI(t, func(path string) (int, string) {
+				for prefix, f := range c.faults {
+					if broken.Load() && strings.HasPrefix(path, prefix) {
+						return f.status, f.message
+					}
+				}
+				return 0, ""
+			})
+			f := &caApp{composed: newComposed(t, nil, nil)}
+			f.admin = f.key(domain.DefaultTenant)
+			issuer := func(url string) string {
+				return `{"name":"` + uuid.NewString() + `","type":"vault_pki","config":{"address":"` + url + `","role":"web","auth":{"method":"approle","role_id":"hush-role"}},"secrets":{"secret_id":"hush-secret"}}`
+			}
+			good := f.post("/issuers", issuer(url))["id"].(string)
+			path := "/certificates/" + f.post("/certificates", `{"name":"v","domains":["v.test"],"issuer_id":"`+good+`"}`)["id"].(string)
+			f.do(f.admin, "POST", path+"/sign-csr", csrBody(t), http.StatusCreated)
+
+			// Another issuer has no login yet.
+			broken.Store(true)
+			if c.down {
+				url = "http://127.0.0.1:1"
+			}
+			bad := f.post("/issuers", issuer(url))["id"].(string)
+			f.do(f.admin, "PATCH", path, `{"issuer_id":"`+bad+`"}`, http.StatusOK)
+			for range 2 { // the second time without asking Vault, after some of these
+				for _, r := range [][3]string{
+					{"POST", path + "/sign-csr", csrBody(t)},
+					{"GET", "/issuers/" + bad + "/trust-bundle"},
+					{"POST", path + "/versions/current/revoke", `{"reason":"superseded"}`},
+				} {
+					e := f.do(f.admin, r[0], r[1], r[2], c.status)["error"].(map[string]any)
+					message := e["message"].(string)
+					if !strings.Contains(message, c.want) {
+						t.Errorf("%s: got %v, want %q", r[1], e, c.want)
+					}
+					for _, detail := range []string{"hush-role", "internal detail", "127.0.0.1"} {
+						if strings.Contains(message, detail) {
+							t.Errorf("%s: %q is only for the log", r[1], detail)
+						}
+					}
+				}
+			}
+			if got := f.get(path); got["status"] != "issued" || got["latest_version"].(map[string]any)["revoked_at"] != nil {
+				t.Errorf("changed by a failure: %v", got)
+			}
+			for _, secret := range []string{"hush-secret", "the-token"} {
+				if strings.Contains(f.logs.String()+f.seen.String(), secret) {
+					t.Errorf("%s was revealed", secret)
+				}
+			}
+		})
 	}
 }

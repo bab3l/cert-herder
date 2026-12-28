@@ -252,6 +252,20 @@ func TestCompose_signsCSR(t *testing.T) {
 	f.do(f.admin, "PATCH", "/consumers/"+consumer, `{"name_patterns":["*.other.test"]}`, http.StatusOK)
 	f.do(key, "POST", path+"/sign-csr", csrBody(t), http.StatusBadRequest)
 
+	// A profile sets the least strength of a key.
+	profile := f.post("/profiles", `{"name":"strong","usage":"both","key_type":"ec384","name_patterns":["**"]}`)["id"].(string)
+	f.do(f.admin, "PATCH", "/consumers/"+consumer, `{"name_patterns":["**"],"profile_ids":["`+profile+`"]}`, http.StatusOK)
+	f.do(f.admin, "PATCH", path, `{"profile_id":"`+profile+`"}`, http.StatusOK)
+	if out := f.do(key, "POST", path+"/sign-csr", csrBody(t), http.StatusBadRequest); !strings.Contains(out["error"].(map[string]any)["message"].(string), "weaker than ec384") {
+		t.Errorf("%v", out)
+	}
+	strong, _, err := crypto.GenerateCSR(&domain.Certificate{Domains: []string{"x.test"}}, "ec384")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = json.Marshal(map[string]string{"csr": string(strong)})
+	f.do(key, "POST", path+"/sign-csr", string(body), http.StatusCreated)
+
 	// From here on, cert-herder has the key.
 	f.do(f.admin, "PATCH", "/consumers/"+consumer, `{"name_patterns":["**"]}`, http.StatusOK)
 	before := f.waitFor(cert, latest.ID.String())
