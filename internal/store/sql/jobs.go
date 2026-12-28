@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -36,16 +37,15 @@ func (t *tenantStore) EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool
 
 func (t *tenantStore) enqueueIfNone(ctx context.Context, q *sqlcgen.Queries, j *domain.Job) (bool, error) {
 	now := time.Now().UTC()
-	id := uuid.New()
 	n, err := q.InsertJob(ctx, sqlcgen.InsertJobParams{
-		ID: id.String(), TenantID: t.tenant, Kind: string(j.Kind), SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID),
+		ID: newID(&j.ID), TenantID: t.tenant, Kind: string(j.Kind), SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID),
 		MaxAttempts: int64(j.MaxAttempts), RunAt: j.RunAt.UnixMilli(), RequestedBy: j.RequestedBy,
 		TraceParent: j.TraceParent, Baseline: j.Baseline, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
 	})
 	if err != nil || n == 0 {
 		return false, err
 	}
-	j.ID, j.TenantID, j.State, j.CreatedAt, j.UpdatedAt = id, t.id, domain.JobQueued, now, now
+	j.TenantID, j.State, j.CreatedAt, j.UpdatedAt = t.id, domain.JobQueued, now, now
 	return true, nil
 }
 
@@ -99,7 +99,15 @@ func (t *tenantStore) GetJob(ctx context.Context, id uuid.UUID) (*domain.Job, er
 }
 
 func (t *tenantStore) ListJobs(ctx context.Context, subjectID uuid.UUID) ([]domain.Job, error) {
-	rows, err := t.q.ListJobsForSubject(ctx, sqlcgen.ListJobsForSubjectParams{TenantID: t.tenant, SubjectID: subjectID.String()})
+	return t.listJobs(ctx, subjectID, 50)
+}
+
+func (t *tenantStore) ListAllJobs(ctx context.Context, subjectID uuid.UUID) ([]domain.Job, error) {
+	return t.listJobs(ctx, subjectID, math.MaxInt32)
+}
+
+func (t *tenantStore) listJobs(ctx context.Context, subjectID uuid.UUID, limit int64) ([]domain.Job, error) {
+	rows, err := t.q.ListJobsForSubject(ctx, sqlcgen.ListJobsForSubjectParams{TenantID: t.tenant, SubjectID: subjectID.String(), MaxRows: limit})
 	return convert(rows, err, jobFromRow)
 }
 

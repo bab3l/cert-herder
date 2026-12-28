@@ -24,8 +24,9 @@ type JobQueue interface {
 	// EnqueueJobIfNone stores j unless its subject and target have an unfinished job.
 	EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool, error)
 	GetJob(ctx context.Context, id uuid.UUID) (*domain.Job, error)
-	// ListJobs returns the jobs of a subject for every target.
+	// ListJobs returns the 50 newest jobs of a subject for every target.
 	ListJobs(ctx context.Context, subjectID uuid.UUID) ([]domain.Job, error)
+	ListAllJobs(ctx context.Context, subjectID uuid.UUID) ([]domain.Job, error)
 }
 
 // JobClaim says which job a worker wants, and until when it locks it.

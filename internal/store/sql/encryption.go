@@ -24,6 +24,8 @@ const (
 	labelIssuerSecrets      = "issuer-secrets"
 	labelDestinationSecrets = "destination-secrets"
 	labelCAKey              = "ca-key"
+	labelRequest            = "idempotent-request"
+	labelAnswer             = "idempotent-answer"
 )
 
 type secretColumn struct{ table, idColumn, column, label string }
@@ -37,6 +39,8 @@ var encryptedColumns = []secretColumn{
 	{"issuers", "id", "secrets", labelIssuerSecrets},
 	{"destinations", "id", "secrets", labelDestinationSecrets},
 	{"ca_authorities", "id", "private_key", labelCAKey},
+	{"idempotent_requests", "id", "request", labelRequest},
+	{"idempotent_requests", "id", "answer", labelAnswer},
 }
 
 // orphanedColumns are the same in what migration 007 set aside.

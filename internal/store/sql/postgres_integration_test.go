@@ -74,6 +74,10 @@ func TestIntegration_Postgres_Encryption(t *testing.T) {
 	checkEncryption(t, privateSchema(t), dialectPostgres)
 }
 
+func TestIntegration_Postgres_IdempotentRequests(t *testing.T) {
+	checkIdempotentRequests(t, privateSchema(t), dialectPostgres)
+}
+
 func TestIntegration_Postgres_MasterKeyRotation(t *testing.T) {
 	db := privateSchema(t)
 	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {

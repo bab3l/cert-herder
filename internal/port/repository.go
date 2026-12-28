@@ -31,6 +31,10 @@ var (
 	ErrCompromisedKey = errors.New("others may have this private key; make a new one")
 	// ErrInvalidCredential means the key is malformed, unknown, expired or revoked.
 	ErrInvalidCredential = errors.New("invalid API key")
+	// ErrRequestRunning means another attempt at a request has not ended.
+	ErrRequestRunning = errors.New("the first request with this Idempotency-Key is still running; repeat it in a moment")
+	// ErrOtherRequest means that the idempotency key belongs to another request.
+	ErrOtherRequest = errors.New("this Idempotency-Key was used for a different request")
 )
 
 // Stores gives access to data one tenant at a time.
@@ -54,6 +58,7 @@ type TenantStore interface {
 	CSRStore
 	ImportRepository
 	CredentialRepository
+	RequestRepository
 	InventoryRepository
 	DeliveryRepository
 	CARepository
@@ -205,10 +210,26 @@ type CredentialRepository interface {
 	// CreateCredential fills in the ID, key ID and creation time, and returns the key, which cannot
 	// be read again.
 	CreateCredential(ctx context.Context, c *domain.Credential) (key string, err error)
+	// CreateCredentialWithKey is the same for a key from package apikey.
+	CreateCredentialWithKey(ctx context.Context, c *domain.Credential, key string) error
 	ListCredentials(ctx context.Context) ([]domain.Credential, error)
 	// RevokeCredential returns [ErrNotFound] if the credential is already revoked.
 	RevokeCredential(ctx context.Context, id uuid.UUID) error
 	DeleteCredential(ctx context.Context, id uuid.UUID) error
+}
+
+// RequestRepository remembers the requests that have an idempotency key. What it stores is encrypted.
+type RequestRepository interface {
+	// ClaimRequest returns the answer if the request has one, and otherwise the right to work on it for
+	// [domain.RequestLease]. It returns [ErrRequestRunning] while another attempt has that right, and
+	// [ErrOtherRequest] if the key was used with another digest.
+	ClaimRequest(ctx context.Context, r domain.IdempotentRequest, now time.Time) (*domain.RequestClaim, error)
+	// AnswerRequest stores the answer for repeats. It returns [ErrNotFound] if another attempt took over.
+	AnswerRequest(ctx context.Context, c *domain.RequestClaim, a domain.StoredAnswer) error
+	// ReleaseRequest lets a repeat resume the request at once.
+	ReleaseRequest(ctx context.Context, c *domain.RequestClaim) error
+	// ForgetRequest is for a request that changed nothing.
+	ForgetRequest(ctx context.Context, c *domain.RequestClaim) error
 }
 
 // CredentialValidator finds out who is calling.
@@ -221,6 +242,7 @@ type CredentialValidator interface {
 type TenantRepository interface {
 	GetTenant(ctx context.Context, id domain.TenantID) (*domain.Tenant, error)
 	ListTenants(ctx context.Context) ([]domain.Tenant, error)
+	// CreateTenant fills in the time, and the ID if there is none.
 	CreateTenant(ctx context.Context, t *domain.Tenant) error
 }
 
@@ -237,6 +259,8 @@ type SystemRepository interface {
 	RepairAbandonedRenewals(ctx context.Context, staleBefore time.Time) (int64, error)
 	// ListRenewalCandidates leaves out, and logs, a certificate whose data cannot be read.
 	ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error)
+	// DeleteExpiredRequests deletes what [RequestRepository] need not remember any more.
+	DeleteExpiredRequests(ctx context.Context, now time.Time) (int64, error)
 	AllCertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
 	// CountDeliveries covers the current versions of certificates that have one.
 	CountDeliveries(ctx context.Context) ([]domain.DeliveryCount, error)

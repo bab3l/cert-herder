@@ -57,8 +57,9 @@ func (c *Credential) Validate(now time.Time) error {
 
 // Principal is an authenticated caller.
 type Principal struct {
-	TenantID   TenantID
-	Role       Role
-	ConsumerID *uuid.UUID // set only for RoleConsumer
-	Actor      string     // name used in the audit log
+	TenantID     TenantID
+	CredentialID uuid.UUID // the zero UUID for someone who logged in to the web interface
+	Role         Role
+	ConsumerID   *uuid.UUID // set only for RoleConsumer
+	Actor        string     // name used in the audit log
 }

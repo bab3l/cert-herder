@@ -173,6 +173,31 @@ func TestScheduler_removedProviderIsTriedOnce(t *testing.T) {
 	}
 }
 
+func TestScheduler_deletesOldIdempotencyKeys(t *testing.T) {
+	st, now := testStore(t), time.Now()
+	tenant := st.Tenant(domain.DefaultTenant)
+	credential := &domain.Credential{Name: "k", Role: domain.RoleAdmin, ExpiresAt: now.Add(time.Hour)}
+	if _, err := tenant.CreateCredential(t.Context(), credential); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(key string, at time.Time) *domain.RequestClaim {
+		t.Helper()
+		c, err := tenant.ClaimRequest(t.Context(), domain.IdempotentRequest{CredentialID: credential.ID, Key: key}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	yesterday := now.Add(-domain.RequestKept - time.Minute)
+	claim("old", yesterday)
+	claim("new", now.Add(-time.Hour))
+	(&Scheduler{Repo: st, Store: st, Jobs: st, Policy: Policy{DefaultLead: time.Hour, StaleAfter: time.Hour}}).tick(t.Context(), slog.Default(), clock.Real{})
+	// Seen from yesterday, the old one would not have expired.
+	if claim("old", yesterday.Add(time.Hour)).Resumed || !claim("new", now).Resumed {
+		t.Error("the wrong keys were deleted")
+	}
+}
+
 // A worker died while it issued. Nothing is due, so only the repair can end the status "renewing".
 func TestScheduler_repairsAbandonedWork(t *testing.T) {
 	st, now := testStore(t), time.Now()
