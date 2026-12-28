@@ -34,13 +34,15 @@ var notices = map[string]string{
 	"revoked":           "The API key was revoked and no longer works.",
 	"version-revoked":   "Revoked.",
 	"revoked-replacing": "Revoked. A new certificate is being requested.",
-	"signed":            "The request was signed. Download the certificate below.",
-	"ca-created":        "The CA was added.",
-	"ca-completed":      "The certificate was stored. The CA can be activated now.",
-	"activated":         "Activated. This CA signs from now on.",
-	"ca-revoked":        "The CA was revoked.",
-	"ca-deleted":        "The CA was deleted.",
-	"root-key-deleted":  "The root's key was deleted here.",
+	"revoked-not-replaced": "Revoked. No replacement was ordered, because a renewal from before was still running; " +
+		"nobody gets its result. Use “Issue again” in a moment.",
+	"signed":           "The request was signed. Download the certificate below.",
+	"ca-created":       "The CA was added.",
+	"ca-completed":     "The certificate was stored. The CA can be activated now.",
+	"activated":        "Activated. This CA signs from now on.",
+	"ca-revoked":       "The CA was revoked.",
+	"ca-deleted":       "The CA was deleted.",
+	"root-key-deleted": "The root's key was deleted here.",
 }
 
 func (c *call) page(title, section string) page {

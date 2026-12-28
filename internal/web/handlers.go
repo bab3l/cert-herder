@@ -109,6 +109,7 @@ func (h *Handlers) routes() []route {
 		{"GET", cert, apiauth.InventoryRead, certificatePage},
 		{"POST", cert, apiauth.CertificatesWrite, updateCertificate},
 		{"GET", cert + "/edit", apiauth.CertificatesWrite, editCertificatePage},
+		{"GET", cert + "/issue", apiauth.CertificatesWrite, issueAgainPage},
 		{"POST", cert + "/issue", apiauth.CertificatesWrite, issueCertificate},
 		{"POST", cert + "/deliver", apiauth.CertificatesWrite, deliverCertificate},
 		{"POST", cert + "/csr", apiauth.CertificatesWrite, createCSR},

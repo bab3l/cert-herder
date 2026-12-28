@@ -1,5 +1,7 @@
 package web
 
+import "strconv"
+
 templ reasonField(chosen string) {
 	<div class="field">
 		<label for="reason">Reason</label>
@@ -20,11 +22,37 @@ templ revocationFields(reason string, canReplace, replace bool) {
 	}
 }
 
+// revocationResult says what else a revocation did, and what it did not.
+templ revocationResult(v certificateView) {
+	if len(v.also) > 0 {
+		<p class="notice warning">Also revoked, because of the same private key: version { sequences(v.also) }.</p>
+	}
+	if len(v.stillValid) > 0 {
+		<div class="notice warning">
+			<p><strong>Programs still accept other versions of this certificate.</strong> If they must not be used either, revoke them too.</p>
+			<ul class="plain">
+				for _, o := range v.stillValid {
+					<li>
+						Version { strconv.FormatInt(o.Sequence, 10) }, until { formatTime(o.NotAfter) }
+						if v.revocable(o) {
+							{ " " }
+							<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + o.ID + "/revoke") }>Revoke version { strconv.FormatInt(o.Sequence, 10) }</a>
+						}
+					</li>
+				}
+			</ul>
+		</div>
+	}
+}
+
 templ signCSRView(v signView) {
 	@layout(v.page) {
 		<p class="crumb"><a href={ templ.SafeURL(v.cert.path()) }>{ v.cert.Name }</a></p>
 		<h1>{ v.Title }</h1>
 		@problem(v.Error)
+		if v.cert.revokedStatus() {
+			<p class="notice warning">This certificate is revoked. Signing a request reopens it: do it only if the device should be trusted again.</p>
+		}
 		<p>For a device or program that makes its own private key: it sends a certificate signing request (CSR), and the CA signs it. Only the public key of the request counts; the names and lifetime are those of this certificate and its profile.</p>
 		<p>The key needs at least 2048 bits if it is RSA. With a profile it must also be at least as strong as the profile's type of key: for ECDSA P-256, P-256 or stronger, Ed25519, or RSA with 3072 bits; for P-384, P-384 or P-521, or RSA with 7680 bits.</p>
 		<p>cert-herder does not get the private key, so it cannot renew the result. Send a new request in time.</p>

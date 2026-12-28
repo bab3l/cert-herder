@@ -58,6 +58,7 @@ type current struct {
 }
 
 type certificateView struct {
+	also, stillValid []version // after a revocation
 	page
 	certificate
 	choices
@@ -107,6 +108,7 @@ func certificatePage(c *call) error {
 		}
 		v.current = describe(full)
 	}
+	v.also, v.stillValid = c.revocationResult(v.versions)
 	jobs, err := get[[]job](c, base+"/jobs")
 	if err != nil {
 		return err
@@ -491,7 +493,13 @@ func issueCertificate(c *call) error {
 		return err
 	}
 	action := "/renew"
-	if len(versions) == 0 {
+	switch {
+	case cert.revokedStatus(): // renewing is refused
+		if c.PostFormValue("confirm") == "" {
+			return c.issueAgain(http.StatusBadRequest, cert, "Tick the box to confirm.")
+		}
+		action = "/issue"
+	case len(versions) == 0:
 		action = "/issue"
 	}
 	if err := c.api(http.MethodPost, "/certificates/"+cert.ID+action, nil, nil); err != nil {

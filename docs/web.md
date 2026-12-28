@@ -21,7 +21,8 @@ default tenant.
   (once, with a password) and deleting it are confirmed on a page of their own; where something would be lost, a
   second box says what. Only administrators can do these. See [internal-ca.md](internal-ca.md).
 - A certificate from your own CA can be **revoked** for a reason, version by version, and you can have a **CSR** of
-  a device with its own key signed (paste it or upload it).
+  a device with its own key signed (paste it or upload it). After a revocation the page shows what was revoked with it
+  and which other versions are still valid. A revoked certificate is not renewed; **Issue again** reopens it.
 - **Private key**, **PEM bundle with key** and **PFX file** on a certificate's page ask for confirmation and are
   recorded in the **Audit log**. A PFX file is protected by a password that you choose (12 characters or more,
   entered twice); it is not stored. Use the legacy format only for software that cannot read the modern one,

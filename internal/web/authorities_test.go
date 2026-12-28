@@ -363,3 +363,50 @@ func TestRevoke_caUnavailable(t *testing.T) {
 	s.contains(page, "Vault cannot be reached", `role="alert"`)
 	s.lacks(page, "connection refused", vaultToken)
 }
+
+func TestCA_revokedAndReissued(t *testing.T) {
+	s := newSite(t)
+	page, issuer := s.builtin("home")
+	add := page + "/authorities"
+	s.post(http.StatusSeeOther, add, "method", "generate", "common_name", "Home CA", "activate", "on")
+	s.contains(s.post(http.StatusConflict, add, "method", "generate", "common_name", "Home CA").Body.String(),
+		"Another CA has the same subject", "the name of the CA")
+	cert := s.idIn(s.post(http.StatusSeeOther, "/web/certificates", "name", "printer", "domains", "printer.home.test", "source", "issuer:"+issuer))
+	path := "/web/certificates/" + cert
+	first, second := s.sign(issuer, cert, "printer.home.test"), s.sign(issuer, cert, "printer.home.test")
+
+	// The older one stays valid, and the page says so.
+	w := s.post(http.StatusSeeOther, path+"/versions/"+second+"/revoke", "confirm", "yes", "reason", "superseded")
+	after := s.get(w.Header().Get("Location"))
+	s.contains(after, "Programs still accept other versions", "Revoke version 1", path+"/versions/"+first+"/revoke",
+		"do not install these files", `href="`+path+`/issue"`, "Issue again")
+	s.lacks(after, "Renew now")
+	s.contains(s.get(path+"/sign-csr"), "Signing a request reopens it")
+	s.contains(s.get(path+"/issue"), "reopens the certificate", `name="confirm"`)
+	s.contains(s.post(http.StatusBadRequest, path+"/issue").Body.String(), "Tick the box")
+	s.post(http.StatusSeeOther, path+"/issue", "confirm", "yes")
+
+	ca := s.casOf(issuer)[0]
+	s.contains(s.get(add+"/"+ca.ID+"/revoke"), "unless another CA of this issuer has the same root", "With a shared root")
+	s.post(http.StatusSeeOther, add+"/"+ca.ID+"/revoke", "confirm", "yes", "reason", "key_compromise")
+	view := s.get(page)
+	s.contains(view, "There is no CA left to trust")
+	s.lacks(view, page+"/trust-bundle")
+	s.contains(s.send(httptest.NewRequest(http.MethodGet, page+"/trust-bundle", nil)).Body.String(), "There is no CA left to trust")
+}
+
+func TestCA_deleteImported(t *testing.T) {
+	s := newSite(t)
+	page, issuer := s.builtin("work")
+	rootKey, _ := newKey(t)
+	root, rootPEM := signCA(t, "Old Root", 1, rootKey.Public(), nil, rootKey)
+	key, keyPEM := newKey(t)
+	_, issuing := signCA(t, "Old CA", 0, key.Public(), root, rootKey)
+	s.post(http.StatusSeeOther, page+"/authorities", "method", "import", "certificate_pem", string(issuing)+string(rootPEM), "private_key_pem", string(keyPEM))
+	remove := page + "/authorities/" + s.casOf(issuer)[0].ID + "/delete"
+
+	// Only the API knows that it was imported.
+	s.lacks(s.get(remove), `name="force"`)
+	s.contains(s.post(http.StatusConflict, remove, "confirm", "yes").Body.String(), "was imported", `name="force"`)
+	s.post(http.StatusSeeOther, remove, "confirm", "yes", "force", "yes")
+}
