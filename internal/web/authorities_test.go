@@ -439,4 +439,8 @@ func TestRevoke_notConfirmed(t *testing.T) {
 	s.contains(after, "Revocation not finished", "Revocation not confirmed", "Repeat the revocation", "do not install these files")
 	s.lacks(after, "This version is revoked", "Revoke this version")
 	s.contains(s.get(revoke+"?reason=superseded"), "Repeating it is safe", `value="superseded" selected`)
+	s.contains(s.get("/"), "Revocation not finished", "programs still accept a version")
+	s.contains(s.get("/?state=unconfirmed"), path)
+	s.must(s.data.MarkVersionRevoked(t.Context(), v.Fingerprint, domain.RevokedSuperseded, time.Now()))
+	s.lacks(s.get("/"), "programs still accept a version")
 }

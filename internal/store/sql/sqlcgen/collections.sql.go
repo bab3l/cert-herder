@@ -14,7 +14,9 @@ const certificateCollections = `-- name: CertificateCollections :many
 SELECT c.id AS certificate_id, cur.key_read_at,
        cur.delivered_at,
        CAST(COALESCE(old.not_after, '') AS TEXT) AS collected_not_after,
-       CAST(COALESCE(newer.created_at, '') AS TEXT) AS uncollected_since
+       CAST(COALESCE(newer.created_at, '') AS TEXT) AS uncollected_since,
+       CAST(COALESCE((SELECT MAX(p.not_after) FROM certificate_versions p
+           WHERE p.tenant_id = c.tenant_id AND p.certificate_id = c.id AND p.revocation_pending = 1), '') AS TEXT) AS revocation_pending_until
 FROM certificates c
 INNER JOIN certificate_versions cur ON cur.tenant_id = c.tenant_id AND cur.certificate_id = c.id
     AND cur.sequence = (SELECT MAX(m.sequence) FROM certificate_versions m WHERE m.tenant_id = c.tenant_id AND m.certificate_id = c.id)
@@ -37,11 +39,12 @@ type CertificateCollectionsParams struct {
 }
 
 type CertificateCollectionsRow struct {
-	CertificateID     string
-	KeyReadAt         sql.NullInt64
-	DeliveredAt       sql.NullInt64
-	CollectedNotAfter string
-	UncollectedSince  string
+	CertificateID          string
+	KeyReadAt              sql.NullInt64
+	DeliveredAt            sql.NullInt64
+	CollectedNotAfter      string
+	UncollectedSince       string
+	RevocationPendingUntil string
 }
 
 // For each certificate with a version: when the current one was collected, and, if it was not but an older one
@@ -61,6 +64,7 @@ func (q *Queries) CertificateCollections(ctx context.Context, arg CertificateCol
 			&i.DeliveredAt,
 			&i.CollectedNotAfter,
 			&i.UncollectedSince,
+			&i.RevocationPendingUntil,
 		); err != nil {
 			return nil, err
 		}

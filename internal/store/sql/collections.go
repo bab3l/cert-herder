@@ -33,6 +33,10 @@ func (t *tenantStore) Collections(ctx context.Context, id *uuid.UUID) (map[uuid.
 			since, expires := p.time(r.UncollectedSince), p.time(r.CollectedNotAfter)
 			c.UncollectedSince, c.CollectedExpiresAt = &since, &expires
 		}
+		if r.RevocationPendingUntil != "" {
+			until := p.time(r.RevocationPendingUntil)
+			c.RevocationPendingUntil = &until
+		}
 		if p.err != nil {
 			return nil, p.named("certificate", r.CertificateID)
 		}

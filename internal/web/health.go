@@ -127,7 +127,10 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 			add(issueExpiring, l, "Expires %s. %s", distance(o.NotAfter, now), h.renewal)
 		}
 	}
-	if revoked {
+	if until := o.RevocationPendingUntil; until != nil && now.Before(*until) {
+		add(issueUnconfirmed, bad, "A revocation was asked for, but the CA has not confirmed it, so programs still accept a version that should be "+
+			"revoked, until %s. Repeat the revocation.", formatTime(*until))
+	} else if revoked {
 		add(issueRevoked, bad, "The current version was revoked, and it is not renewed. Issue it again to get a new one.")
 	}
 	if issued && retired && !revoked && !now.Before(o.NotAfter) {
@@ -166,13 +169,6 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 	}
 	slices.SortStableFunc(h.issues, func(a, b issue) int { return int(b.level) - int(a.level) })
 	return h
-}
-
-// unconfirmed says that the current version is not safely revoked: the CA has not confirmed it.
-func (h *health) unconfirmed() {
-	h.issues = slices.DeleteFunc(h.issues, func(i issue) bool { return i.kind == issueRevoked })
-	h.issues = slices.Insert(h.issues, 0, issue{kind: issueUnconfirmed, level: bad, text: "A revocation was asked for, but the CA has not confirmed it, " +
-		"so programs still accept the current version. Repeat the revocation."})
 }
 
 // delivering reports whether the current version is on its way to a destination, so that it is too early to say

@@ -56,8 +56,15 @@ func TestAssess(t *testing.T) {
 			left(o, 20*day)
 			o.Failures, o.JobError, o.NextAttemptAt = 2, "CA is down", at(3*time.Hour)
 		}, "Issuing failed", bad, issueFailed + " " + issueExpiring, "after 2 failures"},
-		"exposed": {func(o *domain.CertificateOverview) { o.KeyExposed = true }, "Key exposed", warning, issueExposed, ""},
-		"never":   {func(o *domain.CertificateOverview) { o.VersionID = uuid.Nil; o.NotAfter = time.Time{} }, "Not issued", neutral, issueWaiting, "once a certificate has been issued"},
+		"revoked": {func(o *domain.CertificateOverview) { o.Status = domain.StatusRevoked }, "Revoked", bad, issueRevoked, "revoked"},
+		"revocation unfinished": {func(o *domain.CertificateOverview) {
+			o.Status = domain.StatusRevoked
+			o.RevocationPendingUntil = at(day)
+		}, "Revocation not finished", bad, issueUnconfirmed, "revoked"},
+		"of an older version": {func(o *domain.CertificateOverview) { o.RevocationPendingUntil = at(day) }, "Revocation not finished", bad, issueUnconfirmed, ""},
+		"until it expired":    {func(o *domain.CertificateOverview) { o.RevocationPendingUntil = at(-day) }, "Valid", good, "", ""},
+		"exposed":             {func(o *domain.CertificateOverview) { o.KeyExposed = true }, "Key exposed", warning, issueExposed, ""},
+		"never":               {func(o *domain.CertificateOverview) { o.VersionID = uuid.Nil; o.NotAfter = time.Time{} }, "Not issued", neutral, issueWaiting, "once a certificate has been issued"},
 		"undelivered": {func(o *domain.CertificateOverview) {
 			o.Undelivered = []domain.Undelivered{{DestinationID: vault, State: domain.DeliveryPending}}
 		}, "Being delivered", neutral, issueWaiting, ""},

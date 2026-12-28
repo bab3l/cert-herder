@@ -34,6 +34,9 @@ type Collection struct {
 	UncollectedSince *time.Time
 	// CollectedExpiresAt is when the last collected version expires, if UncollectedSince is set.
 	CollectedExpiresAt *time.Time
+	// RevocationPendingUntil is set if the CA has not confirmed the revocation of a version. It is when the last
+	// such version expires, until when programs accept it.
+	RevocationPendingUntil *time.Time
 }
 
 // UncollectedCount sums up the certificates that have an UncollectedSince, over all tenants.

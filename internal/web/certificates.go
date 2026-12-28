@@ -133,9 +133,6 @@ func certificatePage(c *call) error {
 	if v.health, err = c.judge(cert.ID, v.destinations); err != nil {
 		return err
 	}
-	if v.current != nil && v.current.RevocationPending {
-		v.health.unconfirmed()
-	}
 	return c.render(http.StatusOK, certificateDetails(v))
 }
 
