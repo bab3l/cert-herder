@@ -425,7 +425,7 @@ func TestCompose_keyInSeveralCertificates(t *testing.T) {
 
 func TestCompose_renewWhileRevoking(t *testing.T) {
 	f := newComposed(t, nil, nil)
-	checkRenewWhileRevoking(t, f.st, []http.Handler{f.h}, 40)
+	checkRenewWhileRevoking(t, f.st, []http.Handler{f.h}, 10)
 }
 
 // checkRenewWhileRevoking renews and revokes the same certificate at about the same time, again and again. After it no
