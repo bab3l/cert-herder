@@ -1,6 +1,10 @@
 package domain
 
-import "github.com/google/uuid"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // CertificateOverview is a certificate as a list shows it: where it stands, without the details.
 type CertificateOverview struct {
@@ -17,6 +21,26 @@ type CertificateOverview struct {
 	JobError string
 	// Undelivered lists the destinations that do not have the current version.
 	Undelivered []Undelivered
+	Collection
+}
+
+// Collection says whether somebody has the current version. A version is collected when its private key is
+// downloaded, or when it is delivered to a destination.
+type Collection struct {
+	// CollectedAt is when the current version was last collected, if it was.
+	CollectedAt *time.Time
+	// UncollectedSince is set if the current version has a key, was not collected, and replaces one that was:
+	// whatever uses that one still has it. It is when the first version after that one was stored.
+	UncollectedSince *time.Time
+	// CollectedExpiresAt is when the last collected version expires, if UncollectedSince is set.
+	CollectedExpiresAt *time.Time
+}
+
+// UncollectedCount sums up the certificates that have an UncollectedSince, over all tenants.
+type UncollectedCount struct {
+	Total int64
+	// FirstExpiry is the earliest CollectedExpiresAt, zero without any.
+	FirstExpiry time.Time
 }
 
 // Undelivered is a destination that does not have a certificate's current version as it should.

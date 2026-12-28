@@ -63,6 +63,13 @@ func (t *tenantStore) CertificateOverviews(ctx context.Context, id *uuid.UUID) (
 	if err != nil {
 		return nil, err
 	}
+	collections, err := t.Collections(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i].Collection = collections[list[i].CertificateID]
+	}
 	var p reader
 	for _, d := range deliveries {
 		if o := byID[d.CertificateID]; o != nil {

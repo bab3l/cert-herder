@@ -7,6 +7,9 @@ groups:
         for: 1h
       - alert: CertificateNeedsAttention # nobody else will renew it
         expr: max by (expires_in) (cert_herder_certificates_by_expiry{renewal="manual", expires_in=~"expired|0-1d|1-7d|7-14d"}) > 0
+      - alert: CertificateNotCollected # whoever uses the old version must fetch the new one before it expires
+        expr: min(cert_herder_uncollected_min_remaining_seconds) < 14 * 86400
+        for: 1h
       - alert: OrdersFail # several within 6 hours
         expr: sum by (kind) (increase(cert_herder_issuance_duration_seconds_count{result="failed"}[6h])) > 2
       - alert: JobFailedForGood # within the last hour

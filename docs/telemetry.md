@@ -61,6 +61,8 @@ These are read from the database, at most every 10 seconds, and **every replica 
 |---|---|---|
 | `cert_herder_certificates` | `provider_kind`, `status`, `acme_provider`, `challenge_type` | Certificates |
 | `cert_herder_certificates_by_expiry` | `expires_in`, `renewal` | Current versions by time left: `expired`, `0-1d`, `1-7d`, `7-14d`, `14-30d`, `30-90d`, `90d+`. Empty ranges are missing. `renewal` is `automatic` if the service will renew it, otherwise `manual` |
+| `cert_herder_certificates_uncollected` | | Certificates whose current version has a key that nobody has downloaded and no destination has received, although an older version was [collected](monitoring-checks.md#renewed-but-not-collected) |
+| `cert_herder_uncollected_min_remaining_seconds` | | Time until the first of those older versions expires; negative once it has. Missing without any |
 | `cert_herder_next_expiry_timestamp_seconds` | `renewal` | When the next certificate that is still valid expires |
 | `cert_herder_acme_in_renewal_window` | | Due for renewal and not being renewed now |
 | `cert_herder_jobs` | `kind`, `state` | Stored jobs |
@@ -86,7 +88,7 @@ Over OTLP the names have dots and no unit, such as `cert_herder.job.duration`.
 ### Suggested alerts
 
 [alerts.yaml](alerts.yaml) has rules for Prometheus: certificates that were not renewed or that somebody must
-replace, failing orders, jobs that failed for good, a stuck queue, refused logins, deliveries that do not
+replace, renewed certificates that nobody has collected, failing orders, jobs that failed for good, a stuck queue, refused logins, deliveries that do not
 succeed, and missing numbers. `promtool test rules docs/alerts_test.yaml` tests them.
 
 Certificates that live only for a few days are always in the first ranges; leave these out of the first rule if

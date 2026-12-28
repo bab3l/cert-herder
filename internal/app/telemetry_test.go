@@ -259,6 +259,14 @@ func TestTelemetry_noSecrets(t *testing.T) {
 	version := latestVersion(t, f.st, domain.DefaultTenant, cert)
 	w := get("GET", "/api/v1/certificates/"+cert+"/versions/"+version.ID.String()+"/private-key", "", apiKey)
 	secretLines("private key", w)
+	pfxURL := "/api/v1/certificates/" + cert + "/versions/current/pfx"
+	secrets["download password"], secrets["short password"] = "download-password-1", "short-pw-1"
+	if w := get("POST", pfxURL, `{"password":"download-password-1"}`, apiKey); w.Code != http.StatusOK {
+		t.Fatalf("PFX: %d %s", w.Code, w.Body)
+	}
+	if w := get("POST", pfxURL, `{"password":"short-pw-1"}`, apiKey); w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "short-pw-1") {
+		t.Fatalf("short PFX password: %d %s", w.Code, w.Body)
+	}
 
 	// Upload, for a destination that refuses the login.
 	manual := id(f.do(key, "POST", "/certificates", `{"name":"manual","provider_kind":"manual","domains":["manual.test"],"destination_ids":["`+bad+`"]}`, http.StatusCreated))
