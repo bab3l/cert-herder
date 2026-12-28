@@ -60,7 +60,7 @@ These are read from the database, at most every 10 seconds, and **every replica 
 | Metric | Labels | Meaning |
 |---|---|---|
 | `cert_herder_certificates` | `provider_kind`, `status`, `acme_provider`, `challenge_type` | Certificates |
-| `cert_herder_certificates_by_expiry` | `expires_in`, `renewal` | Current versions by time left: `expired`, `0-1d`, `1-7d`, `7-14d`, `14-30d`, `30-90d`, `90d+`. Empty ranges are missing. `renewal` is `automatic` if the service will renew it, otherwise `manual` |
+| `cert_herder_certificates_by_expiry` | `expires_in`, `renewal` | Current versions by time left: `expired`, `0-1d`, `1-7d`, `7-14d`, `14-30d`, `30-90d`, `90d+`. Empty ranges are missing. `renewal` is `automatic` if the service will renew it, otherwise `manual`, such as for a version signed for a CSR |
 | `cert_herder_certificates_uncollected` | | Certificates whose current version has a key that nobody has downloaded and no destination has received, although an older version was [collected](monitoring-checks.md#renewed-but-not-collected) |
 | `cert_herder_uncollected_min_remaining_seconds` | | Time until the first of those older versions expires; negative once it has. Missing without any |
 | `cert_herder_next_expiry_timestamp_seconds` | `renewal` | When the next certificate that is still valid expires |
@@ -69,6 +69,9 @@ These are read from the database, at most every 10 seconds, and **every replica 
 | `cert_herder_jobs_due` | `kind` | Could run, but were not started yet. Includes deliveries that wait for a server that is down |
 | `cert_herder_jobs_oldest_due_age_seconds` | `kind` | How long the oldest of these has waited; 0 without any |
 | `cert_herder_deliveries` | `state` | Current versions at their destinations |
+| `cert_herder_ca_expiry_timestamp_seconds` | `authority_id`, `role`, `state` | When a CA of a [built-in issuer](internal-ca.md) expires. `role` is `issuing` or `root` |
+| `cert_herder_ca_certificates_signed` | the same | Certificates that it signed, including expired ones |
+| `cert_herder_ca_crl_expiry_timestamp_seconds` | the same | When its latest CRL expires. Missing if the CA expired or its key was deleted |
 
 These count what one process did since it started. Use `sum` over replicas. Each of the durations is a
 histogram, with `_count`, `_sum` and `_bucket`.
@@ -89,7 +92,7 @@ Over OTLP the names have dots and no unit, such as `cert_herder.job.duration`.
 
 [alerts.yaml](alerts.yaml) has rules for Prometheus: certificates that were not renewed or that somebody must
 replace, renewed certificates that nobody has collected, failing orders, jobs that failed for good, a stuck queue, refused logins, deliveries that do not
-succeed, and missing numbers. `promtool test rules docs/alerts_test.yaml` tests them.
+succeed, CAs that expire soon, CRLs that are not renewed, and missing numbers. `promtool test rules docs/alerts_test.yaml` tests them.
 
 Certificates that live only for a few days are always in the first ranges; leave these out of the first rule if
 you have any. An expired certificate that is no longer used alerts until it is deleted from cert-herder.

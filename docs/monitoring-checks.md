@@ -1,8 +1,8 @@
 # Client certificates for monitoring checks
 
 A site or API can require a client certificate (mutual TLS), so that only your monitoring may call it.
-cert-herder makes and renews those certificates from an internal CA (the built-in CA or
-[Vault PKI](vault.md)). It does not log in to Icinga, Datadog or New Relic: somebody, or a
+cert-herder makes and renews those certificates from an internal CA (the
+[built-in CA](internal-ca.md) or [Vault PKI](vault.md)). It does not log in to Icinga, Datadog or New Relic: somebody, or a
 [script](#fetching-on-a-host), installs each renewed certificate there.
 
 ## Setting up
@@ -208,8 +208,8 @@ a [private location needs that CA](https://docs.datadoghq.com/synthetics/platfor
 in `/etc/datadog/certs`. Do not use "Ignore server certificate error" to get around it.
 
 Not confirmed in Datadog's documentation: whether it accepts an encrypted key, and whether it sends
-intermediate certificates from the `.crt` file. Give the site the intermediate CA (the trust bundle has it)
-and check a test run after the first upload.
+intermediate certificates from the `.crt` file. If it does not, give the site the intermediate CA too:
+the certificates after the first in `client.crt`. The built-in CA's trust bundle has only roots. Check a test run after the first upload.
 
 ## New Relic
 
@@ -251,7 +251,7 @@ its name.
 
     curl -fsS -H @api-key.header -o client-ca.pem "$CERT_HERDER_URL/api/v1/issuers/$ISSUER_ID/trust-bundle"
 
-It changes when the CA is rotated; fetch it again then.
+It changes when the CA is [rotated](internal-ca.md#rotation); fetch it again before the new CA is activated.
 
 The examples below were tested with certificates from a root and an intermediate CA: the named client got in,
 another client of the same CA and a request without certificate did not (Traefik differs, see there).

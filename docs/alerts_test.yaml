@@ -76,6 +76,18 @@ tests:
     alert_rule_test:
       - {eval_time: 60m, alertname: DeliveriesNotDone, exp_alerts: []}
       - {eval_time: 80m, alertname: DeliveriesNotDone, exp_alerts: [{exp_labels: {state: failed}}]}
+  - name: CAs # the clock starts at 0
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_ca_expiry_timestamp_seconds{authority_id="a",role="issuing",state="active"}', values: '7783200x400'} # 90 days and 2 hours
+      - {series: 'cert_herder_ca_expiry_timestamp_seconds{authority_id="b",role="issuing",state="retired"}', values: '86400x400'}
+      - {series: 'cert_herder_ca_crl_expiry_timestamp_seconds{authority_id="a",role="issuing",state="active"}', values: '439200x240 604800x160'} # 5 days and 2 hours, then renewed
+    alert_rule_test:
+      - {eval_time: 170m, alertname: CAExpiresSoon, exp_alerts: []}
+      - {eval_time: 190m, alertname: CAExpiresSoon, exp_alerts: [{exp_labels: {authority_id: a}}]}
+      - {eval_time: 170m, alertname: CRLNotRenewed, exp_alerts: []}
+      - {eval_time: 190m, alertname: CRLNotRenewed, exp_alerts: [{exp_labels: {authority_id: a}}]}
+      - {eval_time: 250m, alertname: CRLNotRenewed, exp_alerts: []}
   - name: NoNumbers
     interval: 1m
     input_series:

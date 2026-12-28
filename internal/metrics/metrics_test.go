@@ -71,6 +71,20 @@ func TestObserve(t *testing.T) {
 	}
 	must(st.EnqueueJob(t.Context(), &domain.Job{Kind: domain.JobCertRenew, SubjectID: uuid.New(), RunAt: time.Now().Add(-time.Hour), MaxAttempts: 3}))
 
+	issuer := &domain.Issuer{Name: "ca", Type: domain.IssuerBuiltin, Config: []byte("{}")}
+	must(st.CreateIssuer(t.Context(), issuer))
+	ca := &domain.Authority{
+		ID: uuid.UUID{15: 1}, IssuerID: issuer.ID, State: domain.AuthorityReady, PublicKeyHash: "h", PrivateKeyPEM: []byte("k"), CRLID: "x",
+		NotAfter: time.Unix(4e9, 0),
+	}
+	must(st.CreateAuthorities(t.Context(), []*domain.Authority{ca}, nil))
+	must(st.ActivateAuthority(t.Context(), issuer.ID, ca.ID, time.Now()))
+	must(st.RecordIssued(t.Context(), &domain.IssuedCertificate{AuthorityID: ca.ID, Serial: "1"}))
+	_, err = st.PublishCRL(t.Context(), ca.ID, time.Now(), func(int64, []domain.IssuedCertificate) (*domain.SignedCRL, error) {
+		return &domain.SignedCRL{DER: []byte("d"), Number: 1, NextUpdate: time.Unix(3e9, 0)}, nil
+	})
+	must(err)
+
 	// A login under way is stored like a failed job, but must not look like one.
 	_, err = db.Exec("INSERT INTO jobs (id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_until, requested_by, created_at, updated_at) VALUES ('x', ?, 'delivery.login_attempt', 's', 'failed', 1, 1, 0, 0, '', 0, 0)", string(domain.DefaultTenant))
 	must(err)
@@ -97,6 +111,9 @@ func TestObserve(t *testing.T) {
 		`cert_herder_jobs{kind="cert.renew",state="queued"} 1`,
 		`cert_herder_jobs{kind="cert.issue",state="failed"} 0`, `cert_herder_destination_login_refusals_total{target="vault"} 0`,
 		`cert_herder_jobs_due{kind="cert.renew"} 1`, `cert_herder_jobs_due{kind="cert.issue"} 0`,
+		`cert_herder_ca_expiry_timestamp_seconds{authority_id="00000000-0000-0000-0000-000000000001",role="issuing",state="active"} 4e+09`,
+		`cert_herder_ca_certificates_signed{authority_id="00000000-0000-0000-0000-000000000001",role="issuing",state="active"} 1`,
+		`cert_herder_ca_crl_expiry_timestamp_seconds{authority_id="00000000-0000-0000-0000-000000000001",role="issuing",state="active"} 3e+09`,
 		`cert_herder_jobs_oldest_due_age_seconds{kind="cert.renew"} 3600.`, `cert_herder_jobs_oldest_due_age_seconds{kind="cert.issue"} 0`,
 	} {
 		if !strings.Contains(got, "\n"+want) {
