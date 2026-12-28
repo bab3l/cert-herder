@@ -914,7 +914,8 @@ paths:
       description: |
         For certificates from an internal CA. Without `replace`, revoking the newest version gives the certificate the status
         `revoked`, its waiting jobs are cancelled, and it is not renewed any more until an operator issues it again.
-        After `key_compromise` the other versions with the same key are revoked too. If a renewal is running, `replace` gives
+        After `key_compromise` everything of the tenant with the same key is revoked too. If a CA fails or refuses, the revocation
+        stays recorded and the version has `revocation_pending`; repeat the request. If a renewal is running, `replace` gives
         409 (`in_progress`) after the revocation; repeat it then.
       security:
         - ApiKeyAuth: []
@@ -936,7 +937,10 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Revoked"}
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: Invalid, or refused by the CA
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotRevoked"}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -944,7 +948,10 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: A renewal is running, so nothing was ordered in its place
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotRevoked"}
         "408":
           $ref: "#/components/responses/Timeout"
         "413":
@@ -952,9 +959,15 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
         "502":
-          $ref: "#/components/responses/CAFailed"
+          description: The CA failed (`ca_failed`)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotRevoked"}
         "503":
-          $ref: "#/components/responses/CAUnavailable"
+          description: The CA cannot be reached (`ca_unavailable`)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotRevoked"}
 
   /api/v1/certificates/{id}/sign-csr:
     parameters:
@@ -1948,7 +1961,8 @@ paths:
       summary: Revoke a certificate by its serial number
       operationId: revokeSerial
       description: |
-        Also works after the certificate was deleted here. The new CRL is published at once.
+        Also works after the certificate was deleted here. The new CRL is published at once. After `key_compromise`
+        everything of the tenant with the same key is revoked too.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1962,7 +1976,14 @@ paths:
           description: OK
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/IssuedCertificate"}
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/IssuedCertificate"
+                  - type: object
+                    required: [certificates, other_serials]
+                    properties:
+                      certificates: {type: array, items: {$ref: "#/components/schemas/AffectedCertificate"}}
+                      other_serials: {type: array, items: {type: string}, description: Other revoked certificates that have no version here any more}
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1977,6 +1998,16 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "500":
           $ref: "#/components/responses/ServerError"
+        "502":
+          description: Another certificate with the key could not be revoked
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotRevoked"}
+        "503":
+          description: Another certificate with the key could not be revoked now
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotRevoked"}
 
   /api/v1/issuers/{id}/renew-certificates:
     parameters:
@@ -2898,6 +2929,7 @@ components:
         chain_pem: {type: string, description: "Only when getting one version"}
         created_at: {type: string, format: date-time}
         revoked_at: {type: string, format: date-time, description: "When it was revoked through cert-herder. Absent if it was not"}
+        revocation_pending: {type: boolean, description: "A revocation was asked for that the CA has not confirmed, so programs still accept the version"}
         revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
 
     ImportInput:
@@ -3163,11 +3195,33 @@ components:
 
     Revoked:
       type: object
-      required: [revoked, still_valid]
+      required: [revoked, still_valid, other_certificates, other_serials]
       properties:
         revoked: {type: array, items: {type: string, format: uuid}, description: "Versions that this request revoked, the requested one first"}
-        still_valid: {type: array, items: {type: string, format: uuid}, description: Other versions of the certificate that programs still accept}
+        still_valid: {type: array, items: {type: string, format: uuid}, description: Versions of the certificate that programs still accept}
+        other_certificates: {type: array, items: {$ref: "#/components/schemas/AffectedCertificate"}, description: "After key_compromise, other certificates with the same key"}
+        other_serials: {type: array, items: {type: string}, description: Revoked certificates that have no version here any more}
         job: {$ref: "#/components/schemas/Job"}
+    NotRevoked:
+      description: |
+        An error. If the revocation was recorded but a CA failed or refused, or a replacement could not be ordered, the lists
+        of the successful answer are there too. Repeat the request for the same version.
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            revoked: {type: array, items: {type: string, format: uuid}}
+            still_valid: {type: array, items: {type: string, format: uuid}}
+            other_certificates: {type: array, items: {$ref: "#/components/schemas/AffectedCertificate"}}
+            other_serials: {type: array, items: {type: string}}
+    AffectedCertificate:
+      type: object
+      required: [certificate_id, name, revoked, still_valid]
+      properties:
+        certificate_id: {type: string, format: uuid}
+        name: {type: string}
+        revoked: {type: array, items: {type: string, format: uuid}}
+        still_valid: {type: array, items: {type: string, format: uuid}}
     RevocationReason:
       type: string
       enum: [unspecified, key_compromise, affiliation_changed, superseded, cessation_of_operation, privilege_withdrawn]

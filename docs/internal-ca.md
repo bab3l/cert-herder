@@ -161,6 +161,9 @@ come from its profile (90 days and server without one). The subject is only `CN=
 that is longer than 64 characters or an IP address. No certificate outlives its CA: lifetimes are shortened towards
 its end, and signing is refused when less than a third would be left.
 
+If the names of a certificate are changed while a CA, public or internal, signs it, the result is discarded and the job
+tried again with the new names, so that a version never has names that were just removed. `sign-csr` answers 409.
+
 ### For your own private key
 
 A device that makes its own key can send a CSR. This is allowed for operators, and for the API key of the consumer
@@ -221,17 +224,24 @@ renewal is running at that moment, its new certificate is thrown away: nobody ge
 in the list of what the CA signed. `replace` then answers 409; send the request again a moment later. Reasons are `unspecified`, `key_compromise`,
 `affiliation_changed`, `superseded`, `cessation_of_operation` and `privilege_withdrawn`. Revoking cannot be undone.
 
-After `key_compromise` all other versions with the same key are revoked too, and the key is never used or signed again for
-any certificate of the tenant, by any internal CA or Vault. The answer lists what was `revoked`, and in `still_valid`
-other versions that programs still accept. A later request with `key_compromise` for a version that was revoked for
+After `key_compromise` everything of the tenant with the same key is revoked too: other versions, other certificates
+(`other_certificates` in the answer), and what the built-in CA signed for certificates that were deleted
+(`other_serials`). The key is never used or signed again, by any internal CA or Vault. Other certificates whose newest
+version is among them get the status `revoked` as well, and `replace` orders nothing for them: issue them again. The
+answer lists what was `revoked`, and in `still_valid` other versions that programs still accept. A later request with `key_compromise` for a version that was revoked for
 another reason does the same, but the CRL keeps the first reason.
+
+The decision is stored in one step before any CA is told. A renewal that ended before it is part of the answer, and one
+that ends later is discarded. If Vault then fails or refuses, the answer is an error with the same lists, and the
+version has `revocation_pending`: the certificate is `revoked` here and its key is not used again, but **programs still
+accept the version**. Send the request again for that version until it succeeds; no replacement is ordered before.
 
 cert-herder remembers what it signed after a certificate is deleted. `GET …/issuers/ISSUER_ID/issued` lists it, and
 
     POST /api/v1/issuers/ISSUER_ID/revoke
     {"serial": "…", "reason": "superseded"}
 
-revokes by serial number. In the API a revoked version has `revoked_at` and `revocation_reason`.
+revokes by serial number, with the same effects, listed in `certificates`. In the API a revoked version has `revoked_at` and `revocation_reason`.
 
 Each CA has a CRL at `/crl/….crl`, without login. A new one is published right after a revocation and otherwise
 daily, and is valid for 7 days. The address is in every certificate if cert-herder knows one: from

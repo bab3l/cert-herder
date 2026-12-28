@@ -636,6 +636,54 @@ func (q *Queries) ListIssued(ctx context.Context, arg ListIssuedParams) ([]CaIss
 	return items, nil
 }
 
+const listIssuedWithKey = `-- name: ListIssuedWithKey :many
+SELECT tenant_id, authority_id, serial, fingerprint, public_key_hash, certificate_id, names_json, not_before, not_after, created_at, revoked_at, revocation_reason FROM ca_issued
+WHERE tenant_id = ?1 AND public_key_hash = ?2 AND public_key_hash <> '' AND certificate_id <> '' AND not_after > ?3
+`
+
+type ListIssuedWithKeyParams struct {
+	TenantID      string
+	PublicKeyHash string
+	Now           int64
+}
+
+// Without the certificates of CAs.
+func (q *Queries) ListIssuedWithKey(ctx context.Context, arg ListIssuedWithKeyParams) ([]CaIssued, error) {
+	rows, err := q.db.QueryContext(ctx, listIssuedWithKey, arg.TenantID, arg.PublicKeyHash, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CaIssued{}
+	for rows.Next() {
+		var i CaIssued
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.AuthorityID,
+			&i.Serial,
+			&i.Fingerprint,
+			&i.PublicKeyHash,
+			&i.CertificateID,
+			&i.NamesJson,
+			&i.NotBefore,
+			&i.NotAfter,
+			&i.CreatedAt,
+			&i.RevokedAt,
+			&i.RevocationReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRevoked = `-- name: ListRevoked :many
 SELECT serial, revoked_at, revocation_reason FROM ca_issued
 WHERE tenant_id = ?1 AND authority_id = ?2 AND revoked_at IS NOT NULL AND not_after > ?3

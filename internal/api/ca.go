@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
@@ -497,31 +498,66 @@ func (h *Handlers) revokeSerial(c *call) error {
 	if serial == "" {
 		return domain.InvalidError("serial is required")
 	}
-	issued, err := h.CA.RevokeSerial(c.Context(), c.store, i.ID, serial, in.Reason)
+	if err := in.Reason.Validate(); err != nil {
+		return err
+	}
+	issued, err := h.CA.FindSerial(c.Context(), c.store, i.ID, serial)
 	if err != nil {
 		return err
 	}
-	_ = h.audit(c, domain.AuditCertRevoke, "issuer", i.ID.String(), map[string]string{"serial": issued.Serial, "reason": string(in.Reason)})
-	return c.json(http.StatusOK, toIssuedDTO(*issued))
+	r, err := c.store.StartRevocation(c.Context(), port.RevocationRequest{Issued: issued, Reason: in.Reason, At: time.Now()})
+	if err != nil {
+		return err
+	}
+	list, serials, err := h.revokeAll(c, r, in.Reason)
+	if err == nil && issued.RevokedAt == nil {
+		now := time.Now()
+		issued.RevokedAt, issued.RevocationReason = &now, in.Reason
+	}
+	out := struct {
+		Error *apierr.Error `json:"error,omitempty"`
+		issuedDTO
+		Certificates []affectedDTO `json:"certificates"`
+		OtherSerials []string      `json:"other_serials"`
+	}{nil, toIssuedDTO(*issued), list, slices.DeleteFunc(serials, func(s string) bool { return s == issued.Serial })}
+	if err != nil {
+		out.Error = notRevoked(c, err)
+		return c.json(out.Error.Status, out)
+	}
+	return c.json(http.StatusOK, out)
+}
+
+// affectedDTO has the versions of a certificate that were revoked, and those that programs still accept.
+type affectedDTO struct {
+	CertificateID uuid.UUID   `json:"certificate_id"`
+	Name          string      `json:"name"`
+	Revoked       []uuid.UUID `json:"revoked"`
+	StillValid    []uuid.UUID `json:"still_valid"`
 }
 
 type revokedDTO struct {
-	Revoked []uuid.UUID `json:"revoked"`
-	// StillValid are other versions that programs still accept.
-	StillValid []uuid.UUID `json:"still_valid"`
-	Job        *jobDTO     `json:"job,omitempty"`
+	Error        *apierr.Error `json:"error,omitempty"`
+	Revoked      []uuid.UUID   `json:"revoked"`
+	StillValid   []uuid.UUID   `json:"still_valid"`
+	Others       []affectedDTO `json:"other_certificates"`
+	OtherSerials []string      `json:"other_serials"`
+	Job          *jobDTO       `json:"job,omitempty"`
 }
 
-// revokeVersion can be repeated after a failure in the middle. After key_compromise it revokes all versions with
-// the same key.
+// revokeVersion decides first, in one step, and then tells the CAs. So a renewal that ends meanwhile is either part of
+// the answer or discarded, and the request can be repeated if a CA fails.
 func (h *Handlers) revokeVersion(c *call) error {
 	cert, err := c.pathCertificate()
 	if err != nil {
 		return err
 	}
-	v, err := c.pathVersion()
-	if err != nil {
-		return err
+	var version *uuid.UUID
+	if name := chi.URLParam(c.Request, "version_id"); name != "current" && name != "latest" {
+		id, err := c.id("version_id")
+		if err != nil {
+			return err
+		}
+		version = &id
 	}
 	var in struct {
 		revocationInput
@@ -533,56 +569,45 @@ func (h *Handlers) revokeVersion(c *call) error {
 	if err := in.Reason.Validate(); err != nil {
 		return err
 	}
-	versions, err := c.store.ListVersions(c.Context(), cert.ID)
+	now := time.Now()
+	r, err := c.store.StartRevocation(c.Context(), port.RevocationRequest{
+		CertificateID: cert.ID, VersionID: version, Reason: in.Reason, At: now,
+		Check: func(v, newest *domain.CertificateVersion, sameKey bool) error {
+			switch {
+			case !now.Before(v.NotAfter):
+				return domain.InvalidError("the certificate has expired already")
+			case in.Replace && newest.ID != v.ID && !sameKey:
+				return domain.InvalidError("only the newest version can be replaced")
+			case in.Replace && newest.NeedsCSR():
+				return domain.InvalidError("this version was signed for a CSR; revoke it without replace, and send a new CSR")
+			}
+			return nil
+		},
+	})
+	if errors.Is(err, port.ErrNotSupported) {
+		return domain.InvalidError("this version is not from an internal CA; revoke it where it was issued")
+	}
 	if err != nil {
 		return err
 	}
-	sameKey := func(o *domain.CertificateVersion) bool {
-		return in.Reason == domain.RevokedKeyCompromise && o.PublicKeyHash != "" && o.PublicKeyHash == v.PublicKeyHash
+	list, serials, err := h.revokeAll(c, r, in.Reason)
+	out := revokedDTO{Revoked: list[0].Revoked, StillValid: list[0].StillValid, Others: list[1:], OtherSerials: serials}
+	if r.Version.RevokedAt != nil {
+		out.Revoked = append([]uuid.UUID{r.Version.ID}, out.Revoked...)
+	} else if i := slices.Index(out.Revoked, r.Version.ID); i > 0 {
+		out.Revoked = slices.Insert(slices.Delete(out.Revoked, i, i+1), 0, r.Version.ID)
 	}
-	if in.Replace {
-		if newest := &versions[0]; newest.ID != v.ID && !sameKey(newest) {
-			return domain.InvalidError("only the newest version can be replaced")
-		} else if newest.NeedsCSR() {
-			return domain.InvalidError("this version was signed for a CSR; revoke it without replace, and send a new CSR")
-		}
-	}
-	revoke := func(v *domain.CertificateVersion) error {
-		if err := h.revoke(c, cert, v, in.Reason); err != nil {
-			return err
-		}
-		return h.audit(c, domain.AuditCertRevoke, resourceCertificate, cert.ID.String(), map[string]string{
-			"version_id": v.ID.String(), "serial": v.Serial, "reason": string(in.Reason),
-		})
-	}
-	if err := revoke(v); err != nil {
-		return err
-	}
-	out := revokedDTO{Revoked: []uuid.UUID{v.ID}, StillValid: []uuid.UUID{}}
-	for i := range versions {
-		o := &versions[i]
-		if o.ID == v.ID || o.RevokedAt != nil || !time.Now().Before(o.NotAfter) {
-			continue
-		}
-		if sameKey(o) {
-			err := revoke(o)
-			var invalid domain.InvalidError
-			if err == nil {
-				out.Revoked = append(out.Revoked, o.ID)
-				continue
-			}
-			if !errors.As(err, &invalid) { // which is about a version from a CA that cannot be asked
-				return err
-			}
-		}
-		out.StillValid = append(out.StillValid, o.ID)
+	if err != nil {
+		out.Error = notRevoked(c, err)
+		return c.json(out.Error.Status, out)
 	}
 	if !in.Replace {
 		return c.json(http.StatusOK, out)
 	}
 	j, err := h.ACME.Replace(c.Context(), c.caller.TenantID, cert.ID)
 	if errors.Is(err, acmesvc.ErrInProgress) {
-		return apierr.New(http.StatusConflict, "in_progress", "the certificate is revoked, but a renewal from before is still running, so no replacement was ordered; repeat the request in a moment")
+		out.Error = apierr.New(http.StatusConflict, "in_progress", "the certificate is revoked, but a renewal from before is still running, so no replacement was ordered; repeat the request in a moment")
+		return c.json(out.Error.Status, out)
 	}
 	if err != nil {
 		return err
@@ -593,16 +618,71 @@ func (h *Handlers) revokeVersion(c *call) error {
 	return c.json(http.StatusAccepted, out)
 }
 
-func (h *Handlers) revoke(c *call, cert *domain.Certificate, v *domain.CertificateVersion, reason domain.RevocationReason) error {
+// notRevoked is the error for a revocation that is stored here, but that a CA did not confirm.
+func notRevoked(c *call, err error) *apierr.Error {
+	e := toAPIError(c.Request, err)
+	return apierr.New(e.Status, e.Code, e.Message+". The revocation is recorded here, but its CA still has to revoke what still_valid lists, "+
+		"and nothing was ordered to replace it. Repeat the request for the same version")
+}
+
+// revokeAll tells the CAs. It goes on after an error, and returns the first. The lists have the certificates in the
+// order of r, and the serial numbers of those without a version here.
+func (h *Handlers) revokeAll(c *call, r *domain.Revocation, reason domain.RevocationReason) (list []affectedDTO, serials []string, first error) {
+	audit := func(certificate uuid.UUID, serial string, details map[string]string, err error) {
+		details["serial"], details["reason"] = serial, string(reason)
+		if err != nil {
+			details["error"] = "the CA has not confirmed it"
+		}
+		err = errors.Join(err, h.audit(c, domain.AuditCertRevoke, resourceCertificate, certificate.String(), details))
+		if first == nil {
+			first = err
+		}
+	}
+	down := map[uuid.UUID]error{} // issuers that need not be asked again
+	for _, a := range r.Certificates {
+		d := affectedDTO{CertificateID: a.ID, Name: a.Name, Revoked: []uuid.UUID{}, StillValid: []uuid.UUID{}}
+		for i := range a.Revoke {
+			v := &a.Revoke[i]
+			err := h.revoke(c, a.IssuerID, v, reason, down)
+			audit(a.ID, v.Serial, map[string]string{"version_id": v.ID.String()}, err)
+			if err != nil {
+				d.StillValid = append(d.StillValid, v.ID)
+			} else {
+				d.Revoked = append(d.Revoked, v.ID)
+			}
+		}
+		for _, v := range a.StillValid {
+			d.StillValid = append(d.StillValid, v.ID)
+		}
+		if len(list) == 0 || len(d.Revoked)+len(d.StillValid) > 0 {
+			list = append(list, d)
+		}
+	}
+	serials = []string{}
+	for i := range r.Issued {
+		issued := &r.Issued[i]
+		err := h.CA.RevokeIssued(c.Context(), c.store, issued, reason)
+		audit(*issued.CertificateID, issued.Serial, map[string]string{}, err)
+		if err == nil {
+			serials = append(serials, issued.Serial)
+		}
+	}
+	return noNil(list), serials, first
+}
+
+func (h *Handlers) revoke(c *call, issuer *uuid.UUID, v *domain.CertificateVersion, reason domain.RevocationReason, down map[uuid.UUID]error) error {
 	// First here, as the certificate may have another issuer by now.
 	_, err := h.CA.RevokeCertificate(c.Context(), c.store, v.LeafPEM, reason)
 	if !errors.Is(err, port.ErrNotSupported) {
 		return err
 	}
-	if v.ProviderKind != domain.ProviderKindInternal || cert.IssuerID == nil {
-		return domain.InvalidError("this version is not from an internal CA; revoke it where it was issued")
+	if issuer == nil {
+		return domain.InvalidError("the certificate has no issuer any more; revoke it where it was issued")
 	}
-	i, err := c.store.GetIssuer(c.Context(), *cert.IssuerID)
+	if err := down[*issuer]; err != nil {
+		return err
+	}
+	i, err := c.store.GetIssuer(c.Context(), *issuer)
 	if err != nil {
 		return err
 	}
@@ -610,10 +690,14 @@ func (h *Handlers) revoke(c *call, cert *domain.Certificate, v *domain.Certifica
 		return port.ErrBadReference
 	}
 	signer, err := h.signer(c, i)
-	if err != nil {
-		return err
+	if err == nil {
+		err = signer.Revoke(c.Context(), v.LeafPEM, reason)
 	}
-	if err := signer.Revoke(c.Context(), v.LeafPEM, reason); err != nil {
+	if err != nil {
+		var failed port.CAError
+		if errors.As(err, &failed) {
+			down[*issuer] = err
+		}
 		return err
 	}
 	return c.store.MarkVersionRevoked(c.Context(), v.Fingerprint, reason, time.Now())

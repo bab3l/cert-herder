@@ -1,5 +1,7 @@
 package domain
 
+import "github.com/google/uuid"
+
 // RevocationReason says why a certificate is no longer to be trusted, as in RFC 5280.
 type RevocationReason string
 
@@ -26,4 +28,27 @@ func (r RevocationReason) Validate() error {
 		return invalidf("reason must be unspecified, key_compromise, affiliation_changed, superseded, cessation_of_operation or privilege_withdrawn")
 	}
 	return nil
+}
+
+// Revocation is what CAs have to be told after somebody decided to revoke a certificate. The decision is stored
+// already, so telling them can be repeated.
+type Revocation struct {
+	// Version is the one that was asked for. It is nil if the certificate was named by its serial number.
+	Version *CertificateVersion
+	// Certificates starts with the one of Version.
+	Certificates []AffectedCertificate
+	// Issued are certificates from built-in CAs that no version has: it was deleted, or thrown away.
+	Issued []IssuedCertificate
+}
+
+// AffectedCertificate has versions that are not to be trusted any more. None in its lists has expired or was
+// revoked before.
+type AffectedCertificate struct {
+	ID       uuid.UUID
+	Name     string
+	IssuerID *uuid.UUID
+	Revoke   []CertificateVersion
+	// StillValid are versions with a compromised key that no CA can be told about, and for a certificate that was
+	// asked for also those that are not concerned.
+	StillValid []CertificateVersion
 }

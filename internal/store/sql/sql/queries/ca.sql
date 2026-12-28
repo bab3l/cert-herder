@@ -56,6 +56,11 @@ ORDER BY i.created_at DESC, i.serial;
 -- name: FindIssued :many
 SELECT * FROM ca_issued WHERE tenant_id = sqlc.arg(tenant_id) AND serial = sqlc.arg(serial);
 
+-- name: ListIssuedWithKey :many
+-- Without the certificates of CAs.
+SELECT * FROM ca_issued
+WHERE tenant_id = sqlc.arg(tenant_id) AND public_key_hash = sqlc.arg(public_key_hash) AND public_key_hash <> '' AND certificate_id <> '' AND not_after > sqlc.arg(now);
+
 -- name: GetIssued :one
 SELECT * FROM ca_issued WHERE tenant_id = sqlc.arg(tenant_id) AND authority_id = sqlc.arg(authority_id) AND serial = sqlc.arg(serial);
 

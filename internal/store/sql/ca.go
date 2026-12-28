@@ -274,7 +274,20 @@ func (t *tenantStore) DeleteRootKey(ctx context.Context, id uuid.UUID, now time.
 }
 
 func (t *tenantStore) RecordIssued(ctx context.Context, i *domain.IssuedCertificate) error {
-	return t.inTx(ctx, func(q *sqlcgen.Queries) error { return t.recordIssued(ctx, q, i) })
+	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := t.recordIssued(ctx, q, i); err != nil {
+			return err
+		}
+		// So that a revocation either finds this record or prevents it.
+		if err := t.lockTenant(ctx, q); err != nil {
+			return err
+		}
+		compromised, err := t.keyCompromised(ctx, q, i.PublicKeyHash)
+		if err == nil && compromised {
+			err = port.ErrCompromisedKey
+		}
+		return err
+	})
 }
 
 func (t *tenantStore) recordIssued(ctx context.Context, q *sqlcgen.Queries, i *domain.IssuedCertificate) error {
@@ -312,6 +325,9 @@ func (t *tenantStore) RevokeIssued(ctx context.Context, authorityID uuid.UUID, s
 func (t *tenantStore) revokeIssued(ctx context.Context, q *sqlcgen.Queries, authorityID uuid.UUID, serial string, reason domain.RevocationReason, now time.Time) (bool, error) {
 	// Takes the CA's lock first, as signing a CRL does, so that the revocation is on that CRL or makes another due.
 	if err := q.MarkCRLDue(ctx, sqlcgen.MarkCRLDueParams{TenantID: t.tenant, ID: authorityID.String()}); err != nil {
+		return false, err
+	}
+	if err := t.lockTenant(ctx, q); err != nil {
 		return false, err
 	}
 	issued, err := q.GetIssued(ctx, sqlcgen.GetIssuedParams{TenantID: t.tenant, AuthorityID: authorityID.String(), Serial: serial})

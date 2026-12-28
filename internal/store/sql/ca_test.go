@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen"
 )
 
 type caFixture struct {
@@ -547,5 +549,126 @@ func checkAuthorityNames(t *testing.T, s testStore) {
 	again.PublicKeyHash = pending.PublicKeyHash
 	if err := s.CreateAuthorities(ctx, []*domain.Authority{again}, nil); !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "a CA with this key") {
 		t.Errorf("the same key twice: %v", err)
+	}
+}
+
+func TestStore_revocationOrder(t *testing.T) { checkRevocationOrder(t, openTestDB(t)) }
+
+// checkRevocationOrder forces each order of storing a version, or a signature, and deciding to revoke. The one that comes
+// second starts while the first one's transaction is open, so it has to wait and must see all of it.
+func checkRevocationOrder(t *testing.T, s testStore) {
+	t.Helper()
+	ctx, f, now := t.Context(), newCAFixture(t, s), time.Now()
+	a := f.authority(nil)
+	f.must(s.CreateAuthorities(ctx, []*domain.Authority{a}, nil))
+	f.must(s.ActivateAuthority(ctx, f.issuer.ID, a.ID, now))
+	inner := s
+	// second runs what while the transaction of first is open, and returns its error.
+	second := func(first func(*sqlcgen.Queries) error, what func() error) error {
+		t.Helper()
+		done := make(chan error, 1)
+		f.must(inner.inTx(ctx, func(q *sqlcgen.Queries) error {
+			if err := first(q); err != nil {
+				return err
+			}
+			go func() { done <- what() }()
+			select {
+			case err := <-done:
+				return fmt.Errorf("did not wait: %w", errors.Join(err, errors.ErrUnsupported))
+			case <-time.After(50 * time.Millisecond):
+				return nil
+			}
+		}))
+		return <-done
+	}
+	for _, reason := range []domain.RevocationReason{domain.RevokedSuperseded, domain.RevokedKeyCompromise} {
+		compromised := reason == domain.RevokedKeyCompromise
+		leaf := certtest.Server(t, f.ca, "a.test")
+		c := &domain.Certificate{Name: uuid.NewString(), Domains: []string{"a.test"}, ProviderKind: domain.ProviderKindInternal, IssuerID: &f.issuer.ID, Status: domain.StatusIssued}
+		f.must(s.CreateCertificate(ctx, c))
+		version := func() *domain.CertificateVersion { // all with one key
+			v := certtest.Server(t, f.ca, "a.test", certtest.WithKey(leaf.Key))
+			return &domain.CertificateVersion{CertificateID: c.ID, NotAfter: v.NotAfter, LeafPEM: v.PEM(), ProviderKind: domain.ProviderKindInternal, CreatedAt: now}
+		}
+		old, newer, late := version(), version(), version()
+		f.must(s.InsertCertificateVersion(ctx, old))
+		request := port.RevocationRequest{CertificateID: c.ID, Reason: reason, At: now}
+
+		insert, err := inner.prepareVersion(ctx, newer)
+		f.must(err)
+		var r *domain.Revocation
+		f.must(second(func(q *sqlcgen.Queries) error { return errors.Join(inner.lockTenant(ctx, q), insert(q)) }, func() (err error) {
+			r, err = s.StartRevocation(ctx, request)
+			return err
+		}))
+		ids := func(list []domain.CertificateVersion) (out []uuid.UUID) {
+			for _, v := range list {
+				out = append(out, v.ID)
+			}
+			return out
+		}
+		revoke, valid := []uuid.UUID{newer.ID}, []uuid.UUID{old.ID}
+		if compromised {
+			revoke, valid = append(revoke, old.ID), nil
+		}
+		if got := r.Certificates[0]; r.Version.ID != newer.ID || !slices.Equal(ids(got.Revoke), revoke) || !slices.Equal(ids(got.StillValid), valid) {
+			t.Errorf("%s: a version stored just before was missed: %+v", reason, got)
+		}
+
+		// Reopened, so that only the order counts.
+		f.must(s.EnqueueJobReopening(ctx, &domain.Job{Kind: domain.JobCertRenew, SubjectID: c.ID, MaxAttempts: 1, RunAt: now}))
+		err = second(func(q *sqlcgen.Queries) error { _, err := inner.startRevocation(ctx, q, request); return err },
+			func() error { return s.InsertCertificateVersion(ctx, late) })
+		if !errors.Is(err, port.ErrRevoked) {
+			t.Errorf("%s: stored after the decision: %v", reason, err)
+		}
+		if got, err := s.GetCertificate(ctx, c.ID); err != nil || got.Status != domain.StatusRevoked {
+			t.Errorf("%+v %v", got, err)
+		}
+
+		// A CA that signs at that moment: either the record is part of the answer, or there is no certificate.
+		signed := issuedBy(a)
+		signed.PublicKeyHash, signed.CertificateID, signed.Fingerprint = old.PublicKeyHash, &c.ID, uuid.NewString()
+		err = second(func(q *sqlcgen.Queries) error { _, err := inner.startRevocation(ctx, q, request); return err },
+			func() error { return s.RecordIssued(ctx, signed) })
+		if errors.Is(err, port.ErrCompromisedKey) != compromised || err != nil && !compromised {
+			t.Errorf("%s: recorded after the decision: %v", reason, err)
+		}
+	}
+
+	// The record comes first.
+	fresh := certtest.Server(t, f.ca, "a.test")
+	hash := crypto.CertificateKeyHash(fresh.PEM())
+	c := uuid.New()
+	first, unstored := issuedBy(a), issuedBy(a)
+	first.PublicKeyHash, first.CertificateID, first.Fingerprint = hash, &c, uuid.NewString()
+	unstored.PublicKeyHash, unstored.CertificateID, unstored.Fingerprint = hash, &c, uuid.NewString()
+	f.must(s.RecordIssued(ctx, first))
+	var r *domain.Revocation
+	f.must(second(func(q *sqlcgen.Queries) error {
+		return errors.Join(inner.recordIssued(ctx, q, unstored), inner.lockTenant(ctx, q))
+	}, func() (err error) {
+		r, err = s.StartRevocation(ctx, port.RevocationRequest{Issued: first, Reason: domain.RevokedKeyCompromise, At: now})
+		return err
+	}))
+	if len(r.Issued) != 2 {
+		t.Errorf("%+v", r.Issued)
+	}
+
+	// Revoked by its serial number while its version is on the way.
+	owner := &domain.Certificate{Name: uuid.NewString(), Domains: []string{"a.test"}, ProviderKind: domain.ProviderKindInternal, IssuerID: &f.issuer.ID, Status: domain.StatusIssued}
+	f.must(s.CreateCertificate(ctx, owner))
+	way := certtest.Server(t, f.ca, "a.test")
+	v := &domain.CertificateVersion{CertificateID: owner.ID, NotAfter: way.NotAfter, LeafPEM: way.PEM(), ProviderKind: domain.ProviderKindInternal}
+	record := issuedBy(a)
+	record.PublicKeyHash, record.CertificateID = crypto.CertificateKeyHash(way.PEM()), &owner.ID
+	record.Fingerprint, _ = domain.LeafIdentity(way.PEM())
+	f.must(s.RecordIssued(ctx, record))
+	err := second(func(q *sqlcgen.Queries) error {
+		_, err := inner.revokeIssued(ctx, q, a.ID, record.Serial, domain.RevokedSuperseded, now)
+		return err
+	}, func() error { return s.InsertCertificateVersion(ctx, v) })
+	if !errors.Is(err, port.ErrRevoked) {
+		t.Errorf("stored although its CA had revoked it: %v", err)
 	}
 }

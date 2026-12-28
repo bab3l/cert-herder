@@ -38,7 +38,7 @@ type CARepository interface {
 	DeleteRootKey(ctx context.Context, id uuid.UUID, now time.Time, sign SignCRL) error
 
 	// RecordIssued must be called before a signed certificate is given to anybody. It returns [ErrChanged] if
-	// the authority may not sign any more.
+	// the authority may not sign any more, and [ErrCompromisedKey] for a key that KeyCompromised reports.
 	RecordIssued(ctx context.Context, i *domain.IssuedCertificate) error
 	// ListIssued returns the certificates of an issuer's CAs that expire after the given time, newest first.
 	ListIssued(ctx context.Context, issuerID uuid.UUID, expireAfter time.Time) ([]domain.IssuedCertificate, error)

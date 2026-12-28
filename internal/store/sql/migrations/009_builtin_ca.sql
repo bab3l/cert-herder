@@ -57,6 +57,7 @@ CREATE TABLE ca_issued (
     FOREIGN KEY (tenant_id, authority_id) REFERENCES ca_authorities (tenant_id, id)
 );
 CREATE INDEX idx_ca_issued_serial ON ca_issued (tenant_id, serial);
+CREATE INDEX idx_ca_issued_key ON ca_issued (tenant_id, public_key_hash);
 
 -- Keys that others may have, from revocations. They stay when the certificates and CAs are deleted.
 CREATE TABLE compromised_keys (
@@ -74,12 +75,15 @@ CREATE INDEX idx_certificate_versions_fingerprint ON certificate_versions (tenan
 -- For versions from any internal CA, set when cert-herder revoked them.
 ALTER TABLE certificate_versions ADD COLUMN revoked_at BIGINT;
 ALTER TABLE certificate_versions ADD COLUMN revocation_reason TEXT NOT NULL DEFAULT '';
+-- Set when a revocation is decided, until the CA has confirmed it.
+ALTER TABLE certificate_versions ADD COLUMN revocation_pending INTEGER NOT NULL DEFAULT 0;
 
 -- +goose Down
 -- Refuses to run while there are CAs, because their keys would be lost.
 CREATE TABLE migration_009_would_delete_cas (n INTEGER NOT NULL CHECK (n = 0));
 INSERT INTO migration_009_would_delete_cas SELECT COUNT(*) FROM ca_authorities;
 DROP TABLE migration_009_would_delete_cas;
+ALTER TABLE certificate_versions DROP COLUMN revocation_pending;
 ALTER TABLE certificate_versions DROP COLUMN revocation_reason;
 ALTER TABLE certificate_versions DROP COLUMN revoked_at;
 DROP INDEX idx_certificate_versions_fingerprint;

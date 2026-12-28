@@ -62,15 +62,15 @@ func (s *Service) RevokeCertificate(ctx context.Context, store port.TenantStore,
 	}
 	for i := range list {
 		if list[i].Fingerprint == fingerprint {
-			return &list[i], s.revoke(ctx, store, &list[i], reason)
+			return &list[i], s.RevokeIssued(ctx, store, &list[i], reason)
 		}
 	}
 	return nil, port.ErrNotSupported
 }
 
-// RevokeSerial revokes a certificate of the issuer's CAs, which may have been deleted here. The serial number
-// is in the form of [domain.CertificateVersion].
-func (s *Service) RevokeSerial(ctx context.Context, store port.TenantStore, issuer uuid.UUID, serial string, reason domain.RevocationReason) (*domain.IssuedCertificate, error) {
+// FindSerial returns a certificate of the issuer's CAs that can be revoked, which may have been deleted here. The
+// serial number is in the form of [domain.CertificateVersion].
+func (s *Service) FindSerial(ctx context.Context, store port.TenantStore, issuer uuid.UUID, serial string) (*domain.IssuedCertificate, error) {
 	list, err := store.FindIssued(ctx, serial)
 	if err != nil {
 		return nil, err
@@ -86,18 +86,25 @@ func (s *Service) RevokeSerial(ctx context.Context, store port.TenantStore, issu
 		if list[i].CertificateID == nil {
 			return nil, invalidf("this is the certificate of a CA, which is revoked as such")
 		}
-		return &list[i], s.revoke(ctx, store, &list[i], reason)
+		if !s.now().Before(list[i].NotAfter) {
+			return nil, errExpired
+		}
+		return &list[i], nil
 	}
 	return nil, port.ErrNotFound
 }
 
-func (s *Service) revoke(ctx context.Context, store port.TenantStore, i *domain.IssuedCertificate, reason domain.RevocationReason) error {
+const errExpired = domain.InvalidError("the certificate has expired already")
+
+// RevokeIssued revokes one certificate, whatever others have the same key: see [port.CertificateRepository] about
+// StartRevocation. It can be repeated.
+func (s *Service) RevokeIssued(ctx context.Context, store port.TenantStore, i *domain.IssuedCertificate, reason domain.RevocationReason) error {
 	if err := reason.Validate(); err != nil {
 		return err
 	}
 	now := s.now()
 	if !now.Before(i.NotAfter) {
-		return invalidf("the certificate has expired already")
+		return errExpired
 	}
 	// Also if it was revoked before: only now may others have the key, or a new certificate be unwanted.
 	if _, err := store.RevokeIssued(ctx, i.AuthorityID, i.Serial, reason, now); err != nil {

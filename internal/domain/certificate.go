@@ -138,6 +138,8 @@ type CertificateVersion struct {
 	NewKey bool
 	// Reopen is only for storing a version although the certificate is revoked, which only a person may decide.
 	Reopen bool
+	// OrderedNames is only for storing a version that was ordered for these names of the certificate.
+	OrderedNames []string
 	// Fingerprint is the lower-case hex SHA-256 of the leaf's DER bytes, and Serial its lower-case hex
 	// serial number. The store fills them in.
 	Fingerprint string
@@ -157,8 +159,10 @@ type CertificateVersion struct {
 	ChallengeType ChallengeType
 	CreatedAt     time.Time
 	// RevokedAt is set only if it was revoked here.
-	RevokedAt        *time.Time
-	RevocationReason RevocationReason
+	RevokedAt *time.Time
+	// RevocationPending is set if a revocation was decided that the CA has not confirmed.
+	RevocationPending bool
+	RevocationReason  RevocationReason
 }
 
 // NeedsCSR reports whether the version was signed for a CSR that somebody sent, so that only they can renew it.

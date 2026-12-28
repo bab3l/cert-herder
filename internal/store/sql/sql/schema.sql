@@ -179,6 +179,7 @@ CREATE TABLE certificate_versions (
     public_key_hash TEXT NOT NULL DEFAULT '',
     revoked_at BIGINT,
     revocation_reason TEXT NOT NULL DEFAULT '',
+    revocation_pending INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, certificate_id, sequence),
     FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE
@@ -369,6 +370,7 @@ CREATE TABLE ca_issued (
     FOREIGN KEY (tenant_id, authority_id) REFERENCES ca_authorities (tenant_id, id)
 );
 CREATE INDEX idx_ca_issued_serial ON ca_issued (tenant_id, serial);
+CREATE INDEX idx_ca_issued_key ON ca_issued (tenant_id, public_key_hash);
 
 CREATE TABLE compromised_keys (
     tenant_id TEXT NOT NULL REFERENCES tenants (id),

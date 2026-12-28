@@ -58,6 +58,18 @@ type TenantStore interface {
 	HTTP01Tokens() HTTP01TokenStore
 }
 
+// RevocationRequest names a certificate's version, or a certificate that a built-in CA signed.
+type RevocationRequest struct {
+	CertificateID uuid.UUID
+	VersionID     *uuid.UUID                // nil for the newest
+	Issued        *domain.IssuedCertificate // in place of the two above
+	Reason        domain.RevocationReason
+	At            time.Time
+	// Check may refuse, before anything has changed. sameKey is whether the newest version is revoked too. It must
+	// not use the store. It is not called for Issued.
+	Check func(version, newest *domain.CertificateVersion, sameKey bool) error
+}
+
 // CertificateRepository persists certificates and their versions.
 type CertificateRepository interface {
 	ListCertificates(ctx context.Context) ([]domain.Certificate, error)
@@ -75,7 +87,8 @@ type CertificateRepository interface {
 	CertificateOverviews(ctx context.Context, id *uuid.UUID) ([]domain.CertificateOverview, error)
 
 	// InsertCertificateVersion also sets the status issued. It returns [ErrRevoked] if the certificate is revoked,
-	// unless v says to reopen it, and [ErrCompromisedKey] for a key that KeyCompromised reports.
+	// unless v says to reopen it, or if a built-in CA revoked the new one already, [ErrCompromisedKey] for a key
+	// that KeyCompromised reports, and [ErrChanged] if the certificate's names are not the ordered ones any more.
 	InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error
 	// ListVersions returns the newest first.
 	ListVersions(ctx context.Context, certificateID uuid.UUID) ([]domain.CertificateVersion, error)
@@ -83,6 +96,11 @@ type CertificateRepository interface {
 	GetLatestVersion(ctx context.Context, certificateID uuid.UUID) (*domain.CertificateVersion, error)
 	// GetVersionKey decrypts a version's private key. It returns nil if there is none.
 	GetVersionKey(ctx context.Context, certificateID, versionID uuid.UUID) ([]byte, error)
+	// StartRevocation decides in one step what to revoke, before any CA is told: it marks the versions as pending,
+	// records the key after key_compromise, and gives certificates whose newest version is concerned the status
+	// revoked, without their waiting jobs. Versions that are stored before are in the result, and later ones are
+	// refused by InsertCertificateVersion. It returns [ErrNotFound], or [ErrNotSupported] if no CA can be told.
+	StartRevocation(ctx context.Context, r RevocationRequest) (*domain.Revocation, error)
 	// MarkVersionRevoked is for versions whose CA was told to revoke them. [CARepository.RevokeIssued] does it too.
 	// A certificate whose newest version this is gets the status revoked, and its waiting jobs are deleted. After
 	// key_compromise the key counts as exposed for all certificates. The time and reason of a version that was

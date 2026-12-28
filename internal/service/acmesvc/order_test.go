@@ -549,3 +549,28 @@ func TestService_compromisedKeyIsNotUsedAgain(t *testing.T) {
 		t.Error("ordered with the old key")
 	}
 }
+
+// A certificate for names that were changed meanwhile is not stored, and the next attempt orders the new ones.
+func TestService_namesChangedDuringARenewal(t *testing.T) {
+	f := newOrderFixture(t)
+	ctx, tenant := t.Context(), domain.DefaultTenant
+	f.must(f.svc.IssueACME(ctx, tenant, f.id))
+	first, told, names := f.latest().ID, len(f.told), f.cert().Domains
+	f.svc.Issuer = func(ctx context.Context, o Order) (port.Issuer, error) {
+		f.edit(func(c *domain.Certificate) { c.Domains = append([]string{"new.test"}, names...) })
+		return f.log.build(ctx, o)
+	}
+	err := f.svc.RenewACME(ctx, tenant, f.id)
+	var final domain.InvalidError
+	if !errors.Is(err, port.ErrChanged) || errors.As(err, &final) {
+		t.Errorf("got %v, want an error after which the job is tried again", err)
+	}
+	if f.latest().ID != first || len(f.told) != told {
+		t.Error("stored a version for the old names")
+	}
+	f.svc.Issuer = f.log.build
+	_ = f.svc.RenewACME(ctx, tenant, f.id)
+	if o := f.log.orders[len(f.log.orders)-1]; o.Certificate.Domains[0] != "new.test" {
+		t.Errorf("ordered %v", o.Certificate.Domains)
+	}
+}

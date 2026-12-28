@@ -27,7 +27,7 @@ func (q *Queries) CountCompromisedKeys(ctx context.Context, arg CountCompromised
 }
 
 const getCertificateVersion = `-- name: GetCertificateVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason, revocation_pending FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2 AND id = ?3
 `
 
@@ -64,12 +64,13 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 		&i.PublicKeyHash,
 		&i.RevokedAt,
 		&i.RevocationReason,
+		&i.RevocationPending,
 	)
 	return i, err
 }
 
 const getLatestVersion = `-- name: GetLatestVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason, revocation_pending FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC LIMIT 1
 `
@@ -106,6 +107,7 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 		&i.PublicKeyHash,
 		&i.RevokedAt,
 		&i.RevocationReason,
+		&i.RevocationPending,
 	)
 	return i, err
 }
@@ -178,7 +180,7 @@ func (q *Queries) InsertCompromisedKey(ctx context.Context, arg InsertCompromise
 }
 
 const listCertificateVersions = `-- name: ListCertificateVersions :many
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason, revocation_pending FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC
 `
@@ -221,6 +223,7 @@ func (q *Queries) ListCertificateVersions(ctx context.Context, arg ListCertifica
 			&i.PublicKeyHash,
 			&i.RevokedAt,
 			&i.RevocationReason,
+			&i.RevocationPending,
 		); err != nil {
 			return nil, err
 		}
@@ -305,7 +308,7 @@ func (q *Queries) ListVersionsWithoutIdentity(ctx context.Context) ([]ListVersio
 }
 
 const markVersionRevoked = `-- name: MarkVersionRevoked :exec
-UPDATE certificate_versions SET revoked_at = ?1, revocation_reason = ?2
+UPDATE certificate_versions SET revoked_at = ?1, revocation_reason = ?2, revocation_pending = 0
 WHERE tenant_id = ?3 AND fingerprint = ?4 AND fingerprint <> '' AND revoked_at IS NULL
 `
 
@@ -342,6 +345,20 @@ func (q *Queries) NextVersionSequence(ctx context.Context, arg NextVersionSequen
 	var next int64
 	err := row.Scan(&next)
 	return next, err
+}
+
+const setRevocationPending = `-- name: SetRevocationPending :exec
+UPDATE certificate_versions SET revocation_pending = 1 WHERE tenant_id = ?1 AND id = ?2
+`
+
+type SetRevocationPendingParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) SetRevocationPending(ctx context.Context, arg SetRevocationPendingParams) error {
+	_, err := q.db.ExecContext(ctx, setRevocationPending, arg.TenantID, arg.ID)
+	return err
 }
 
 const setVersionIdentity = `-- name: SetVersionIdentity :exec

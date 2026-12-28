@@ -238,7 +238,9 @@ func (s *signer) sign(ctx context.Context, pub crypto.PublicKey, r port.SignRequ
 	if err := s.store.RecordIssued(ctx, &domain.IssuedCertificate{
 		AuthorityID: active.ID, Serial: serial, Fingerprint: fingerprint, PublicKeyHash: keyHash, CertificateID: id, Names: r.Names,
 		NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, CreatedAt: now,
-	}); err != nil {
+	}); errors.Is(err, port.ErrCompromisedKey) {
+		return nil, domain.InvalidError(err.Error())
+	} else if err != nil {
 		return nil, fmt.Errorf("record the new certificate: %w", err)
 	}
 	return &port.SignedCertificate{CertificatePEM: leafPEM, ChainPEM: encode(a.intermediates()...)}, nil

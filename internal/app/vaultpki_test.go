@@ -6,6 +6,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/certtest"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 // publicKey is enough to have a certificate made for somebody else's key.
@@ -168,8 +170,8 @@ func TestCompose_vaultPKIFaults(t *testing.T) {
 					}
 				}
 			}
-			if got := f.get(path); got["status"] != "issued" || got["latest_version"].(map[string]any)["revoked_at"] != nil {
-				t.Errorf("changed by a failure: %v", got)
+			if got := f.get(path); got["status"] != "revoked" || got["latest_version"].(map[string]any)["revoked_at"] != nil || got["latest_version"].(map[string]any)["revocation_pending"] != true {
+				t.Errorf("the decision was lost, or the CA's part taken for done: %v", got)
 			}
 			for _, secret := range []string{"hush-secret", "the-token"} {
 				if strings.Contains(f.logs.String()+f.seen.String(), secret) {
@@ -177,5 +179,63 @@ func TestCompose_vaultPKIFaults(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Vault refuses at first. What was decided counts from the start, and nothing can be stored while Vault is asked.
+func TestCompose_vaultRefusesRevocation(t *testing.T) {
+	var refuse atomic.Bool
+	var asked atomic.Int32
+	var during func()
+	url := newVaultPKI(t, func(path string) (int, string) {
+		if path != "pki/revoke" {
+			return 0, ""
+		}
+		asked.Add(1)
+		during()
+		if refuse.Load() {
+			return http.StatusForbidden, "permission denied"
+		}
+		return 0, ""
+	})
+	f := &caApp{composed: newComposed(t, nil, nil)}
+	f.admin = f.key(domain.DefaultTenant)
+	f.issuer = f.post("/issuers", `{"name":"v","type":"vault_pki","config":{"address":"`+url+`","role":"web","auth":{"method":"approle","role_id":"r"}},"secrets":{"secret_id":"hush"}}`)["id"].(string)
+	profile := f.post("/profiles", `{"name":"p","usage":"server","key_type":"ec256","reuse_key":true,"name_patterns":["**"]}`)["id"].(string)
+	path := "/certificates/" + f.post("/certificates", `{"name":"v","domains":["v.test"],"issuer_id":"`+f.issuer+`","profile_id":"`+profile+`"}`)["id"].(string)
+	id := uuid.MustParse(strings.TrimPrefix(path, "/certificates/"))
+	f.do(f.admin, "POST", path+"/issue", "", http.StatusAccepted)
+	v := f.waitFor(id.String(), "")
+	st := f.st.Tenant(domain.DefaultTenant)
+	during = func() {
+		late := certtest.Server(t, nil, "v.test")
+		if err := st.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{CertificateID: id, LeafPEM: late.PEM(), NotAfter: late.NotAfter, NewKey: true}); !errors.Is(err, port.ErrRevoked) {
+			t.Errorf("a renewal that ended after the decision: %v", err)
+		}
+	}
+	refuse.Store(true)
+	const body = `{"reason":"key_compromise","replace":true}`
+	for range 2 {
+		out := f.do(f.admin, "POST", path+"/versions/current/revoke", body, http.StatusBadRequest)
+		if fmt.Sprint(out["revoked"], out["still_valid"], out["job"]) != fmt.Sprint([]any{}, []any{v.ID}, nil) || !strings.Contains(fmt.Sprint(out["error"]), "still has to revoke") {
+			t.Errorf("%v", out)
+		}
+	}
+	if yes, err := st.KeyCompromised(t.Context(), v.PublicKeyHash); err != nil || !yes {
+		t.Errorf("the key is not recorded: %v", err)
+	}
+	got := f.get(path)
+	latest := got["latest_version"].(map[string]any)
+	if got["status"] != "revoked" || got["key_exposed"] != true || latest["revocation_pending"] != true || latest["revoked_at"] != nil {
+		t.Errorf("%v", got)
+	}
+	refuse.Store(false)
+	f.do(f.admin, "POST", path+"/versions/"+v.ID.String()+"/revoke", body, http.StatusAccepted)
+	next := f.waitFor(id.String(), v.ID.String())
+	if next.PublicKeyHash == v.PublicKeyHash || asked.Load() != 3 {
+		t.Errorf("the same key again, or asked %d times", asked.Load())
+	}
+	if got := f.get(path + "/versions/" + v.ID.String()); got["revoked_at"] == nil || got["revocation_pending"] != nil {
+		t.Errorf("%v", got)
 	}
 }
