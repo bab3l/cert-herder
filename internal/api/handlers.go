@@ -83,6 +83,8 @@ func (h *Handlers) Routes() chi.Router {
 		{"GET", cert + "/versions", apiauth.CertificatesRead, h.listVersions},
 		{"GET", version, apiauth.CertificatesRead, h.getVersion},
 		{"GET", version + "/private-key", apiauth.PrivateKeysRead, h.getPrivateKey},
+		{"GET", version + "/bundle.pem", apiauth.CertificatesRead, h.getBundle},
+		{"POST", version + "/pfx", apiauth.PrivateKeysRead, h.getPFX},
 		{"GET", "/jobs/{id}", apiauth.CertificatesRead, h.getJob},
 
 		{"GET", "/credentials", apiauth.CredentialsManage, h.listCredentials},

@@ -88,6 +88,7 @@ type CertificateVersion struct {
 	RenewAfter    sql.NullInt64
 	CreatedAt     string
 	RenewCheckAt  sql.NullInt64
+	KeyReadAt     sql.NullInt64
 }
 
 type Consumer struct {

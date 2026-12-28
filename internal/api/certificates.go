@@ -51,8 +51,11 @@ type certificateDTO struct {
 	// DeliveryPaths says where the certificate goes, by destination ID.
 	DeliveryPaths map[string]string `json:"delivery_paths,omitempty"`
 	// DeliveryState sums up where the current version is; empty without destinations.
-	DeliveryState string      `json:"delivery_state,omitempty"`
-	LatestVersion *versionDTO `json:"latest_version,omitempty"`
+	DeliveryState string `json:"delivery_state,omitempty"`
+	// CollectedAt and UncollectedSince are those of domain.Collection.
+	CollectedAt      *string     `json:"collected_at,omitempty"`
+	UncollectedSince *string     `json:"uncollected_since,omitempty"`
+	LatestVersion    *versionDTO `json:"latest_version,omitempty"`
 }
 
 type versionDTO struct {
@@ -279,9 +282,14 @@ func (h *Handlers) listCertificates(c *call) error {
 	if err != nil {
 		return err
 	}
+	collections, err := c.store.Collections(c.Context(), nil)
+	if err != nil {
+		return err
+	}
 	return c.json(http.StatusOK, mapSlice(list, func(cert domain.Certificate) certificateDTO {
 		dto := toDTO(cert)
 		dto.DeliveryState = states[cert.ID]
+		dto.setCollection(collections[cert.ID])
 		return dto
 	}))
 }
@@ -324,6 +332,11 @@ func (h *Handlers) getCertificate(c *call) error {
 		return err
 	}
 	dto.DeliveryState = states[cert.ID]
+	collections, err := c.store.Collections(c.Context(), &cert.ID)
+	if err != nil {
+		return err
+	}
+	dto.setCollection(collections[cert.ID])
 	v, err := c.store.GetLatestVersion(c.Context(), cert.ID)
 	if err != nil {
 		return err
@@ -459,27 +472,6 @@ func (h *Handlers) getVersion(c *call) error {
 	dto := toVersionDTO(*v)
 	dto.CertificatePEM, dto.ChainPEM = string(v.LeafPEM), string(v.ChainPEM)
 	return c.json(http.StatusOK, dto)
-}
-
-func (h *Handlers) getPrivateKey(c *call) error {
-	v, err := c.pathVersion()
-	if err != nil {
-		return err
-	}
-	key, err := c.store.GetVersionKey(c.Context(), v.CertificateID, v.ID)
-	if err != nil {
-		return err
-	}
-	if key == nil {
-		return apierr.New(http.StatusNotFound, "no_private_key", "this version has no private key")
-	}
-	// No key leaves without a record of it.
-	if err := h.audit(c, domain.AuditKeyRead, resourceCertificate, v.CertificateID.String(), map[string]string{"version_id": v.ID.String()}); err != nil {
-		return err
-	}
-	// The current version can change between two requests. This says to which one the key belongs.
-	c.w.Header().Set("X-Certificate-Version", v.ID.String())
-	return c.pem(key)
 }
 
 type jobDTO struct {

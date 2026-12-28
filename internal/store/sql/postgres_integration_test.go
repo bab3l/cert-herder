@@ -286,4 +286,5 @@ func TestIntegration_Postgres_Overviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkOverviews(t, newTestStore(db, dialectPostgres))
+	checkCollections(t, newTestStore(db, dialectPostgres))
 }
