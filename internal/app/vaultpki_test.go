@@ -6,6 +6,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,7 +69,11 @@ func newVaultPKI(t *testing.T, fault func(path string) (int, string)) string {
 
 func TestCompose_vaultPKIRevocation(t *testing.T) {
 	var refuse atomic.Bool
+	var signed atomic.Int32
 	url := newVaultPKI(t, func(path string) (int, string) {
+		if strings.HasPrefix(path, "pki/sign") {
+			signed.Add(1)
+		}
 		if path == "pki/revoke" && refuse.Load() {
 			return http.StatusForbidden, "permission denied"
 		}
@@ -78,7 +83,8 @@ func TestCompose_vaultPKIRevocation(t *testing.T) {
 	f.admin = f.key(domain.DefaultTenant)
 	f.issuer = f.post("/issuers", `{"name":"v","type":"vault_pki","config":{"address":"`+url+`","role":"web","auth":{"method":"approle","role_id":"r"}},"secrets":{"secret_id":"hush"}}`)["id"].(string)
 	path := "/certificates/" + f.post("/certificates", `{"name":"v","domains":["v.test"],"issuer_id":"`+f.issuer+`"}`)["id"].(string)
-	f.do(f.admin, "POST", path+"/sign-csr", csrBody(t), http.StatusCreated)
+	csr := csrBody(t)
+	f.do(f.admin, "POST", path+"/sign-csr", csr, http.StatusCreated)
 
 	refuse.Store(true)
 	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"superseded"}`, http.StatusBadRequest)
@@ -86,8 +92,15 @@ func TestCompose_vaultPKIRevocation(t *testing.T) {
 		t.Errorf("Vault did not revoke it: %v", got)
 	}
 	refuse.Store(false)
-	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"superseded"}`, http.StatusNoContent)
-	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"key_compromise"}`, http.StatusNoContent)
+	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"superseded"}`, http.StatusOK)
+	f.do(f.admin, "POST", path+"/sign-csr", csr, http.StatusCreated)
+	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"superseded"}`, http.StatusOK)
+	// Vault has revoked it already, but learns nothing of the key, so it must not be asked to sign it.
+	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"key_compromise"}`, http.StatusOK)
+	twin := "/certificates/" + f.post("/certificates", `{"name":"twin","domains":["v.test"],"issuer_id":"`+f.issuer+`"}`)["id"].(string)
+	if out := f.do(f.admin, "POST", twin+"/sign-csr", csr, http.StatusBadRequest); !strings.Contains(fmt.Sprint(out), "make a new one") || signed.Load() != 2 {
+		t.Errorf("signed %d times: %v", signed.Load(), out)
+	}
 	if got := f.get(path + "/versions/current"); got["revoked_at"] == nil || got["revocation_reason"] != "superseded" {
 		t.Errorf("the first revocation counts: %v", got)
 	}

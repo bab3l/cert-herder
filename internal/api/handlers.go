@@ -158,6 +158,8 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver),
 		errors.Is(err, port.ErrNotSupported):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
+	case errors.Is(err, port.ErrNoTrustedCA):
+		return apierr.New(http.StatusConflict, "no_trusted_ca", port.ErrNoTrustedCA.Error())
 	case errors.As(err, &ca):
 		slog.WarnContext(r.Context(), "a CA failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		if ca.Unavailable {

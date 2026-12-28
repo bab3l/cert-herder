@@ -13,9 +13,9 @@ import (
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/ca"
-	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 )
 
 const resourceAuthority = "ca"
@@ -505,7 +505,15 @@ func (h *Handlers) revokeSerial(c *call) error {
 	return c.json(http.StatusOK, toIssuedDTO(*issued))
 }
 
-// revokeVersion can be repeated after a failure in the middle.
+type revokedDTO struct {
+	Revoked []uuid.UUID `json:"revoked"`
+	// StillValid are other versions that programs still accept.
+	StillValid []uuid.UUID `json:"still_valid"`
+	Job        *jobDTO     `json:"job,omitempty"`
+}
+
+// revokeVersion can be repeated after a failure in the middle. After key_compromise it revokes all versions with
+// the same key.
 func (h *Handlers) revokeVersion(c *call) error {
 	cert, err := c.pathCertificate()
 	if err != nil {
@@ -525,44 +533,64 @@ func (h *Handlers) revokeVersion(c *call) error {
 	if err := in.Reason.Validate(); err != nil {
 		return err
 	}
-	latest, err := c.store.GetLatestVersion(c.Context(), cert.ID)
+	versions, err := c.store.ListVersions(c.Context(), cert.ID)
 	if err != nil {
 		return err
 	}
-	newest := latest != nil && latest.ID == v.ID
-	if in.Replace && !newest {
-		return domain.InvalidError("only the newest version can be replaced")
-	}
-	if in.Replace && latest.NeedsCSR() {
-		return domain.InvalidError("this version was signed for a CSR; revoke it without replace, and send a new CSR")
-	}
-	if err := h.revoke(c, cert, v, in.Reason); err != nil {
-		return err
-	}
-	_ = h.audit(c, domain.AuditCertRevoke, resourceCertificate, cert.ID.String(), map[string]string{
-		"version_id": v.ID.String(), "serial": v.Serial, "reason": string(in.Reason),
-	})
-	if in.Reason == domain.RevokedKeyCompromise && !cert.KeyExposed && latest != nil && crypto.SameCertificateKey(latest.LeafPEM, v.LeafPEM) {
-		cert.KeyExposed = true // so that the key is not used again
-		if err := c.store.UpdateCertificate(c.Context(), cert); err != nil {
-			return err
-		}
+	sameKey := func(o *domain.CertificateVersion) bool {
+		return in.Reason == domain.RevokedKeyCompromise && o.PublicKeyHash != "" && o.PublicKeyHash == v.PublicKeyHash
 	}
 	if in.Replace {
-		j, err := h.ACME.Enqueue(c.Context(), c.caller.TenantID, cert.ID, domain.JobCertRenew)
-		if err != nil {
-			return err
-		}
-		c.w.Header().Set("Location", "/api/v1/jobs/"+j.ID.String())
-		return c.json(http.StatusAccepted, toJobDTO(*j))
-	}
-	if newest {
-		// This also ends automatic renewal, until somebody issues the certificate again.
-		if err := c.store.SetStatus(c.Context(), cert.ID, domain.StatusRevoked); err != nil {
-			return err
+		if newest := &versions[0]; newest.ID != v.ID && !sameKey(newest) {
+			return domain.InvalidError("only the newest version can be replaced")
+		} else if newest.NeedsCSR() {
+			return domain.InvalidError("this version was signed for a CSR; revoke it without replace, and send a new CSR")
 		}
 	}
-	return c.noContent()
+	revoke := func(v *domain.CertificateVersion) error {
+		if err := h.revoke(c, cert, v, in.Reason); err != nil {
+			return err
+		}
+		return h.audit(c, domain.AuditCertRevoke, resourceCertificate, cert.ID.String(), map[string]string{
+			"version_id": v.ID.String(), "serial": v.Serial, "reason": string(in.Reason),
+		})
+	}
+	if err := revoke(v); err != nil {
+		return err
+	}
+	out := revokedDTO{Revoked: []uuid.UUID{v.ID}, StillValid: []uuid.UUID{}}
+	for i := range versions {
+		o := &versions[i]
+		if o.ID == v.ID || o.RevokedAt != nil || !time.Now().Before(o.NotAfter) {
+			continue
+		}
+		if sameKey(o) {
+			err := revoke(o)
+			var invalid domain.InvalidError
+			if err == nil {
+				out.Revoked = append(out.Revoked, o.ID)
+				continue
+			}
+			if !errors.As(err, &invalid) { // which is about a version from a CA that cannot be asked
+				return err
+			}
+		}
+		out.StillValid = append(out.StillValid, o.ID)
+	}
+	if !in.Replace {
+		return c.json(http.StatusOK, out)
+	}
+	j, err := h.ACME.Replace(c.Context(), c.caller.TenantID, cert.ID)
+	if errors.Is(err, acmesvc.ErrInProgress) {
+		return apierr.New(http.StatusConflict, "in_progress", "the certificate is revoked, but a renewal from before is still running, so no replacement was ordered; repeat the request in a moment")
+	}
+	if err != nil {
+		return err
+	}
+	dto := toJobDTO(*j)
+	out.Job = &dto
+	c.w.Header().Set("Location", "/api/v1/jobs/"+j.ID.String())
+	return c.json(http.StatusAccepted, out)
 }
 
 func (h *Handlers) revoke(c *call, cert *domain.Certificate, v *domain.CertificateVersion, reason domain.RevocationReason) error {
@@ -638,7 +666,7 @@ func (h *Handlers) signCSR(c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
-	v, err := h.ACME.SignCSR(c.Context(), c.caller.TenantID, cert.ID, []byte(in.CSR))
+	v, err := h.ACME.SignCSR(c.Context(), c.caller.TenantID, cert.ID, []byte(in.CSR), c.caller.Role != domain.RoleConsumer)
 	if err != nil {
 		return err
 	}

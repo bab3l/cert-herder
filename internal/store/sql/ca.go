@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,7 +26,7 @@ func authorityFromRow(r sqlcgen.CaAuthority) (domain.Authority, error) {
 	var p reader
 	return domain.Authority{
 		ID: p.id(r.ID), IssuerID: p.id(r.IssuerID), Root: r.Root != 0, RootID: p.nullID(r.RootID), State: domain.AuthorityState(r.State),
-		PublicKeyHash: r.PublicKeyHash, CSRPEM: []byte(r.CsrPem), CertificatePEM: []byte(r.CertificatePem), ChainPEM: []byte(r.ChainPem),
+		PublicKeyHash: r.PublicKeyHash, SubjectKey: r.Subject, Imported: r.Imported != 0, CSRPEM: []byte(r.CsrPem), CertificatePEM: []byte(r.CertificatePem), ChainPEM: []byte(r.ChainPem),
 		HasKey: r.PrivateKey != "", NotBefore: fromMillis(r.NotBefore), NotAfter: fromMillis(r.NotAfter), CreatedAt: fromMillis(r.CreatedAt),
 		ActivatedAt: fromNullMillis(r.ActivatedAt), RetiredAt: fromNullMillis(r.RetiredAt), RevokedAt: fromNullMillis(r.RevokedAt),
 		RevocationReason: domain.RevocationReason(r.RevocationReason), KeyExportedAt: fromNullMillis(r.KeyExportedAt),
@@ -36,7 +37,7 @@ func authorityFromRow(r sqlcgen.CaAuthority) (domain.Authority, error) {
 func issuedFromRow(r sqlcgen.CaIssued) (domain.IssuedCertificate, error) {
 	var p reader
 	i := domain.IssuedCertificate{
-		AuthorityID: p.id(r.AuthorityID), Serial: r.Serial, Fingerprint: r.Fingerprint, CertificateID: p.optionalID(r.CertificateID),
+		AuthorityID: p.id(r.AuthorityID), Serial: r.Serial, Fingerprint: r.Fingerprint, PublicKeyHash: r.PublicKeyHash, CertificateID: p.optionalID(r.CertificateID),
 		NotBefore: fromMillis(r.NotBefore), NotAfter: fromMillis(r.NotAfter), CreatedAt: fromMillis(r.CreatedAt),
 		RevokedAt: fromNullMillis(r.RevokedAt), RevocationReason: domain.RevocationReason(r.RevocationReason),
 	}
@@ -89,15 +90,13 @@ func (t *tenantStore) CreateAuthorities(ctx context.Context, list []*domain.Auth
 		}
 		a.HasKey = true
 	}
-	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+	err := t.inTx(ctx, func(q *sqlcgen.Queries) error {
 		for i, a := range list {
 			if err := q.InsertAuthority(ctx, sqlcgen.InsertAuthorityParams{
 				TenantID: t.tenant, ID: a.ID.String(), IssuerID: a.IssuerID.String(), Root: boolInt(a.Root), RootID: nullID(a.RootID), State: string(a.State),
-				PublicKeyHash: a.PublicKeyHash, PrivateKey: keys[i], CsrPem: string(a.CSRPEM), CertificatePem: string(a.CertificatePEM), ChainPem: string(a.ChainPEM),
+				PublicKeyHash: a.PublicKeyHash, Subject: a.SubjectKey, Imported: boolInt(a.Imported), PrivateKey: keys[i], CsrPem: string(a.CSRPEM), CertificatePem: string(a.CertificatePEM), ChainPem: string(a.ChainPEM),
 				NotBefore: a.NotBefore.UnixMilli(), NotAfter: a.NotAfter.UnixMilli(), CreatedAt: a.CreatedAt.UnixMilli(), CrlID: a.CRLID,
-			}); isUniqueError(err) {
-				return fmt.Errorf("%w: a CA with this key", port.ErrExists)
-			} else if err != nil {
+			}); err != nil {
 				return writeError(err)
 			}
 		}
@@ -108,13 +107,45 @@ func (t *tenantStore) CreateAuthorities(ctx context.Context, list []*domain.Auth
 		}
 		return nil
 	})
+	if errors.Is(err, port.ErrExists) {
+		return t.whatExists(ctx, list)
+	}
+	return err
 }
 
+// whatExists says why the database refused new CAs.
+func (t *tenantStore) whatExists(ctx context.Context, list []*domain.Authority) error {
+	for _, a := range list {
+		n, err := t.q.CountOwnAuthoritiesWithKey(ctx, sqlcgen.CountOwnAuthoritiesWithKeyParams{PublicKeyHash: a.PublicKeyHash, TenantID: t.tenant})
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: a CA with this key", port.ErrExists)
+		}
+		if n, err = t.q.CountAuthoritiesWithKey(ctx, sqlcgen.CountAuthoritiesWithKeyParams{PublicKeyHash: a.PublicKeyHash, NotTenantID: t.tenant}); err != nil {
+			return err
+		}
+		if n > 0 {
+			slog.WarnContext(ctx, "refused a CA, because another tenant has one with the same key, and each would publish its own CRL", "tenant_id", t.id)
+			return fmt.Errorf("%w: this CA's key cannot be used here. Make a new CA; the server's log has the reason", port.ErrExists)
+		}
+	}
+	return errSubjectExists
+}
+
+var errSubjectExists = fmt.Errorf("%w: another CA has the same subject; add a year or a number to common_name, or delete the other CA", port.ErrExists)
+
 func (t *tenantStore) CompleteAuthority(ctx context.Context, a *domain.Authority) error {
-	return changed(t.q.CompleteAuthority(ctx, sqlcgen.CompleteAuthorityParams{
+	err := changed(t.q.CompleteAuthority(ctx, sqlcgen.CompleteAuthorityParams{
+		Subject:        a.SubjectKey,
 		CertificatePem: string(a.CertificatePEM), ChainPem: string(a.ChainPEM), NotBefore: a.NotBefore.UnixMilli(), NotAfter: a.NotAfter.UnixMilli(),
 		TenantID: t.tenant, ID: a.ID.String(),
 	}))
+	if errors.Is(err, port.ErrExists) {
+		return errSubjectExists
+	}
+	return err
 }
 
 func (t *tenantStore) ActivateAuthority(ctx context.Context, issuerID, id uuid.UUID, now time.Time) error {
@@ -174,6 +205,11 @@ func (t *tenantStore) DeleteAuthority(ctx context.Context, issuerID, id uuid.UUI
 				return err
 			}
 		}
+		if a.Imported != 0 && !a.RevokedAt.Valid && a.NotAfter > now.UnixMilli() {
+			if err := inUse("this CA was imported, so certificates that are not recorded here may need it in the trust bundle until " + fromMillis(a.NotAfter).Format(time.DateOnly)); err != nil {
+				return err
+			}
+		}
 		counts, err := q.CountIssuedByAuthority(ctx, sqlcgen.CountIssuedByAuthorityParams{Now: now.UnixMilli(), TenantID: t.tenant, IssuerID: issuerID.String()})
 		if err != nil {
 			return err
@@ -198,6 +234,15 @@ func (t *tenantStore) DeleteAuthority(ctx context.Context, issuerID, id uuid.UUI
 		}
 		if root.PrivateKey != "" {
 			if err := inUse("this would also delete the key of its root"); err != nil {
+				return err
+			}
+		}
+		revoked, err := q.ListRevoked(ctx, sqlcgen.ListRevokedParams{TenantID: t.tenant, AuthorityID: root.ID, ExpiredBefore: now.UnixMilli()})
+		if err != nil {
+			return err
+		}
+		if len(revoked) > 0 {
+			if err := inUse("this would also delete the CRL of its root, which says that a CA is revoked that has not expired"); err != nil {
 				return err
 			}
 		}
@@ -241,7 +286,7 @@ func (t *tenantStore) recordIssued(ctx context.Context, q *sqlcgen.Queries, i *d
 		return err
 	}
 	return writeError(q.InsertIssued(ctx, sqlcgen.InsertIssuedParams{
-		TenantID: t.tenant, AuthorityID: i.AuthorityID.String(), Serial: i.Serial, Fingerprint: i.Fingerprint, CertificateID: optionalID(i.CertificateID),
+		TenantID: t.tenant, AuthorityID: i.AuthorityID.String(), Serial: i.Serial, Fingerprint: i.Fingerprint, PublicKeyHash: i.PublicKeyHash, CertificateID: optionalID(i.CertificateID),
 		NamesJson: names, NotBefore: i.NotBefore.UnixMilli(), NotAfter: i.NotAfter.UnixMilli(), CreatedAt: i.CreatedAt.UnixMilli(),
 	}))
 }
@@ -269,18 +314,20 @@ func (t *tenantStore) revokeIssued(ctx context.Context, q *sqlcgen.Queries, auth
 	if err := q.MarkCRLDue(ctx, sqlcgen.MarkCRLDueParams{TenantID: t.tenant, ID: authorityID.String()}); err != nil {
 		return false, err
 	}
-	fingerprint, err := q.RevokeIssued(ctx, sqlcgen.RevokeIssuedParams{
-		RevokedAt: nullMillis(&now), RevocationReason: string(reason), TenantID: t.tenant, AuthorityID: authorityID.String(), Serial: serial,
-	})
+	issued, err := q.GetIssued(ctx, sqlcgen.GetIssuedParams{TenantID: t.tenant, AuthorityID: authorityID.String(), Serial: serial})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, q.MarkVersionRevoked(ctx, sqlcgen.MarkVersionRevokedParams{
-		RevokedAt: nullMillis(&now), RevocationReason: string(reason), TenantID: t.tenant, Fingerprint: fingerprint,
+	n, err := q.RevokeIssued(ctx, sqlcgen.RevokeIssuedParams{
+		RevokedAt: nullMillis(&now), RevocationReason: string(reason), TenantID: t.tenant, AuthorityID: authorityID.String(), Serial: serial,
 	})
+	if err != nil {
+		return false, err
+	}
+	return n > 0, t.markRevoked(ctx, q, issued.Fingerprint, issued.PublicKeyHash, reason, now)
 }
 
 func (t *tenantStore) PublishCRL(ctx context.Context, authorityID uuid.UUID, now time.Time, sign port.SignCRL) (done bool, err error) {

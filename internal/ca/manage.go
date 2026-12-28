@@ -2,8 +2,10 @@ package ca
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -97,17 +99,22 @@ func (s *Service) revoke(ctx context.Context, store port.TenantStore, i *domain.
 	if !now.Before(i.NotAfter) {
 		return invalidf("the certificate has expired already")
 	}
+	// Also if it was revoked before: only now may others have the key, or a new certificate be unwanted.
+	if _, err := store.RevokeIssued(ctx, i.AuthorityID, i.Serial, reason, now); err != nil {
+		return err
+	}
 	if i.RevokedAt == nil {
-		if _, err := store.RevokeIssued(ctx, i.AuthorityID, i.Serial, reason, now); err != nil {
-			return err
-		}
 		i.RevokedAt, i.RevocationReason = &now, reason
 	}
 	s.publishSoon(ctx, store, i.AuthorityID)
 	return nil
 }
 
-const minExportPassword = 12
+const (
+	minExportPassword = 12
+	// exportIterations is what OWASP recommends for PBKDF2 with SHA-256. The file is opened rarely, and by people.
+	exportIterations = 600_000
+)
 
 // ExportRootKey returns the root that signed a, with its key, as a PKCS#12 file. That works only once. record
 // is called before.
@@ -130,7 +137,7 @@ func (s *Service) ExportRootKey(ctx context.Context, store port.TenantStore, a *
 	if err != nil {
 		return nil, err
 	}
-	file, err := pkcs12.Modern2023.Encode(key, p.cert, nil, password)
+	file, err := pkcs12.Modern2023.WithIterations(exportIterations).Encode(key, p.cert, nil, password)
 	if err != nil {
 		return nil, invalidf("the password contains characters that PKCS#12 does not allow")
 	}
@@ -190,10 +197,16 @@ func (s *Service) List(ctx context.Context, store port.TenantStore, i *domain.Is
 	if err != nil {
 		return nil, err
 	}
-	roots := map[uuid.UUID]*domain.Authority{}
+	roots, trusted := map[uuid.UUID]*domain.Authority{}, map[string]bool{}
 	for n := range list {
 		if list[n].Root {
 			roots[list[n].ID] = &list[n]
+		} else if inBundle(&list[n], s.now()) {
+			p, err := parse(&list[n])
+			if err != nil {
+				return nil, err
+			}
+			trusted[string(p.root().Raw)] = true
 		}
 	}
 	out := []Status{}
@@ -214,7 +227,11 @@ func (s *Service) List(ctx context.Context, store port.TenantStore, i *domain.Is
 			if urls := crlURLs(s.crlBase(config), a.CRLID); urls != nil {
 				st.CRLURL = urls[0]
 			}
-			st.Warning = s.warning(p, st.Root, longest)
+			if a.RevokedAt == nil {
+				st.Warning = s.warning(p, st.Root, longest)
+			} else if st.Warning, err = s.revokedWarning(ctx, p, st.Root, trusted[string(p.root().Raw)]); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, st)
 	}
@@ -224,18 +241,48 @@ func (s *Service) List(ctx context.Context, store port.TenantStore, i *domain.Is
 func (s *Service) warning(a *authority, root *domain.Authority, longest time.Duration) string {
 	now, until := s.now(), a.expiry()
 	switch {
-	case a.RevokedAt != nil && (root == nil || !root.HasKey):
-		return "Its root does not know that this CA is revoked, because the root's key is not here. Relying parties must stop trusting the root."
 	case a.State == domain.AuthorityActive && !now.Before(until):
 		return "This CA has expired. Add another and activate it."
 	case a.State == domain.AuthorityActive && until.Sub(now) < longest:
 		return "This CA expires before a new certificate would, so certificates are shortened or refused. Add another and activate it."
 	case a.State == domain.AuthorityActive && expiresSoon(a.NotBefore, until, now):
 		return "Less than a third of this CA's lifetime is left. Add another, and activate it once relying parties have the new trust bundle."
+	case a.State == domain.AuthorityRetired && a.Imported && now.Before(until):
+		return "This CA was imported, so there may be certificates from it that are not recorded here. It stays in the trust bundle until it expires on " +
+			until.Format(time.DateOnly) + ". Delete it when nobody needs it any more."
 	case a.State != domain.AuthorityRetired && root != nil && root.HasKey && root.KeyExportedAt != nil:
 		return "The root's key was exported but is still here. Check that you can open the file, and then delete the key here."
 	}
 	return ""
+}
+
+// revokedWarning says who still accepts certificates from a revoked CA. trusted is whether its root is still in the
+// trust bundle, which is so if another CA has the same one.
+func (s *Service) revokedWarning(ctx context.Context, a *authority, root *domain.Authority, trusted bool) (string, error) {
+	if !s.now().Before(a.expiry()) {
+		return "", nil
+	}
+	known := root != nil && root.HasKey
+	if root != nil && !known { // the last CRL is from when the key was deleted
+		der, err := s.CRLs.GetCRL(ctx, root.CRLID)
+		if err != nil {
+			return "", err
+		}
+		if crl, err := x509.ParseRevocationList(der); err == nil {
+			known = slices.ContainsFunc(crl.RevokedCertificateEntries, func(e x509.RevocationListEntry) bool { return e.SerialNumber.Cmp(a.cert.SerialNumber) == 0 })
+		}
+	}
+	const shared = "Its root is still in the trust bundle, because another CA of this issuer has the same one. "
+	switch {
+	case trusted && known:
+		return shared + "Programs that do not check the root's CRL still accept certificates from this CA. To end that, replace the other CA by one with a new root.", nil
+	case trusted:
+		return shared + "The root does not know that this CA is revoked, because the root's key is not here, so certificates from this CA are still accepted. " +
+			"Replace the other CA by one with a new root, or revoke this one with the offline root and give its CRL to all relying parties.", nil
+	case !known:
+		return "Its root does not know that this CA is revoked, because the root's key is not here. Relying parties must stop trusting the root.", nil
+	}
+	return "", nil
 }
 
 // longestLifetime returns that of the certificates that the issuer has to make.

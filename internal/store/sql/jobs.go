@@ -31,9 +31,13 @@ func jobFromRow(r sqlcgen.Job) (domain.Job, error) {
 }
 
 func (t *tenantStore) EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool, error) {
+	return t.enqueueIfNone(ctx, t.q, j)
+}
+
+func (t *tenantStore) enqueueIfNone(ctx context.Context, q *sqlcgen.Queries, j *domain.Job) (bool, error) {
 	now := time.Now().UTC()
 	id := uuid.New()
-	n, err := t.q.InsertJob(ctx, sqlcgen.InsertJobParams{
+	n, err := q.InsertJob(ctx, sqlcgen.InsertJobParams{
 		ID: id.String(), TenantID: t.tenant, Kind: string(j.Kind), SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID),
 		MaxAttempts: int64(j.MaxAttempts), RunAt: j.RunAt.UnixMilli(), RequestedBy: j.RequestedBy,
 		TraceParent: j.TraceParent, Baseline: j.Baseline, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
@@ -46,12 +50,25 @@ func (t *tenantStore) EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool
 }
 
 func (t *tenantStore) EnqueueJob(ctx context.Context, j *domain.Job) error {
-	// The existing job can finish between the statements, so go round again if it has gone.
-	for range 5 {
-		if ok, err := t.EnqueueJobIfNone(ctx, j); err != nil || ok {
+	return t.enqueue(ctx, t.q, j)
+}
+
+func (t *tenantStore) EnqueueJobReopening(ctx context.Context, j *domain.Job) error {
+	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := q.ReopenCertificate(ctx, sqlcgen.ReopenCertificateParams{UpdatedAt: formatTime(time.Now()), TenantID: t.tenant, ID: j.SubjectID.String()}); err != nil {
 			return err
 		}
-		n, err := t.q.ReplaceQueuedJob(ctx, sqlcgen.ReplaceQueuedJobParams{
+		return t.enqueue(ctx, q, j)
+	})
+}
+
+func (t *tenantStore) enqueue(ctx context.Context, q *sqlcgen.Queries, j *domain.Job) error {
+	// The existing job can finish between the statements, so go round again if it has gone.
+	for range 5 {
+		if ok, err := t.enqueueIfNone(ctx, q, j); err != nil || ok {
+			return err
+		}
+		n, err := q.ReplaceQueuedJob(ctx, sqlcgen.ReplaceQueuedJobParams{
 			Kind: string(j.Kind), RunAt: j.RunAt.UnixMilli(), MaxAttempts: int64(j.MaxAttempts),
 			RequestedBy: j.RequestedBy, TraceParent: j.TraceParent, Baseline: j.Baseline, UpdatedAt: time.Now().UnixMilli(),
 			TenantID: t.tenant, SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID),
@@ -59,7 +76,7 @@ func (t *tenantStore) EnqueueJob(ctx context.Context, j *domain.Job) error {
 		if err != nil {
 			return err
 		}
-		row, err := t.q.GetActiveJob(ctx, sqlcgen.GetActiveJobParams{TenantID: t.tenant, SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID)})
+		row, err := q.GetActiveJob(ctx, sqlcgen.GetActiveJobParams{TenantID: t.tenant, SubjectID: j.SubjectID.String(), TargetID: optionalID(j.TargetID)})
 		active, err := one(row, err, jobFromRow)
 		if err != nil {
 			return err

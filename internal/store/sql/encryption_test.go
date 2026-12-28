@@ -72,7 +72,7 @@ func (f *keyFixture) write(t *testing.T, s testStore) {
 		s.SaveACMEAccountKeyEnc(ctx, "https://ca.test/"+f.id.String(), "", key),
 		s.CreateIssuer(ctx, &domain.Issuer{ID: f.id, Name: f.id.String(), Type: domain.IssuerACME, Config: []byte("{}"), Secrets: secrets}),
 		s.CreateDestination(ctx, &domain.Destination{ID: f.id, Name: f.id.String(), Type: domain.DestinationVaultKV, Config: []byte("{}"), Secrets: secrets}),
-		s.CreateAuthorities(ctx, []*domain.Authority{{ID: f.id, IssuerID: f.id, State: domain.AuthorityReady, PublicKeyHash: f.id.String(), CRLID: f.id.String(), PrivateKeyPEM: key}}, nil),
+		s.CreateAuthorities(ctx, []*domain.Authority{{ID: f.id, IssuerID: f.id, State: domain.AuthorityReady, PublicKeyHash: f.id.String(), SubjectKey: f.id.String(), CRLID: f.id.String(), PrivateKeyPEM: key}}, nil),
 	} {
 		if err != nil {
 			t.Fatal(err)

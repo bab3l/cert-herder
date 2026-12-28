@@ -164,6 +164,15 @@ func (s *signer) Sign(ctx context.Context, r port.SignRequest) (*port.SignedCert
 
 func (s *signer) sign(ctx context.Context, pub crypto.PublicKey, r port.SignRequest) (*port.SignedCertificate, error) {
 	now := s.now()
+	keyHash, err := chcrypto.PublicKeyHash(pub)
+	if err != nil {
+		return nil, err
+	}
+	if compromised, err := s.store.KeyCompromised(ctx, keyHash); err != nil {
+		return nil, err
+	} else if compromised {
+		return nil, domain.InvalidError(port.ErrCompromisedKey.Error())
+	}
 	list, err := s.store.ListAuthorities(ctx, s.issuer.ID, now)
 	if err != nil {
 		return nil, err
@@ -227,7 +236,7 @@ func (s *signer) sign(ctx context.Context, pub crypto.PublicKey, r port.SignRequ
 	}
 	// From here on it may be used. A crash before this loses it together with its record, which harms nobody.
 	if err := s.store.RecordIssued(ctx, &domain.IssuedCertificate{
-		AuthorityID: active.ID, Serial: serial, Fingerprint: fingerprint, CertificateID: id, Names: r.Names,
+		AuthorityID: active.ID, Serial: serial, Fingerprint: fingerprint, PublicKeyHash: keyHash, CertificateID: id, Names: r.Names,
 		NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, CreatedAt: now,
 	}); err != nil {
 		return nil, fmt.Errorf("record the new certificate: %w", err)
@@ -297,14 +306,15 @@ func (a *authority) accepts(leaf *x509.Certificate, now time.Time) error {
 
 // TrustBundle returns the roots of the authorities that are or will be in use. A revoked one does not count.
 func (s *signer) TrustBundle(ctx context.Context) ([]byte, error) {
-	list, err := s.store.ListAuthorities(ctx, s.issuer.ID, s.now())
+	now := s.now()
+	list, err := s.store.ListAuthorities(ctx, s.issuer.ID, now)
 	if err != nil {
 		return nil, err
 	}
 	var roots []*x509.Certificate
 	seen := map[string]bool{}
 	for i := range list {
-		if !inBundle(&list[i]) {
+		if !inBundle(&list[i], now) {
 			continue
 		}
 		a, err := parse(&list[i])
@@ -317,16 +327,22 @@ func (s *signer) TrustBundle(ctx context.Context) ([]byte, error) {
 		}
 	}
 	if len(roots) == 0 {
-		return nil, invalidf("issuer %s has no CA to trust yet", s.issuer.Name)
+		return nil, port.ErrNoTrustedCA
 	}
 	return encode(roots...), nil
 }
 
-func inBundle(a *domain.Authority) bool {
-	if a.Root || a.RevokedAt != nil {
+func inBundle(a *domain.Authority, now time.Time) bool {
+	if a.Root || a.RevokedAt != nil || !now.Before(a.NotAfter) {
 		return false
 	}
-	return a.State == domain.AuthorityReady || a.State == domain.AuthorityActive || (a.State == domain.AuthorityRetired && a.Unexpired > 0)
+	switch a.State {
+	case domain.AuthorityReady, domain.AuthorityActive:
+		return true
+	case domain.AuthorityRetired:
+		return a.Unexpired > 0 || a.Imported
+	}
+	return false
 }
 
 // Revoke revokes a certificate that any CA of the tenant signed here, as the issuer may have changed since.

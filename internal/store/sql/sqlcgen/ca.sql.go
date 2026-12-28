@@ -74,12 +74,13 @@ func (q *Queries) ClearAuthorityKey(ctx context.Context, arg ClearAuthorityKeyPa
 
 const completeAuthority = `-- name: CompleteAuthority :execrows
 UPDATE ca_authorities SET
-    state = 'ready', certificate_pem = ?1, chain_pem = ?2,
-    not_before = ?3, not_after = ?4
-WHERE tenant_id = ?5 AND id = ?6 AND state = 'pending'
+    state = 'ready', subject = ?1, certificate_pem = ?2, chain_pem = ?3,
+    not_before = ?4, not_after = ?5
+WHERE tenant_id = ?6 AND id = ?7 AND state = 'pending'
 `
 
 type CompleteAuthorityParams struct {
+	Subject        string
 	CertificatePem string
 	ChainPem       string
 	NotBefore      int64
@@ -90,6 +91,7 @@ type CompleteAuthorityParams struct {
 
 func (q *Queries) CompleteAuthority(ctx context.Context, arg CompleteAuthorityParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, completeAuthority,
+		arg.Subject,
 		arg.CertificatePem,
 		arg.ChainPem,
 		arg.NotBefore,
@@ -171,6 +173,23 @@ func (q *Queries) CountAuthoritiesOfRoot(ctx context.Context, arg CountAuthoriti
 	return count, err
 }
 
+const countAuthoritiesWithKey = `-- name: CountAuthoritiesWithKey :one
+SELECT COUNT(*) FROM ca_authorities WHERE public_key_hash = ?1 AND tenant_id <> ?2
+`
+
+type CountAuthoritiesWithKeyParams struct {
+	PublicKeyHash string
+	NotTenantID   string
+}
+
+// Covers every tenant, because a CA key may be used by one only.
+func (q *Queries) CountAuthoritiesWithKey(ctx context.Context, arg CountAuthoritiesWithKeyParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countAuthoritiesWithKey, arg.PublicKeyHash, arg.NotTenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countIssuedByAuthority = `-- name: CountIssuedByAuthority :many
 SELECT i.authority_id, COUNT(*) AS total,
        CAST(SUM(CASE WHEN i.not_after > ?1 THEN 1 ELSE 0 END) AS BIGINT) AS unexpired
@@ -215,6 +234,22 @@ func (q *Queries) CountIssuedByAuthority(ctx context.Context, arg CountIssuedByA
 	return items, nil
 }
 
+const countOwnAuthoritiesWithKey = `-- name: CountOwnAuthoritiesWithKey :one
+SELECT COUNT(*) FROM ca_authorities WHERE public_key_hash = ?1 AND tenant_id = ?2
+`
+
+type CountOwnAuthoritiesWithKeyParams struct {
+	PublicKeyHash string
+	TenantID      string
+}
+
+func (q *Queries) CountOwnAuthoritiesWithKey(ctx context.Context, arg CountOwnAuthoritiesWithKeyParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOwnAuthoritiesWithKey, arg.PublicKeyHash, arg.TenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteAuthority = `-- name: DeleteAuthority :execrows
 DELETE FROM ca_authorities WHERE tenant_id = ?1 AND id = ?2
 `
@@ -247,7 +282,7 @@ func (q *Queries) DeleteIssued(ctx context.Context, arg DeleteIssuedParams) erro
 }
 
 const findIssued = `-- name: FindIssued :many
-SELECT tenant_id, authority_id, serial, fingerprint, certificate_id, names_json, not_before, not_after, created_at, revoked_at, revocation_reason FROM ca_issued WHERE tenant_id = ?1 AND serial = ?2
+SELECT tenant_id, authority_id, serial, fingerprint, public_key_hash, certificate_id, names_json, not_before, not_after, created_at, revoked_at, revocation_reason FROM ca_issued WHERE tenant_id = ?1 AND serial = ?2
 `
 
 type FindIssuedParams struct {
@@ -269,6 +304,7 @@ func (q *Queries) FindIssued(ctx context.Context, arg FindIssuedParams) ([]CaIss
 			&i.AuthorityID,
 			&i.Serial,
 			&i.Fingerprint,
+			&i.PublicKeyHash,
 			&i.CertificateID,
 			&i.NamesJson,
 			&i.NotBefore,
@@ -291,7 +327,7 @@ func (q *Queries) FindIssued(ctx context.Context, arg FindIssuedParams) ([]CaIss
 }
 
 const getAuthority = `-- name: GetAuthority :one
-SELECT tenant_id, id, issuer_id, root, root_id, state, public_key_hash, private_key, csr_pem, certificate_pem, chain_pem, not_before, not_after, created_at, activated_at, retired_at, revoked_at, revocation_reason, key_exported_at, crl_id, crl_number, crl_der, crl_next_update, crl_due_at FROM ca_authorities WHERE tenant_id = ?1 AND id = ?2
+SELECT tenant_id, id, issuer_id, root, root_id, state, public_key_hash, subject, imported, private_key, csr_pem, certificate_pem, chain_pem, not_before, not_after, created_at, activated_at, retired_at, revoked_at, revocation_reason, key_exported_at, crl_id, crl_number, crl_der, crl_next_update, crl_due_at FROM ca_authorities WHERE tenant_id = ?1 AND id = ?2
 `
 
 type GetAuthorityParams struct {
@@ -310,6 +346,8 @@ func (q *Queries) GetAuthority(ctx context.Context, arg GetAuthorityParams) (CaA
 		&i.RootID,
 		&i.State,
 		&i.PublicKeyHash,
+		&i.Subject,
+		&i.Imported,
 		&i.PrivateKey,
 		&i.CsrPem,
 		&i.CertificatePem,
@@ -343,9 +381,39 @@ func (q *Queries) GetCRL(ctx context.Context, crlID string) (string, error) {
 	return crl_der, err
 }
 
+const getIssued = `-- name: GetIssued :one
+SELECT tenant_id, authority_id, serial, fingerprint, public_key_hash, certificate_id, names_json, not_before, not_after, created_at, revoked_at, revocation_reason FROM ca_issued WHERE tenant_id = ?1 AND authority_id = ?2 AND serial = ?3
+`
+
+type GetIssuedParams struct {
+	TenantID    string
+	AuthorityID string
+	Serial      string
+}
+
+func (q *Queries) GetIssued(ctx context.Context, arg GetIssuedParams) (CaIssued, error) {
+	row := q.db.QueryRowContext(ctx, getIssued, arg.TenantID, arg.AuthorityID, arg.Serial)
+	var i CaIssued
+	err := row.Scan(
+		&i.TenantID,
+		&i.AuthorityID,
+		&i.Serial,
+		&i.Fingerprint,
+		&i.PublicKeyHash,
+		&i.CertificateID,
+		&i.NamesJson,
+		&i.NotBefore,
+		&i.NotAfter,
+		&i.CreatedAt,
+		&i.RevokedAt,
+		&i.RevocationReason,
+	)
+	return i, err
+}
+
 const insertAuthority = `-- name: InsertAuthority :exec
-INSERT INTO ca_authorities (tenant_id, id, issuer_id, root, root_id, state, public_key_hash, private_key, csr_pem, certificate_pem, chain_pem, not_before, not_after, created_at, crl_id)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+INSERT INTO ca_authorities (tenant_id, id, issuer_id, root, root_id, state, public_key_hash, subject, imported, private_key, csr_pem, certificate_pem, chain_pem, not_before, not_after, created_at, crl_id)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
 `
 
 type InsertAuthorityParams struct {
@@ -356,6 +424,8 @@ type InsertAuthorityParams struct {
 	RootID         sql.NullString
 	State          string
 	PublicKeyHash  string
+	Subject        string
+	Imported       int64
 	PrivateKey     string
 	CsrPem         string
 	CertificatePem string
@@ -375,6 +445,8 @@ func (q *Queries) InsertAuthority(ctx context.Context, arg InsertAuthorityParams
 		arg.RootID,
 		arg.State,
 		arg.PublicKeyHash,
+		arg.Subject,
+		arg.Imported,
 		arg.PrivateKey,
 		arg.CsrPem,
 		arg.CertificatePem,
@@ -388,8 +460,8 @@ func (q *Queries) InsertAuthority(ctx context.Context, arg InsertAuthorityParams
 }
 
 const insertIssued = `-- name: InsertIssued :exec
-INSERT INTO ca_issued (tenant_id, authority_id, serial, fingerprint, certificate_id, names_json, not_before, not_after, created_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+INSERT INTO ca_issued (tenant_id, authority_id, serial, fingerprint, public_key_hash, certificate_id, names_json, not_before, not_after, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
 `
 
 type InsertIssuedParams struct {
@@ -397,6 +469,7 @@ type InsertIssuedParams struct {
 	AuthorityID   string
 	Serial        string
 	Fingerprint   string
+	PublicKeyHash string
 	CertificateID string
 	NamesJson     string
 	NotBefore     int64
@@ -410,6 +483,7 @@ func (q *Queries) InsertIssued(ctx context.Context, arg InsertIssuedParams) erro
 		arg.AuthorityID,
 		arg.Serial,
 		arg.Fingerprint,
+		arg.PublicKeyHash,
 		arg.CertificateID,
 		arg.NamesJson,
 		arg.NotBefore,
@@ -420,7 +494,7 @@ func (q *Queries) InsertIssued(ctx context.Context, arg InsertIssuedParams) erro
 }
 
 const listAuthorities = `-- name: ListAuthorities :many
-SELECT tenant_id, id, issuer_id, root, root_id, state, public_key_hash, private_key, csr_pem, certificate_pem, chain_pem, not_before, not_after, created_at, activated_at, retired_at, revoked_at, revocation_reason, key_exported_at, crl_id, crl_number, crl_der, crl_next_update, crl_due_at FROM ca_authorities WHERE tenant_id = ?1 AND issuer_id = ?2 ORDER BY created_at, root DESC, id
+SELECT tenant_id, id, issuer_id, root, root_id, state, public_key_hash, subject, imported, private_key, csr_pem, certificate_pem, chain_pem, not_before, not_after, created_at, activated_at, retired_at, revoked_at, revocation_reason, key_exported_at, crl_id, crl_number, crl_der, crl_next_update, crl_due_at FROM ca_authorities WHERE tenant_id = ?1 AND issuer_id = ?2 ORDER BY created_at, root DESC, id
 `
 
 type ListAuthoritiesParams struct {
@@ -445,6 +519,8 @@ func (q *Queries) ListAuthorities(ctx context.Context, arg ListAuthoritiesParams
 			&i.RootID,
 			&i.State,
 			&i.PublicKeyHash,
+			&i.Subject,
+			&i.Imported,
 			&i.PrivateKey,
 			&i.CsrPem,
 			&i.CertificatePem,
@@ -512,7 +588,7 @@ func (q *Queries) ListDueCRLs(ctx context.Context, now int64) ([]ListDueCRLsRow,
 }
 
 const listIssued = `-- name: ListIssued :many
-SELECT i.tenant_id, i.authority_id, i.serial, i.fingerprint, i.certificate_id, i.names_json, i.not_before, i.not_after, i.created_at, i.revoked_at, i.revocation_reason FROM ca_issued i
+SELECT i.tenant_id, i.authority_id, i.serial, i.fingerprint, i.public_key_hash, i.certificate_id, i.names_json, i.not_before, i.not_after, i.created_at, i.revoked_at, i.revocation_reason FROM ca_issued i
 INNER JOIN ca_authorities a ON a.tenant_id = i.tenant_id AND a.id = i.authority_id
 WHERE i.tenant_id = ?1 AND a.issuer_id = ?2 AND i.not_after > ?3
 ORDER BY i.created_at DESC, i.serial
@@ -538,6 +614,7 @@ func (q *Queries) ListIssued(ctx context.Context, arg ListIssuedParams) ([]CaIss
 			&i.AuthorityID,
 			&i.Serial,
 			&i.Fingerprint,
+			&i.PublicKeyHash,
 			&i.CertificateID,
 			&i.NamesJson,
 			&i.NotBefore,
@@ -731,10 +808,9 @@ func (q *Queries) RevokeAuthority(ctx context.Context, arg RevokeAuthorityParams
 	return result.RowsAffected()
 }
 
-const revokeIssued = `-- name: RevokeIssued :one
+const revokeIssued = `-- name: RevokeIssued :execrows
 UPDATE ca_issued SET revoked_at = ?1, revocation_reason = ?2
 WHERE tenant_id = ?3 AND authority_id = ?4 AND serial = ?5 AND revoked_at IS NULL
-RETURNING fingerprint
 `
 
 type RevokeIssuedParams struct {
@@ -745,17 +821,18 @@ type RevokeIssuedParams struct {
 	Serial           string
 }
 
-func (q *Queries) RevokeIssued(ctx context.Context, arg RevokeIssuedParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, revokeIssued,
+func (q *Queries) RevokeIssued(ctx context.Context, arg RevokeIssuedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeIssued,
 		arg.RevokedAt,
 		arg.RevocationReason,
 		arg.TenantID,
 		arg.AuthorityID,
 		arg.Serial,
 	)
-	var fingerprint string
-	err := row.Scan(&fingerprint)
-	return fingerprint, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const storeCRL = `-- name: StoreCRL :exec
