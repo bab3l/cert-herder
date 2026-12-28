@@ -127,6 +127,21 @@ func (q *Queries) DeleteQueuedJobs(ctx context.Context, arg DeleteQueuedJobsPara
 	return err
 }
 
+const deleteQueuedRevocationJobs = `-- name: DeleteQueuedRevocationJobs :exec
+DELETE FROM jobs WHERE jobs.tenant_id = ?1 AND kind = 'cert.revoke' AND state = 'queued'
+  AND subject_id IN (SELECT v.id FROM certificate_versions v WHERE v.tenant_id = ?1 AND v.fingerprint = ?2)
+`
+
+type DeleteQueuedRevocationJobsParams struct {
+	TenantID    string
+	Fingerprint string
+}
+
+func (q *Queries) DeleteQueuedRevocationJobs(ctx context.Context, arg DeleteQueuedRevocationJobsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteQueuedRevocationJobs, arg.TenantID, arg.Fingerprint)
+	return err
+}
+
 const extendJob = `-- name: ExtendJob :execrows
 UPDATE jobs SET locked_until = ?1
 WHERE id = ?2 AND locked_by = ?3 AND state = 'running'

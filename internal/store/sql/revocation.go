@@ -2,8 +2,11 @@ package sqlstore
 
 import (
 	"context"
+	"math"
 	"slices"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
@@ -73,6 +76,10 @@ func (t *tenantStore) startRevocation(ctx context.Context, q *sqlcgen.Queries, r
 	if first != "" {
 		certificates = slices.Insert(slices.DeleteFunc(certificates, func(id string) bool { return id == first }), 0, first)
 	}
+	issuers, err := q.ListIssuers(ctx, t.tenant)
+	if err != nil {
+		return nil, err
+	}
 	stored := map[string]bool{} // fingerprints
 	for _, id := range certificates {
 		if _, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: id}); err != nil {
@@ -88,7 +95,7 @@ func (t *tenantStore) startRevocation(ctx context.Context, q *sqlcgen.Queries, r
 			return nil, err
 		}
 		var p reader
-		a := domain.AffectedCertificate{ID: p.id(c.ID), Name: c.Name, IssuerID: p.nullID(c.IssuerID)}
+		a := domain.AffectedCertificate{ID: p.id(c.ID), Name: c.Name}
 		if p.err != nil {
 			return nil, p.err
 		}
@@ -102,8 +109,9 @@ func (t *tenantStore) startRevocation(ctx context.Context, q *sqlcgen.Queries, r
 		for i := range versions {
 			v := &versions[i]
 			withKey := compromised && v.PublicKeyHash == keyHash
-			// A built-in CA knows what it signed. Vault can be asked while the certificate has its issuer.
-			canAsk := c.ProviderKind == string(domain.ProviderKindInternal) && v.ProviderKind == domain.ProviderKindInternal ||
+			// A built-in CA knows what it signed. Others can be asked while their issuer is here.
+			canAsk := v.ProviderKind == domain.ProviderKindInternal && (v.RevokedAt != nil || v.IssuerID != nil &&
+				slices.ContainsFunc(issuers, func(i sqlcgen.Issuer) bool { return i.ID == v.IssuerID.String() })) ||
 				slices.ContainsFunc(issued, func(i domain.IssuedCertificate) bool { return i.Fingerprint == v.Fingerprint })
 			if out.Version != nil && v.ID == out.Version.ID && !canAsk {
 				return nil, port.ErrNotSupported
@@ -128,7 +136,16 @@ func (t *tenantStore) startRevocation(ctx context.Context, q *sqlcgen.Queries, r
 			}
 			switch {
 			case wanted:
-				if err := q.SetRevocationPending(ctx, sqlcgen.SetRevocationPendingParams{TenantID: t.tenant, ID: v.ID.String()}); err != nil {
+				if err := q.SetRevocationPending(ctx, sqlcgen.SetRevocationPendingParams{
+					TenantID: t.tenant, ID: v.ID.String(), RevocationReason: string(r.Reason),
+				}); err != nil {
+					return nil, err
+				}
+				// Whoever asked tells the CA now, so this is for later. One that waits already keeps its time.
+				if _, err := t.enqueueIfNone(ctx, q, &domain.Job{
+					Kind: domain.JobCertRevoke, SubjectID: v.ID, MaxAttempts: math.MaxInt32, RequestedBy: r.RequestedBy,
+					RunAt: r.At.Add(domain.RevocationRetryDelay(0)),
+				}); err != nil {
 					return nil, err
 				}
 				stored[v.Fingerprint] = true
@@ -159,6 +176,15 @@ func (t *tenantStore) setRevoked(ctx context.Context, q *sqlcgen.Queries, certif
 		Status: string(domain.StatusRevoked), UpdatedAt: formatTime(time.Now()), TenantID: t.tenant, ID: certificate,
 	})
 	return err
+}
+
+func (t *tenantStore) PendingRevocation(ctx context.Context, versionID uuid.UUID) (*domain.CertificateVersion, error) {
+	row, err := t.q.GetPendingRevocation(ctx, sqlcgen.GetPendingRevocationParams{TenantID: t.tenant, ID: versionID.String()})
+	return one(row, err, versionFromRow)
+}
+
+func (s *Store) CountPendingRevocations(ctx context.Context, now time.Time) (int64, error) {
+	return s.q.CountPendingRevocations(ctx, formatTime(now))
 }
 
 func (t *tenantStore) MarkVersionRevoked(ctx context.Context, fingerprint string, reason domain.RevocationReason, at time.Time) error {
@@ -205,6 +231,9 @@ func (t *tenantStore) markRevoked(ctx context.Context, q *sqlcgen.Queries, finge
 				return err
 			}
 		}
+	}
+	if err := q.DeleteQueuedRevocationJobs(ctx, sqlcgen.DeleteQueuedRevocationJobsParams{TenantID: t.tenant, Fingerprint: fingerprint}); err != nil {
+		return err
 	}
 	return q.MarkVersionRevoked(ctx, sqlcgen.MarkVersionRevokedParams{
 		RevokedAt: nullMillis(&at), RevocationReason: string(reason), TenantID: t.tenant, Fingerprint: fingerprint,

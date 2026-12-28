@@ -138,6 +138,7 @@ type CertificateVersion struct {
 	RevokedAt         sql.NullInt64
 	RevocationReason  string
 	RevocationPending int64
+	IssuerID          sql.NullString
 }
 
 type CompromisedKey struct {

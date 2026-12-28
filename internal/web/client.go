@@ -57,6 +57,7 @@ type version struct {
 	// RevokedAt is set for a revoked version.
 	RevokedAt         *time.Time `json:"revoked_at"`
 	RevocationReason  string     `json:"revocation_reason"`
+	ProviderKind      string     `json:"provider_kind"`
 	RevocationPending bool       `json:"revocation_pending"` // the CA has not confirmed it, so programs still accept it
 }
 

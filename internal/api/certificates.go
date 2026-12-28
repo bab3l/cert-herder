@@ -74,8 +74,11 @@ type versionDTO struct {
 	// RevocationPending is set while the CA has not confirmed a revocation that was asked for here.
 	RevocationPending bool   `json:"revocation_pending,omitempty"`
 	RevocationReason  string `json:"revocation_reason,omitempty"`
-	CertificatePEM    string `json:"certificate_pem,omitempty"`
-	ChainPEM          string `json:"chain_pem,omitempty"`
+	// ProviderKind and IssuerID say who signed it, as the certificate may have another issuer by now.
+	ProviderKind   string     `json:"provider_kind"`
+	IssuerID       *uuid.UUID `json:"issuer_id,omitempty"`
+	CertificatePEM string     `json:"certificate_pem,omitempty"`
+	ChainPEM       string     `json:"chain_pem,omitempty"`
 }
 
 func toInput(c domain.Certificate) certificateInput {
@@ -123,6 +126,7 @@ func toVersionDTO(v domain.CertificateVersion) versionDTO {
 		ID: v.ID.String(), Sequence: v.Sequence, NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter), Fingerprint: v.Fingerprint,
 		Serial: v.Serial, RenewAfter: formatTimePtr(v.RenewAfter), HasPrivateKey: v.HasPrivateKey, HasChain: len(v.ChainPEM) > 0,
 		CreatedAt: formatTime(v.CreatedAt), RevokedAt: formatTimePtr(v.RevokedAt), RevocationReason: string(v.RevocationReason), RevocationPending: v.RevocationPending,
+		ProviderKind: string(v.ProviderKind), IssuerID: v.IssuerID,
 	}
 }
 

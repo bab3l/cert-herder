@@ -31,12 +31,13 @@ type Source interface {
 	CountDueJobs(ctx context.Context, now time.Time) ([]domain.DueJobs, error)
 	CountByExpiry(ctx context.Context, now time.Time) ([]domain.ExpiryCount, error)
 	CountUncollected(ctx context.Context) (domain.UncollectedCount, error)
+	CountPendingRevocations(ctx context.Context, now time.Time) (int64, error)
 	CountAuthorities(ctx context.Context) ([]domain.AuthorityCount, error)
 }
 
 // queued are the kinds of jobs that exist, so that each always has a value.
 var queued = []domain.JobKind{
-	domain.JobCertIssue, domain.JobCertRenew, domain.JobCertRenewDue, domain.JobDeliver, domain.JobDeliveryCheck, domain.JobDestinationLogin,
+	domain.JobCertIssue, domain.JobCertRenew, domain.JobCertRenewDue, domain.JobCertRevoke, domain.JobDeliver, domain.JobDeliveryCheck, domain.JobDestinationLogin,
 }
 
 type snapshot struct {
@@ -48,6 +49,7 @@ type snapshot struct {
 	deliveries   []domain.DeliveryCount
 	expiry       []domain.ExpiryCount
 	uncollected  domain.UncollectedCount
+	unconfirmed  int64
 	authorities  []domain.AuthorityCount
 }
 
@@ -133,6 +135,9 @@ func (r *reader) load(ctx context.Context) (*snapshot, error) {
 	if s.uncollected, err = r.source.CountUncollected(ctx); err != nil {
 		return nil, err
 	}
+	if s.unconfirmed, err = r.source.CountPendingRevocations(ctx, now); err != nil {
+		return nil, err
+	}
 	if s.authorities, err = r.source.CountAuthorities(ctx); err != nil {
 		return nil, err
 	}
@@ -172,6 +177,8 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 
 	uncollected := gauge("cert_herder.certificates_uncollected", "Certificates whose current version nobody has collected, although an older one was.")
 	remaining := seconds("cert_herder.uncollected.min_remaining", "Time until the first collected version of an uncollected certificate expires; negative once it has.")
+
+	unconfirmed := gauge("cert_herder.revocations_pending", "Versions of certificates that were to be revoked, but whose CA has not confirmed it, so that programs accept them until they expire.")
 
 	caExpiry := seconds("cert_herder.ca.expiry.timestamp", "When a CA of a built-in issuer expires, as Unix time.")
 	caIssued := gauge("cert_herder.ca.certificates_signed", "Certificates that a CA of a built-in issuer has signed, including those that expired.")
@@ -228,6 +235,7 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 		if s.uncollected.Total > 0 {
 			o.ObserveFloat64(remaining, s.uncollected.FirstExpiry.Sub(s.at).Seconds())
 		}
+		o.ObserveInt64(unconfirmed, s.unconfirmed)
 		for _, a := range s.authorities {
 			role := "issuing"
 			if a.Root {

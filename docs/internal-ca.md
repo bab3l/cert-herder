@@ -234,7 +234,17 @@ another reason does the same, but the CRL keeps the first reason.
 The decision is stored in one step before any CA is told. A renewal that ended before it is part of the answer, and one
 that ends later is discarded. If Vault then fails or refuses, the answer is an error with the same lists, and the
 version has `revocation_pending`: the certificate is `revoked` here and its key is not used again, but **programs still
-accept the version**. Send the request again for that version until it succeeds; no replacement is ordered before.
+accept the version**. cert-herder asks Vault again in the background, first after a minute, then less and less often, but at
+least once an hour, until Vault confirms or the version expires. It does so too if it stopped before it could ask. You can
+send the request again at any time to have it done now. Watch `cert_herder_revocations_pending`, for which there is an
+[alert](telemetry.md#suggested-alerts). Deleting the certificate ends the retries.
+
+**A replacement is never ordered in the background.** If the request had `replace`, send it again, also after the
+revocation was confirmed, or issue the certificate again.
+
+The issuer that signed a version is the one that is asked, even if the certificate has another one by now. So an issuer
+cannot be deleted while versions from it are valid and not revoked, unless you add `?force=true`. After that they can
+only be revoked at the CA itself; pending revocations are not retried, but stay listed until the versions expire.
 
 cert-herder remembers what it signed after a certificate is deleted. `GET …/issuers/ISSUER_ID/issued` lists it, and
 

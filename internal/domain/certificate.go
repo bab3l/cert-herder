@@ -162,7 +162,11 @@ type CertificateVersion struct {
 	RevokedAt *time.Time
 	// RevocationPending is set if a revocation was decided that the CA has not confirmed.
 	RevocationPending bool
-	RevocationReason  RevocationReason
+	// RevocationReason is what somebody asked for, also while that is pending.
+	RevocationReason RevocationReason
+	// IssuerID is the issuer that signed it. The certificate may have another one by now, and this one may be
+	// deleted. It is nil if there was none, and for ACME versions from before cert-herder stored it.
+	IssuerID *uuid.UUID
 }
 
 // NeedsCSR reports whether the version was signed for a CSR that somebody sent, so that only they can renew it.

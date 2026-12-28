@@ -20,6 +20,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/delivery"
+	"github.com/cert-herder/cert-herder/internal/service/revocation"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
@@ -59,6 +60,7 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 	}
 	handlers := acmeSvc.JobHandlers(policy.DefaultLead)
 	maps.Copy(handlers, deliveries.JobHandlers())
+	maps.Copy(handlers, (&revocation.Service{CA: cas, Signer: issuers.signer, Store: st, Audit: alog}).JobHandlers())
 	worker := jobs.NewWorker(st, handlers)
 	worker.Held = deliveries.Held
 	acmeSvc.Wake, deliveries.Wake = worker.Wake, worker.Wake

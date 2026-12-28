@@ -290,9 +290,27 @@ func (t *tenantStore) UpdateIssuer(ctx context.Context, i *domain.Issuer) error 
 	})))
 }
 
-func (t *tenantStore) DeleteIssuer(ctx context.Context, id uuid.UUID) error {
-	err := deleted(t.q.DeleteIssuer(ctx, sqlcgen.DeleteIssuerParams{TenantID: t.tenant, ID: id.String()}))
-	if errors.Is(err, port.ErrInUse) {
+func (t *tenantStore) DeleteIssuer(ctx context.Context, id uuid.UUID, force bool) error {
+	err := t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		// No version is stored, and no revocation decided, until this ends.
+		if err := t.lockTenant(ctx, q); err != nil {
+			return err
+		}
+		versions, err := q.CountIssuerVersions(ctx, sqlcgen.CountIssuerVersionsParams{TenantID: t.tenant, IssuerID: nullString(id.String()), Now: formatTime(time.Now())})
+		if err != nil {
+			return err
+		}
+		// First, as force does not help against what refers to it.
+		if err := deleted(q.DeleteIssuer(ctx, sqlcgen.DeleteIssuerParams{TenantID: t.tenant, ID: id.String()})); err != nil {
+			return err
+		}
+		if versions.Total > 0 && !force {
+			return fmt.Errorf("%w: certificate versions from it that have not expired and could not be revoked here any more: %d; "+
+				"revocations that it has not confirmed yet: %d", port.ErrNeedsForce, versions.Total, versions.Pending)
+		}
+		return nil
+	})
+	if errors.Is(err, port.ErrInUse) && !errors.Is(err, port.ErrNeedsForce) {
 		if list, lerr := t.q.ListAuthorities(ctx, sqlcgen.ListAuthoritiesParams{TenantID: t.tenant, IssuerID: id.String()}); lerr == nil && len(list) > 0 {
 			return fmt.Errorf("%w: it has CAs; delete these first, once their certificates are no longer needed", err)
 		}

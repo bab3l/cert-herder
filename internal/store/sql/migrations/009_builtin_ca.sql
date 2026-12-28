@@ -75,14 +75,18 @@ CREATE INDEX idx_certificate_versions_fingerprint ON certificate_versions (tenan
 -- For versions from any internal CA, set when cert-herder revoked them.
 ALTER TABLE certificate_versions ADD COLUMN revoked_at BIGINT;
 ALTER TABLE certificate_versions ADD COLUMN revocation_reason TEXT NOT NULL DEFAULT '';
--- Set when a revocation is decided, until the CA has confirmed it.
+-- Set when a revocation is decided, until the CA has confirmed it. revocation_reason is then the one to tell the CA.
 ALTER TABLE certificate_versions ADD COLUMN revocation_pending INTEGER NOT NULL DEFAULT 0;
+-- The issuer that signed the version, as the certificate can get another one. It has no foreign key, because the
+-- issuer may be deleted. Versions that are there already have none; no internal CA signed them.
+ALTER TABLE certificate_versions ADD COLUMN issuer_id TEXT;
 
 -- +goose Down
 -- Refuses to run while there are CAs, because their keys would be lost.
 CREATE TABLE migration_009_would_delete_cas (n INTEGER NOT NULL CHECK (n = 0));
 INSERT INTO migration_009_would_delete_cas SELECT COUNT(*) FROM ca_authorities;
 DROP TABLE migration_009_would_delete_cas;
+ALTER TABLE certificate_versions DROP COLUMN issuer_id;
 ALTER TABLE certificate_versions DROP COLUMN revocation_pending;
 ALTER TABLE certificate_versions DROP COLUMN revocation_reason;
 ALTER TABLE certificate_versions DROP COLUMN revoked_at;

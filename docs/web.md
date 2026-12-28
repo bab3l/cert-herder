@@ -23,8 +23,8 @@ default tenant.
 - A certificate from your own CA can be **revoked** for a reason, version by version, and you can have a **CSR** of
   a device with its own key signed (paste it or upload it). After a revocation the page shows what was revoked with it
   and which other versions are still valid. A revoked certificate is not renewed; **Issue again** reopens it.
-  If the CA has not confirmed a revocation, the page says that programs still accept the version and offers to repeat
-  it. A version revoked for another reason can still be reported as stolen, from the history.
+  If the CA has not confirmed a revocation, the page says that programs still accept the version. It is retried
+  automatically, and you can repeat it by hand, which you must do to have a replacement ordered. A version revoked for another reason can still be reported as stolen, from the history.
 - **Private key**, **PEM bundle with key** and **PFX file** on a certificate's page ask for confirmation and are
   recorded in the **Audit log**. A PFX file is protected by a password that you choose (12 ASCII characters or more,
   entered twice); it is not stored. Use the legacy format only for software that cannot read the modern one,

@@ -342,6 +342,7 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		PrivateKeyPEM: issued.PrivateKeyPEM,
 		NewKey:        order.Key == nil,
 		ProviderKind:  cert.ProviderKind,
+		IssuerID:      cert.IssuerID,
 		ACMEProvider:  cert.ACMEProvider,
 		CustomACMEURL: cert.CustomACMEURL,
 		ChallengeType: cert.ChallengeType,

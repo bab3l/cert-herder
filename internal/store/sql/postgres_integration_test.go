@@ -298,6 +298,7 @@ func TestIntegration_Postgres_Authorities(t *testing.T) {
 	checkAuthorities(t, newTestStore(db, dialectPostgres))
 	checkRevokedVersions(t, newTestStore(db, dialectPostgres))
 	checkRevocationEffects(t, newTestStore(db, dialectPostgres))
+	checkPendingRevocations(t, newTestStore(db, dialectPostgres))
 	checkAuthorityNames(t, newTestStore(db, dialectPostgres))
 	checkRevocationOrder(t, newTestStore(db, dialectPostgres))
 	var replicas []testStore

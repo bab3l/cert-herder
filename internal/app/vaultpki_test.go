@@ -152,6 +152,13 @@ func TestCompose_vaultPKIFaults(t *testing.T) {
 			}
 			bad := f.post("/issuers", issuer(url))["id"].(string)
 			f.do(f.admin, "PATCH", path, `{"issuer_id":"`+bad+`"}`, http.StatusOK)
+			leaf, badID := certtest.Server(t, nil, "v.test"), uuid.MustParse(bad)
+			if err := f.st.Tenant(domain.DefaultTenant).InsertCertificateVersion(t.Context(), &domain.CertificateVersion{
+				CertificateID: uuid.MustParse(strings.TrimPrefix(path, "/certificates/")), LeafPEM: leaf.PEM(), NotAfter: leaf.NotAfter,
+				ProviderKind: domain.ProviderKindInternal, IssuerID: &badID, NewKey: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
 			for range 2 { // the second time without asking Vault, after some of these
 				for _, r := range [][3]string{
 					{"POST", path + "/sign-csr", csrBody(t)},

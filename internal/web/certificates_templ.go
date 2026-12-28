@@ -598,7 +598,7 @@ func currentVersion(v certificateView) templ.Component {
 			}
 		} else {
 			if v.current.RevocationPending {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 53, "<p class=\"notice bad\"><strong>The revocation is not finished.</strong> The CA has not confirmed it, so programs still accept this version. Repeat the revocation; that is safe.</p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 53, "<p class=\"notice bad\"><strong>The revocation is not finished.</strong> The CA has not confirmed it, so programs still accept this version. This is retried automatically. You can also repeat it by hand; that is safe.</p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

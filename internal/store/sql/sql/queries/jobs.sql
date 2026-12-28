@@ -33,6 +33,10 @@ DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg
 -- Leaves deliveries, which have a target.
 DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id) AND target_id = '' AND state = 'queued';
 
+-- name: DeleteQueuedRevocationJobs :exec
+DELETE FROM jobs WHERE jobs.tenant_id = sqlc.arg(tenant_id) AND kind = 'cert.revoke' AND state = 'queued'
+  AND subject_id IN (SELECT v.id FROM certificate_versions v WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.fingerprint = sqlc.arg(fingerprint));
+
 -- The queries below serve the worker, which acts for every tenant.
 
 -- name: GetClaimedJob :one
