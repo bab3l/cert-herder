@@ -201,6 +201,7 @@ func newFixture(t *testing.T) *fixture {
 	if err := f.store.CreateIssuer(t.Context(), f.issuer); err != nil {
 		t.Fatal(err)
 	}
+	f.now = time.Now() // not before the issuer's last change, which would count as a repair
 	return f
 }
 
