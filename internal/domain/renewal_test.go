@@ -183,6 +183,7 @@ func TestShouldRenewACME_minimumAge(t *testing.T) {
 		"short and backdated":       {backdated: 45 * time.Minute, left: 15 * time.Minute, want: 15 * time.Minute},
 		"clock 70 days ahead":       {backdated: 70 * day, left: 20 * day, want: day},
 		"expired on arrival":        {backdated: 91 * day, left: -day, want: 15 * time.Minute},
+		"ten minutes from a CA":     {backdated: 30 * time.Second, left: 10 * time.Minute, advice: &past, want: 315 * time.Second},
 		"a third of what was left":  {backdated: 10 * day, left: 30 * time.Hour, want: 10 * time.Hour},
 	} {
 		r := RenewalCandidate{

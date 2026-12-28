@@ -115,7 +115,12 @@ func minimumAge(r RenewalCandidate, now time.Time) time.Time {
 	if (r.VersionProvider == "" && r.VersionKind != ProviderKindInternal) || r.VersionCreatedAt.After(now.Add(minRenewalAge)) {
 		return time.Time{}
 	}
-	return r.VersionCreatedAt.Add(max(minRenewalAge, min(24*time.Hour, r.NotAfter.Sub(r.VersionCreatedAt)/3)))
+	age := max(minRenewalAge, min(24*time.Hour, r.NotAfter.Sub(r.VersionCreatedAt)/3))
+	// A CA may give less time than was asked for. The certificate must not expire while we wait.
+	if lifetime := r.NotAfter.Sub(r.NotBefore); lifetime > 0 {
+		age = min(age, max(lifetime/2, time.Minute))
+	}
+	return r.VersionCreatedAt.Add(age)
 }
 
 // renewalLead returns how long before expiry to renew, and whether someone has set it. The lead never
