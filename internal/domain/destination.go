@@ -58,48 +58,61 @@ func (d *Destination) ValidateVaultKV(c VaultKVConfig, dev bool) error {
 	if err := CheckObjectName(d.Name); err != nil {
 		return err
 	}
-	if err := checkURL("address", c.Address, dev); err != nil {
+	if err := checkVault(vaultSettings{c.Address, c.Namespace, c.Mount, c.CAPEM, c.Auth}, d.Secrets, dev); err != nil {
 		return err
 	}
-	if c.Namespace != "" {
-		if err := checkPath("namespace", c.Namespace); err != nil {
+	return setConfig(&d.Config, c)
+}
+
+// vaultSettings are what destinations and issuers in Vault have in common.
+type vaultSettings struct {
+	address, namespace, mount, caPEM string
+	auth                             VaultAuth
+}
+
+func checkVault(c vaultSettings, secrets Secrets, dev bool) error {
+	if err := checkURL("address", c.address, dev); err != nil {
+		return err
+	}
+	if c.namespace != "" {
+		if err := checkPath("namespace", c.namespace); err != nil {
 			return err
 		}
 	}
-	if err := checkPath("mount", c.Mount); err != nil {
+	if err := checkPath("mount", c.mount); err != nil {
 		return err
 	}
-	if c.CAPEM != "" {
-		if err := checkCAs("ca_pem", c.CAPEM); err != nil {
+	if c.caPEM != "" {
+		if err := checkCAs("ca_pem", c.caPEM); err != nil {
 			return err
 		}
 	}
 	secret := SecretVaultToken
-	switch c.Auth.Method {
+	switch c.auth.Method {
 	case "token":
-		if c.Auth.Mount != "" || c.Auth.RoleID != "" {
+		if c.auth.Mount != "" || c.auth.RoleID != "" {
 			return invalidf("auth.mount and auth.role_id are only for approle")
 		}
 	case "approle":
 		secret = SecretVaultSecretID
-		if err := checkLabel("auth.role_id", c.Auth.RoleID); err != nil {
+		if err := checkLabel("auth.role_id", c.auth.RoleID); err != nil {
 			return err
 		}
-		if c.Auth.Mount != "" {
-			if err := checkPath("auth.mount", c.Auth.Mount); err != nil {
+		if c.auth.Mount != "" {
+			if err := checkPath("auth.mount", c.auth.Mount); err != nil {
 				return err
 			}
 		}
 	default:
 		return invalidf("auth.method must be approle or token")
 	}
-	if err := checkSecrets(d.Secrets, secret); err != nil {
+	if err := checkSecrets(secrets, secret); err != nil {
 		return err
 	}
-	if d.Secrets[secret] == "" {
+	if secrets[secret] == "" {
 		return invalidf("the secret %s is required", secret)
 	}
-	return setConfig(&d.Config, c)
+	return nil
 }
 
 // DeliveryState is the state of a certificate version at a destination.

@@ -2,11 +2,8 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +14,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/storage"
 	"github.com/cert-herder/cert-herder/internal/vaultclient"
+	"github.com/cert-herder/cert-herder/internal/vaultlogin"
 )
 
 const (
@@ -123,8 +121,8 @@ func (c *clients) get(tenant domain.TenantID, d *domain.Destination) (*client, e
 		}
 		s.mounts[mount] = dest
 	}
-	host := l.address
-	if u, err := url.Parse(l.address); err == nil {
+	host := l.Address
+	if u, err := url.Parse(l.Address); err == nil {
 		host = u.Host
 	}
 	srv := c.servers[serverKey{tenant, host}]
@@ -275,56 +273,14 @@ func (c *client) Inspect(ctx context.Context, path string) (port.DeliveryState, 
 	return st, err
 }
 
-// login is everything that decides which login a destination uses. It is comparable.
-type login struct {
-	method, address, namespace, mount, roleID, secret, ca string
-}
+// login is everything that decides which login a destination uses.
+type login = vaultlogin.Login
 
 // loginOf returns the destination's login and its KV mount.
-func loginOf(d *domain.Destination) (login, string, error) {
-	if d.Type != domain.DestinationVaultKV {
-		return login{}, "", fmt.Errorf("destination type %q is not supported", d.Type)
-	}
-	var c domain.VaultKVConfig
-	if err := json.Unmarshal(d.Config, &c); err != nil {
-		return login{}, "", errors.New("the destination's settings cannot be read")
-	}
-	l := login{
-		method: c.Auth.Method, address: serverAddress(c.Address), namespace: strings.Trim(strings.TrimSpace(c.Namespace), "/"),
-		secret: strings.TrimSpace(d.Secrets[domain.SecretVaultToken]), ca: c.CAPEM,
-	}
-	if c.Auth.Method == "approle" {
-		l.mount, l.roleID = strings.Trim(strings.TrimSpace(c.Auth.Mount), "/"), strings.TrimSpace(c.Auth.RoleID)
-		l.secret = strings.TrimSpace(d.Secrets[domain.SecretVaultSecretID])
-		if l.mount == "" {
-			l.mount = "approle"
-		}
-	}
-	return l, c.Mount, nil
-}
-
-// serverAddress writes equal addresses in the same way.
-func serverAddress(s string) string {
-	u, err := url.Parse(strings.TrimSpace(s))
-	if err != nil {
-		return s
-	}
-	u.Scheme, u.Host, u.Path = strings.ToLower(u.Scheme), strings.ToLower(u.Host), strings.TrimRight(u.Path, "/")
-	if port := u.Port(); (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
-		u.Host = strings.TrimSuffix(u.Host, ":"+port)
-	}
-	return u.String()
-}
+func loginOf(d *domain.Destination) (login, string, error) { return vaultlogin.OfDestination(d) }
 
 func openVault(l login, allowHTTP bool, gate loginGate) (connection, error) {
-	cfg := vaultclient.Config{Address: l.address, Namespace: l.namespace, CACertPEM: []byte(l.ca), AllowHTTP: allowHTTP}
-	if l.method == "approle" {
-		cfg.AppRole = &vaultclient.AppRole{Mount: l.mount, RoleID: l.roleID, SecretID: l.secret}
-		cfg.LoginGate = gate
-	} else {
-		cfg.Token = l.secret
-	}
-	vc, err := vaultclient.New(cfg)
+	vc, err := l.Client(allowHTTP, gate)
 	if err != nil {
 		return nil, err
 	}

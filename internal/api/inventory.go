@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -338,7 +339,8 @@ var issuers = &resource[domain.Issuer, issuerInput]{
 	list: port.TenantStore.ListIssuers, get: port.TenantStore.GetIssuer,
 	create: port.TenantStore.CreateIssuer, update: port.TenantStore.UpdateIssuer, remove: port.TenantStore.DeleteIssuer,
 	input: func(i *domain.Issuer) (issuerInput, error) {
-		return issuerInput{Name: i.Name, Type: i.Type, Config: i.Config, Revision: i.Revision}, nil
+		// Cloned, because decoding a patch over it would otherwise overwrite the stored configuration.
+		return issuerInput{Name: i.Name, Type: i.Type, Config: bytes.Clone(i.Config), Revision: i.Revision}, nil
 	},
 	apply: func(in issuerInput, i *domain.Issuer, dev bool) error {
 		if i.ID != uuid.Nil && in.Type != i.Type {

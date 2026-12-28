@@ -218,7 +218,7 @@ func operation(method, path string) string {
 		return "login"
 	case strings.HasPrefix(path, "sys/"):
 		return "look up mount"
-	case method == http.MethodGet:
+	case method == http.MethodGet || method == "LIST":
 		return "read"
 	}
 	return "write"
