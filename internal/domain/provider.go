@@ -1,12 +1,17 @@
 package domain
 
-// ProviderKind separates ACME automation from manual (upload / external CA) workflows.
+// ProviderKind says how a certificate is obtained.
 type ProviderKind string
 
 const (
 	ProviderKindACME   ProviderKind = "acme"
 	ProviderKindManual ProviderKind = "manual"
+	// ProviderKindInternal is for certificates from an issuer that is a CA of our own, such as [IssuerBuiltin].
+	ProviderKindInternal ProviderKind = "internal"
 )
+
+// Automatic reports whether cert-herder obtains and renews such certificates by itself.
+func (k ProviderKind) Automatic() bool { return k == ProviderKindACME || k == ProviderKindInternal }
 
 // ACMEProviderName identifies a built-in or custom ACME directory configuration.
 type ACMEProviderName string

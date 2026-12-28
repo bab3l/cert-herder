@@ -82,6 +82,9 @@ func (a *Advisor) round(ctx context.Context) {
 	now := a.Clock.Now()
 	due := map[domain.TenantID][]domain.RenewalCandidate{}
 	for _, r := range rows {
+		if r.VersionProvider == "" && (r.ProviderKind == domain.ProviderKindInternal || r.VersionKind == domain.ProviderKindInternal) {
+			continue // no ACME CA is involved
+		}
 		if (r.RenewCheckAt == nil || !now.Before(*r.RenewCheckAt)) && now.Before(r.NotAfter) && (r.SunsetAt == nil || now.Before(*r.SunsetAt)) {
 			due[r.TenantID] = append(due[r.TenantID], r)
 		}

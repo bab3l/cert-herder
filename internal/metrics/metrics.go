@@ -157,7 +157,7 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 		return g
 	}
 	certificates := gauge("cert_herder.certificates", "Certificates, by provider kind, status, ACME provider (if any) and challenge type (if any).")
-	inWindow := gauge("cert_herder.acme_in_renewal_window", "ACME certificates that are due for renewal by the scheduler's rule and are not being renewed now.")
+	inWindow := gauge("cert_herder.acme_in_renewal_window", "Automatically issued certificates that are due for renewal by the scheduler's rule and are not being renewed now.")
 	expiry := gauge("cert_herder.certificates_by_expiry", "Current versions of certificates that are not revoked, by the time until they expire and whether they are renewed automatically or manually.")
 	next := seconds("cert_herder.next_expiry.timestamp", "When the next certificate expires, as Unix time, by how it is renewed.")
 	jobs := gauge("cert_herder.jobs", "Background jobs stored, by kind and state. Jobs waiting for a retry are queued.")

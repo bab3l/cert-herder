@@ -98,6 +98,14 @@ const (
 	IssuerVaultPKI IssuerType = "vault_pki"
 )
 
+// ProviderKind returns that of certificates from issuers of this type.
+func (t IssuerType) ProviderKind() ProviderKind {
+	if t == IssuerACME {
+		return ProviderKindACME
+	}
+	return ProviderKindInternal
+}
+
 // SecretEABHMAC is the issuer secret that proves ownership of the CA account named by eab_key_id.
 const SecretEABHMAC = "eab_hmac" // #nosec G101 -- a name, not a credential
 
@@ -123,7 +131,7 @@ type ACMEIssuerConfig struct {
 // ValidateACME checks an ACME issuer against its decoded configuration, and stores it in Config.
 func (i *Issuer) ValidateACME(c ACMEIssuerConfig, dev bool) error {
 	if i.Type != IssuerACME {
-		return invalidf("type must be acme; other issuers are not available yet")
+		return invalidf("type must be acme")
 	}
 	if err := CheckObjectName(i.Name); err != nil {
 		return err

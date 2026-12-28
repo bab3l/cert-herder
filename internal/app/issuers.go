@@ -15,6 +15,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/instrument"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
+	"github.com/cert-herder/cert-herder/internal/provider/signing"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/telemetry"
 )
@@ -24,10 +25,14 @@ type issuers struct {
 	cfg    config.ACMEConfig
 	stores port.Stores
 	aws    func(context.Context) (aws.Config, error)
+	// signers makes the CA of an internal issuer, by its type. store is that of the issuer's tenant.
+	signers map[domain.IssuerType]newSigner
 }
 
+type newSigner func(ctx context.Context, store port.TenantStore, i *domain.Issuer) (port.Signer, error)
+
 func newIssuers(cfg config.ACMEConfig, stores port.Stores) *issuers {
-	return &issuers{cfg: cfg, stores: stores, aws: awsOnce()}
+	return &issuers{cfg: cfg, stores: stores, aws: awsOnce(), signers: map[domain.IssuerType]newSigner{}}
 }
 
 // awsOnce loads the AWS configuration when it is first needed, so that the service runs without one.
@@ -51,6 +56,13 @@ func awsOnce() func(context.Context) (aws.Config, error) {
 func (b *issuers) build(ctx context.Context, o acmesvc.Order) (port.Issuer, error) {
 	cert := o.Certificate
 	store := b.stores.Tenant(cert.TenantID)
+	if cert.ProviderKind == domain.ProviderKindInternal {
+		signer, err := b.signer(ctx, store, o.Issuer)
+		if err != nil {
+			return nil, err
+		}
+		return &signing.Issuer{Signer: signer, KeyType: o.KeyType, Key: o.Key, Usage: o.Usage, Lifetime: o.Lifetime}, nil
+	}
 	iss := acme.NewIssuer(nil, store.HTTP01Tokens(), store, b.cfg)
 	iss.KeyType, iss.Key = o.KeyType, o.Key
 	if cert.TenantID != domain.DefaultTenant {
@@ -79,6 +91,13 @@ func (b *issuers) build(ctx context.Context, o acmesvc.Order) (port.Issuer, erro
 	}
 	iss.DNS = instrument.DNS01(solver)
 	return iss, nil
+}
+
+func (b *issuers) signer(ctx context.Context, store port.TenantStore, i *domain.Issuer) (port.Signer, error) {
+	if i == nil || b.signers[i.Type] == nil {
+		return nil, errors.New("the issuer is not a CA that signs directly")
+	}
+	return b.signers[i.Type](ctx, store, i)
 }
 
 // solver writes dns-01 records in the tenant's zones as they are now.

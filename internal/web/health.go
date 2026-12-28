@@ -156,7 +156,7 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 func (h *health) planRenewal(now time.Time, lead time.Duration) bool {
 	at, why := domain.RenewalTime(h.RenewalCandidate, now, lead)
 	switch {
-	case h.ProviderKind != domain.ProviderKindACME:
+	case !h.ProviderKind.Automatic():
 		h.renewal = "It is not renewed automatically, because you request it from the CA yourself. Upload a new version."
 		return false
 	case !h.RenewalEnabled:

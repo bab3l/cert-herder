@@ -263,7 +263,8 @@ paths:
       description: |
         Giving a certificate to another consumer lets that consumer read its private keys, so only an administrator may do it.
         A certificate whose `acme_provider` no longer exists can be changed only if its renewal is, or is being, disabled.
-        An `issuer_id` without a `provider_kind` changes a manual or imported certificate to `acme`, so that it is renewed.
+        An `issuer_id` without a `provider_kind` sets the kind that belongs to the issuer's type, so that a manual or imported
+        certificate is renewed. Changing to `internal` clears the ACME settings.
         `provider_kind: manual` cannot be combined with an issuer.
       security:
         - ApiKeyAuth: []
@@ -2147,7 +2148,7 @@ components:
         metadata: {type: object, additionalProperties: {type: string}}
         consumer_id: {type: string, format: uuid, nullable: true, description: "Owner. Its rules limit the names, profile and issuer"}
         profile_id: {type: string, format: uuid, nullable: true}
-        issuer_id: {type: string, format: uuid, nullable: true, description: "Configured CA to order from, in place of acme_provider and custom_acme_url. Not allowed for the provider_kind manual"}
+        issuer_id: {type: string, format: uuid, nullable: true, description: "Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual"}
         destination_ids: {type: array, items: {type: string, format: uuid}}
         renewal_enabled: {type: boolean, description: "Defaults to true. When false, automated renewal is skipped"}
         sunset_at: {type: string, format: date-time, nullable: true, description: "Stop automated renewal from this time. The year must be 1 to 9999 in UTC"}
@@ -2158,8 +2159,10 @@ components:
       allOf:
         - $ref: "#/components/schemas/CertificatePatch"
         - type: object
-          required: [name, domains, provider_kind]
-          description: acme_provider is also required for ACME, unless there is an issuer_id.
+          required: [name, domains]
+          description: >-
+            acme_provider is also required for ACME, unless there is an issuer_id. provider_kind can be left out if there is an
+            issuer_id, whose type then decides.
 
     Certificate:
       allOf:
@@ -2169,7 +2172,7 @@ components:
           properties:
             id: {type: string, format: uuid}
             status: {$ref: "#/components/schemas/CertificateStatus"}
-            source: {type: string, enum: [acme, manual, imported]}
+            source: {type: string, enum: [acme, internal, manual, imported]}
             key_exposed: {type: boolean, description: "Others may have the private key, for example because it was kept in Git"}
             delivery_paths: {type: object, additionalProperties: {type: string}, description: Path at each destination by destination ID}
             delivery_state: {type: string, enum: [pending, delivered, failed, drifted], description: "The worst state of the current version at the destinations, so delivered means everywhere. Absent without destinations"}
@@ -2574,6 +2577,7 @@ components:
       type: string
       enum:
         - acme
+        - internal
         - manual
 
     ChallengeType:

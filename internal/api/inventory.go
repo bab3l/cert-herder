@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -325,39 +326,30 @@ func (in secretsInput) merge(old domain.Secrets) domain.Secrets {
 }
 
 type issuerInput struct {
-	Name     string                  `json:"name"`
-	Type     domain.IssuerType       `json:"type"`
-	Config   domain.ACMEIssuerConfig `json:"config"`
-	Secrets  secretsInput            `json:"secrets,omitempty"`
-	Revision int64                   `json:"revision"`
-}
-
-func issuerSettings(i *domain.Issuer) (issuerInput, error) {
-	in := issuerInput{Name: i.Name, Type: i.Type, Revision: i.Revision}
-	if len(i.Config) == 0 {
-		return in, nil
-	}
-	return in, json.Unmarshal(i.Config, &in.Config)
+	Name     string            `json:"name"`
+	Type     domain.IssuerType `json:"type"`
+	Config   json.RawMessage   `json:"config"` // see issuerTypes
+	Secrets  secretsInput      `json:"secrets,omitempty"`
+	Revision int64             `json:"revision"`
 }
 
 var issuers = &resource[domain.Issuer, issuerInput]{
 	kind: "issuer",
 	list: port.TenantStore.ListIssuers, get: port.TenantStore.GetIssuer,
 	create: port.TenantStore.CreateIssuer, update: port.TenantStore.UpdateIssuer, remove: port.TenantStore.DeleteIssuer,
-	input: issuerSettings,
+	input: func(i *domain.Issuer) (issuerInput, error) {
+		return issuerInput{Name: i.Name, Type: i.Type, Config: i.Config, Revision: i.Revision}, nil
+	},
 	apply: func(in issuerInput, i *domain.Issuer, dev bool) error {
-		old, err := issuerSettings(i)
-		if err != nil {
-			return err
-		}
 		if i.ID != uuid.Nil && in.Type != i.Type {
 			return domain.InvalidError("type cannot be changed")
 		}
-		if in.Config.DirectoryURL != old.Config.DirectoryURL {
-			i.Secrets = nil // they belong to the other CA
+		apply := issuerTypes[in.Type]
+		if apply == nil {
+			return domain.InvalidError("type must be one of " + strings.Join(issuerTypeNames(), ", "))
 		}
-		i.Name, i.Type, i.Secrets = in.Name, in.Type, in.Secrets.merge(i.Secrets)
-		return i.ValidateACME(in.Config, dev)
+		i.Name, i.Type = in.Name, in.Type
+		return apply(i, in.Config, in.Secrets, dev)
 	},
 	revisions: func(in issuerInput, i *domain.Issuer) (int64, int64) { return in.Revision, i.Revision },
 	meta: func(i *domain.Issuer) (uuid.UUID, string, time.Time, time.Time) {

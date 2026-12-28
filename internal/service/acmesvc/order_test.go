@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cert-herder/cert-herder/internal/certtest"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
@@ -179,7 +180,7 @@ func TestService_refusesBeforeOrdering(t *testing.T) {
 			c.ProfileID = &p.ID
 			return "client certificates"
 		},
-		"issuer that is not built yet": func(f *orderFixture, c *domain.Certificate) string {
+		"issuer of another kind": func(f *orderFixture, c *domain.Certificate) string {
 			i := &domain.Issuer{Name: "ca", Type: domain.IssuerVaultPKI, Config: []byte(`{}`)}
 			f.must(f.st.CreateIssuer(f.Context(), i))
 			c.IssuerID = &i.ID
@@ -343,11 +344,74 @@ func TestCheckIssued_names(t *testing.T) {
 	issued := &port.IssuedCertificate{
 		CertificatePEM: ca.Sign([]string{"*.a.test", "xn--mnchen-3ya.test"}, &key.PublicKey), PrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
 	}
-	if _, err := checkIssued(issued, []string{"*.a.test", "münchen.test"}, time.Now()); err != nil {
+	if _, err := checkIssued(issued, []string{"*.a.test", "münchen.test"}, domain.UsageServer, time.Now()); err != nil {
 		t.Errorf("got %v", err)
 	}
-	if _, err := checkIssued(issued, []string{"*.a.test", "a.test"}, time.Now()); err == nil {
+	if _, err := checkIssued(issued, []string{"*.a.test", "a.test"}, domain.UsageServer, time.Now()); err == nil {
 		t.Error("the missing apex was not noticed")
+	}
+}
+
+func TestCheckIssued_usage(t *testing.T) {
+	server, client, code := x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageCodeSigning
+	for _, tc := range []struct {
+		has   []x509.ExtKeyUsage
+		usage domain.Usage
+		want  string
+	}{
+		{nil, domain.UsageBoth, ""},
+		{[]x509.ExtKeyUsage{x509.ExtKeyUsageAny}, domain.UsageBoth, ""},
+		{[]x509.ExtKeyUsage{server, client}, domain.UsageBoth, ""},
+		{[]x509.ExtKeyUsage{server}, domain.UsageServer, ""},
+		{[]x509.ExtKeyUsage{client}, domain.UsageClient, ""},
+		{[]x509.ExtKeyUsage{server}, domain.UsageClient, "TLS client"},
+		{[]x509.ExtKeyUsage{server}, domain.UsageBoth, "TLS client"},
+		{[]x509.ExtKeyUsage{client, code}, domain.UsageServer, "TLS server"},
+	} {
+		c := certtest.Server(t, nil, "a.test", certtest.Change(func(c *x509.Certificate) { c.ExtKeyUsage = tc.has }))
+		_, err := checkIssued(&port.IssuedCertificate{CertificatePEM: c.PEM(), PrivateKeyPEM: c.KeyPEM(t)}, []string{"a.test"}, tc.usage, time.Now())
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v for %s: got %v", tc.has, tc.usage, err)
+		}
+	}
+	ca := certtest.CA(t, nil, "a.test", certtest.Names("a.test"))
+	if _, err := checkIssued(&port.IssuedCertificate{CertificatePEM: ca.PEM(), PrivateKeyPEM: ca.KeyPEM(t)}, []string{"a.test"}, domain.UsageServer, time.Now()); err == nil {
+		t.Error("a CA certificate was accepted")
+	}
+}
+
+func TestService_internalIssuer(t *testing.T) {
+	f := newOrderFixture(t)
+	issuer := &domain.Issuer{Name: "ca", Type: domain.IssuerBuiltin, Config: []byte(`{}`)}
+	f.must(f.st.CreateIssuer(t.Context(), issuer))
+	lifetime := 3600
+	profile := &domain.Profile{Name: "p", Usage: domain.UsageClient, NamePatterns: []string{"**"}, KeyType: "ec384", LifetimeSeconds: &lifetime}
+	f.must(f.st.CreateProfile(t.Context(), profile))
+	f.edit(func(c *domain.Certificate) {
+		c.ProviderKind, c.ACMEProvider, c.IssuerID, c.ProfileID = domain.ProviderKindInternal, "", &issuer.ID, &profile.ID
+	})
+	c := certtest.Server(t, nil, "acmesvc.test", certtest.Valid(0, 1), certtest.Change(func(c *x509.Certificate) { c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth} }))
+	f.log.issued = &port.IssuedCertificate{CertificatePEM: c.PEM(), PrivateKeyPEM: c.KeyPEM(t)}
+	j, err := f.svc.Enqueue(t.Context(), domain.DefaultTenant, f.id, domain.JobCertIssue)
+	f.must(err)
+	f.must(f.svc.JobHandlers(time.Hour)[j.Kind](t.Context(), j))
+	if o := f.log.orders[0]; o.Issuer == nil || o.Usage != domain.UsageClient || o.Lifetime != time.Hour || o.KeyType != "ec384" {
+		t.Errorf("order %+v", o)
+	}
+	if v := f.latest(); v.ProviderKind != domain.ProviderKindInternal || v.ACMEProvider != "" || v.CustomACMEURL != "" {
+		t.Errorf("the version claims to be from ACME: %+v", v)
+	}
+	// It is valid for a day, so a renewal is due after two thirds of it.
+	start := f.svc.now()
+	f.svc.Clock = fixedClock{t: start.Add(7 * time.Hour)}
+	f.must(f.svc.RenewACMEIfDue(t.Context(), domain.DefaultTenant, f.id, 30*24*time.Hour))
+	if len(f.log.orders) != 1 {
+		t.Error("renewed too early")
+	}
+	f.svc.Clock = fixedClock{t: start.Add(17 * time.Hour)}
+	f.must(f.svc.RenewACMEIfDue(t.Context(), domain.DefaultTenant, f.id, 30*24*time.Hour))
+	if len(f.log.orders) != 2 {
+		t.Error("not renewed in time")
 	}
 }
 

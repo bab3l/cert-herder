@@ -133,7 +133,7 @@ func TestService_IssueACME_wrongProvider(t *testing.T) {
 		Clock:  fixedClock{t: now},
 	}
 	err := s.IssueACME(auth.WithActor(t.Context(), "op"), domain.DefaultTenant, id)
-	if err == nil || !strings.Contains(err.Error(), "not an ACME certificate") {
+	if err == nil || !strings.Contains(err.Error(), "not issued automatically") {
 		t.Fatalf("got %v", err)
 	}
 }

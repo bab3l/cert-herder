@@ -447,3 +447,44 @@ func TestAPI_issuerOfManualCertificate(t *testing.T) {
 	c.do("PATCH", path, `{"provider_kind":"manual","issuer_id":null}`, 200)
 	expect("manual", nil)
 }
+
+// The kind follows from the issuer's type, and the settings for ACME go with it.
+func TestAPI_kindFollowsIssuer(t *testing.T) {
+	c, st := newClient(t)
+	ours := &domain.Issuer{Name: "ours", Type: domain.IssuerBuiltin, Config: []byte(`{}`)}
+	if err := st.Tenant(domain.DefaultTenant).CreateIssuer(t.Context(), ours); err != nil {
+		t.Fatal(err)
+	}
+	builtin, le := ours.ID.String(), c.create("/issuers", testIssuer)
+	created, _ := c.do("POST", "/certificates", `{"name":"new","domains":["a.test"],"issuer_id":"`+builtin+`"}`, http.StatusCreated)
+	if created["provider_kind"] != "internal" || created["source"] != "internal" {
+		t.Errorf("got %v", created)
+	}
+	id := c.create("/certificates", `{"name":"old","domains":["a.test"],"provider_kind":"acme","acme_provider":"letsencrypt","challenge_type":"http-01"}`)
+	for _, step := range []struct{ body, kind string }{
+		{`{"issuer_id":"` + builtin + `"}`, "internal"},
+		{`{"issuer_id":"` + le + `","challenge_type":"http-01"}`, "acme"},
+		{`{"issuer_id":"` + builtin + `","provider_kind":"internal"}`, "internal"},
+		{`{"name":"renamed"}`, "internal"},
+		{`{"issuer_id":null,"provider_kind":"manual"}`, "manual"},
+	} {
+		got, _ := c.do("PATCH", "/certificates/"+id, step.body, http.StatusOK)
+		if got["provider_kind"] != step.kind || step.kind == "internal" && (got["challenge_type"] != nil || got["acme_provider"] != nil) {
+			t.Errorf("%s: got %v", step.body, got)
+		}
+	}
+	for body, want := range map[string]string{
+		`{"provider_kind":"internal"}`:                                                         "needs an issuer_id",
+		`{"provider_kind":"acme","issuer_id":"` + builtin + `"}`:                               "needs the provider_kind internal",
+		`{"provider_kind":"internal","issuer_id":"` + le + `"}`:                                "needs the provider_kind acme",
+		`{"provider_kind":"manual","issuer_id":"` + builtin + `"}`:                             "cannot have the provider_kind manual",
+		`{"provider_kind":"internal","issuer_id":"` + builtin + `","challenge_type":"dns-01"}`: "challenge_type",
+	} {
+		if _, text := c.do("PATCH", "/certificates/"+id, body, http.StatusBadRequest); !strings.Contains(text, want) {
+			t.Errorf("%s: got %s", body, text)
+		}
+	}
+	if _, text := c.do("POST", "/issuers", `{"name":"x","type":"acme","config":{"directory":"x"}}`, http.StatusBadRequest); !strings.Contains(text, `config.directory`) {
+		t.Errorf("got %s", text)
+	}
+}
