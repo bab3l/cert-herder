@@ -13,8 +13,23 @@ info:
     An operation outside the role gives 403. An object that belongs to someone else gives 404, as if it did not
     exist. Every error has the form of the `Error` schema.
 
-    Request bodies are limited to 1 MiB, and unknown fields are rejected. `PATCH` changes only the fields sent;
-    `null` clears an optional one. Lists and `metadata` are replaced as a whole.
+    **Compatibility.** `GET /api/v1/version` returns the server's version. Newer servers may add operations, optional
+    parameters, response fields, error codes and enum values, so clients must accept ones that they do not know.
+
+    **Bodies.** Request bodies are limited to 1 MiB, and unknown fields are rejected. In answers, a field without a value is
+    left out, not `null`. `PATCH` changes only the fields sent. Lists and `metadata` are replaced as a whole, and `config`
+    field by field. To clear an optional field, send `null` for an ID, number or time, `""` for text, and `[]` or `{}` for a
+    list or `metadata`. `null` for text changes nothing.
+
+    **Lists.** Without `limit` and `cursor`, a list has everything. With either, it comes in pages: get the next one from the
+    `Link` header with `rel="next"`, until there is none. Objects that are created or deleted meanwhile never make a
+    page repeat or skip others. Filters match exactly, and combine with paging.
+
+    **Repeating a request.** Send an `Idempotency-Key` with a `POST` that creates something, to repeat it safely if the answer
+    was lost. For 24 hours, the same request with the same key from the same API key gets the first answer again, with
+    `Idempotency-Replayed: true`. A key that was used for another request gives 422 `idempotency_mismatch`, and 409
+    `in_progress` while the first request is still running. A request that failed without changing anything is not
+    remembered, so the key can be used again.
 
     Operational endpoints (`/health`, `/metrics`, `/crl/…`, ACME http-01 challenge) are unauthenticated.
   version: 1.0.0
@@ -28,7 +43,7 @@ servers:
 
 tags:
   - name: Operational
-    description: Health, metrics, and ACME HTTP-01 challenge token responses
+    description: Version, health, metrics, and ACME HTTP-01 challenge token responses
   - name: Stats
     description: Inventory and monitoring aggregates
   - name: Certificates
@@ -51,6 +66,7 @@ paths:
       tags: [Operational]
       summary: Liveness probe
       operationId: getHealth
+      security: []
       responses:
         "204":
           description: Service is running (no body)
@@ -61,6 +77,7 @@ paths:
       summary: Prometheus metrics exposition
       description: Not served here if CERT_HERDER_METRICS_LISTEN is set. docs/telemetry.md lists the metrics.
       operationId: getMetrics
+      security: []
       responses:
         "200":
           description: Prometheus text exposition format
@@ -81,6 +98,7 @@ paths:
           schema:
             type: string
           description: Challenge token path segment
+      security: []
       responses:
         "200":
           description: Key authorization string
@@ -94,7 +112,6 @@ paths:
             text/plain:
               schema:
                 type: string
-
 
   /crl/{name}:
     parameters:
@@ -128,6 +145,26 @@ paths:
         "404":
           description: No such CRL
 
+  /api/v1/version:
+    get:
+      tags: [Operational]
+      summary: Get the version of the server
+      operationId: getServerVersion
+      description: For every role. Servers before 0.3.0 answer 404.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ServerVersion"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
   /api/v1/stats:
     get:
       tags: [Stats]
@@ -155,18 +192,27 @@ paths:
       tags: [Certificates]
       summary: List certificates
       operationId: listCertificates
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Name"
+        - $ref: "#/components/parameters/ConsumerID"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: All certificates that the caller may see, newest first
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Certificate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -177,6 +223,8 @@ paths:
       tags: [Certificates]
       summary: Create a certificate
       operationId: createCertificate
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -189,6 +237,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -199,12 +249,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -225,6 +277,8 @@ paths:
 
         At most 20 files of 1 MiB, 1,000 PEM blocks in each, and 8 MiB for the whole request. PKCS#7 (`.p7b`) files,
         Java keystores and encrypted PKCS#8 keys are reported as unsupported.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -237,6 +291,8 @@ paths:
       responses:
         "200":
           description: What was found, and what was or would be done with it. Never contains keys or passwords.
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -247,12 +303,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
         "503":
@@ -324,10 +382,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -373,6 +431,8 @@ paths:
       description: |
         Always makes a new private key. Gives 409 while a job is working on the certificate. A revoked certificate gets the
         status `pending_validation`.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -380,6 +440,7 @@ paths:
         "202":
           description: Queued. Follow the job at the `Location` URL. A job already waiting for a retry runs now instead.
           headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
             Location:
               description: URL of the job
               schema:
@@ -396,8 +457,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -416,6 +483,8 @@ paths:
       description: |
         Makes a new private key, unless the certificate's profile has `reuse_key` and the key is not exposed.
         Gives 409 while a job is working on the certificate, and 400 if the certificate is revoked: issue it instead.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -423,6 +492,7 @@ paths:
         "202":
           description: Queued. Follow the job at the `Location` URL. A job already waiting for a retry runs now instead.
           headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
             Location:
               description: URL of the job
               schema:
@@ -439,8 +509,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -455,7 +531,7 @@ paths:
     post:
       tags: [Certificates]
       summary: Generate a CSR (manual provider only)
-      operationId: generateCSR
+      operationId: generateCertificateCSR
       description: |
         The private key is stored by the server. `key_type` defaults to `ec256`. Upload what the CA returns as a new
         version.
@@ -500,14 +576,20 @@ paths:
           format: uuid
     get:
       tags: [Jobs]
-      summary: List a certificate's 50 newest jobs
+      summary: List a certificate's jobs
       operationId: listCertificateJobs
+      description: Newest first. Only the 50 newest, unless you use paging.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: Jobs, newest first. Finished jobs are deleted after 30 days.
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
@@ -536,16 +618,21 @@ paths:
     get:
       tags: [Certificates]
       summary: Show where the certificate is delivered
-      operationId: listDeliveries
+      operationId: listCertificateDeliveries
       description: |
         First the current version at each of the certificate's destinations, including those not tried yet. Then older
         versions and former destinations.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
@@ -617,13 +704,18 @@ paths:
     get:
       tags: [Certificates]
       summary: List a certificate's versions
-      operationId: listVersions
+      operationId: listCertificateVersions
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: Versions, newest first, without PEM data
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
@@ -640,17 +732,18 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/ServerError"
-
     post:
       tags: [Certificates]
       summary: Upload a new version (manual provider only)
-      operationId: uploadVersion
+      operationId: uploadCertificateVersion
       description: |
         The certificate must be valid for each of the certificate's domains, by the name itself or a wildcard. Further
         names are accepted if the consumer and profile permit them. A chain must contain the certificate's issuer.
 
         Without a private key, the one of the last CSR is used if it belongs to the certificate, or else that of the
         current version.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -663,12 +756,16 @@ paths:
       responses:
         "200":
           description: This is the current version already; nothing was stored
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/UploadedVersion"
         "201":
           description: Stored as the newest version
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -681,12 +778,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
         "503":
@@ -709,7 +808,7 @@ paths:
     get:
       tags: [Certificates]
       summary: Get a version with its certificate and chain
-      operationId: getVersion
+      operationId: getCertificateVersion
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -748,7 +847,7 @@ paths:
     get:
       tags: [Certificates]
       summary: Download a version's private key
-      operationId: getPrivateKey
+      operationId: getCertificatePrivateKey
       description: |
         Every download is recorded in the audit log.
 
@@ -796,7 +895,7 @@ paths:
     get:
       tags: [Certificates]
       summary: Download a version as one PEM document
-      operationId: getBundle
+      operationId: getCertificateBundle
       description: |
         The certificate and its chain, and with `key=true` the private key, in this order. With the key it needs the
         permission to read private keys, is recorded in the audit log and counts as collecting the version.
@@ -845,7 +944,7 @@ paths:
     post:
       tags: [Certificates]
       summary: Download a version as a PFX (PKCS#12) file
-      operationId: getPFX
+      operationId: getCertificatePFX
       description: |
         The private key, certificate and chain, protected by the password. Every download is recorded in the audit
         log, without the password, and counts as collecting the version.
@@ -856,22 +955,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [password]
-              additionalProperties: false
-              properties:
-                password:
-                  type: string
-                  format: password
-                  minLength: 12
-                  maxLength: 256
-                  description: All that protects the key in the file. Printable ASCII only, because Java cannot open files with other passwords
-                format:
-                  type: string
-                  enum: [modern, legacy]
-                  default: modern
-                  description: "modern uses AES-256 and SHA-256 and is read by OpenSSL 1.1.1, Java 12 and Windows Server 2019 and later. legacy uses 3DES and SHA-1, which is weak: only for software that cannot read modern"
+            schema: {$ref: "#/components/schemas/PFXInput"}
       responses:
         "200":
           description: The PFX file
@@ -890,6 +974,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -910,7 +998,7 @@ paths:
     post:
       tags: [Certificates]
       summary: Revoke a version
-      operationId: revokeVersion
+      operationId: revokeCertificateVersion
       description: |
         For certificates from an internal CA. Without `replace`, revoking the newest version gives the certificate the status
         `revoked`, its waiting jobs are cancelled, and it is not renewed any more until an operator issues it again.
@@ -926,7 +1014,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [reason], properties: {reason: {$ref: "#/components/schemas/RevocationReason"}, replace: {type: boolean, default: false, description: Renew the certificate at once. Only if the newest version is among those revoked}}}
+            schema: {$ref: "#/components/schemas/VersionRevocationInput"}
       responses:
         "200":
           description: Revoked
@@ -935,6 +1023,11 @@ paths:
               schema: {$ref: "#/components/schemas/Revoked"}
         "202":
           description: Revoked, and a renewal is queued. `Location` is the job
+          headers:
+            Location:
+              description: URL of the job
+              schema:
+                type: string
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Revoked"}
@@ -949,17 +1042,20 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
         "409":
           description: A renewal is running, so nothing was ordered in its place
           content:
             application/json:
               schema: {$ref: "#/components/schemas/NotRevoked"}
-        "408":
-          $ref: "#/components/responses/Timeout"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
-          $ref: "#/components/responses/ServerError"
+          description: Server error
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NotRevoked"}
         "502":
           description: The CA failed (`ca_failed`)
           content:
@@ -982,12 +1078,14 @@ paths:
     post:
       tags: [Certificates]
       summary: Have an internal CA sign a CSR
-      operationId: signCSR
+      operationId: signCertificateCSR
       description: |
         Stores a version without a private key. Of the CSR only the public key is used: names, usage and lifetime are those of
         the certificate and its profile. A key that is weaker than the profile's `key_type` is refused. Such a version is not
         renewed automatically. Consumers can do this for their own
         certificates.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -995,10 +1093,12 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [csr], properties: {csr: {type: string, description: PEM}}}
+            schema: {$ref: "#/components/schemas/SignCSRInput"}
       responses:
         "201":
           description: Created, with `certificate_pem` and `chain_pem`
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/CertificateVersion"}
@@ -1010,12 +1110,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
         "502":
@@ -1061,18 +1163,26 @@ paths:
       tags: [Configuration]
       summary: List consumers
       operationId: listConsumers
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Name"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Consumer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1083,6 +1193,8 @@ paths:
       tags: [Configuration]
       summary: Create a consumer
       operationId: createConsumer
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1095,6 +1207,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -1105,12 +1219,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -1176,10 +1292,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1212,18 +1328,26 @@ paths:
       tags: [Configuration]
       summary: List profiles
       operationId: listProfiles
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Name"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Profile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1234,6 +1358,8 @@ paths:
       tags: [Configuration]
       summary: Create a profile
       operationId: createProfile
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1246,6 +1372,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -1256,12 +1384,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -1325,10 +1455,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1361,18 +1491,26 @@ paths:
       tags: [Configuration]
       summary: List issuers
       operationId: listIssuers
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Name"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Issuer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1383,6 +1521,8 @@ paths:
       tags: [Configuration]
       summary: Create an issuer
       operationId: createIssuer
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1395,6 +1535,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -1405,12 +1547,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -1477,10 +1621,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1528,12 +1672,17 @@ paths:
       tags: [Built-in CA]
       summary: List the CAs of a built-in issuer
       operationId: listAuthorities
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema: {type: array, items: {$ref: "#/components/schemas/Authority"}}
@@ -1555,6 +1704,8 @@ paths:
         `generate` makes an issuing CA, and a root for it unless `same_root_as` names a CA whose root signs this one too.
         `csr` makes a key and a CSR for an offline root to sign. `import` stores an issuing CA that exists already.
         Unless `activate` is true, the CA does not sign yet, but is in the trust bundle. See docs/internal-ca.md.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1566,6 +1717,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Authority"}
@@ -1577,12 +1730,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -1681,7 +1836,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [certificate_pem], properties: {certificate_pem: {type: string, description: "The CA's certificate, then the others up to and including the root"}}}
+            schema: {$ref: "#/components/schemas/AuthorityCertificateInput"}
       responses:
         "200":
           description: OK
@@ -1696,10 +1851,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1775,7 +1930,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [reason], properties: {reason: {$ref: "#/components/schemas/RevocationReason"}}}
+            schema: {$ref: "#/components/schemas/RevocationInput"}
       responses:
         "200":
           description: OK
@@ -1790,10 +1945,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1816,7 +1971,7 @@ paths:
     post:
       tags: [Built-in CA]
       summary: Export the root and its key
-      operationId: exportRootKey
+      operationId: exportAuthorityRootKey
       description: |
         Possible once, for a root that was made here, and recorded in the audit log. No other CA key can be exported.
       security:
@@ -1826,7 +1981,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [password], properties: {password: {type: string, format: password, minLength: 12, maxLength: 128, description: Printable ASCII only}}}
+            schema: {$ref: "#/components/schemas/RootKeyExportInput"}
       responses:
         "200":
           description: PKCS#12 file (AES-256, SHA-256)
@@ -1841,10 +1996,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -1852,7 +2007,7 @@ paths:
     delete:
       tags: [Built-in CA]
       summary: Delete the root's key
-      operationId: deleteRootKey
+      operationId: deleteAuthorityRootKey
       description: |
         The root's last CRL is signed before, and is valid as long as the root. Refused if the key was never exported,
         unless `force` is true.
@@ -1891,7 +2046,7 @@ paths:
     get:
       tags: [Built-in CA]
       summary: Download the CA certificates to trust
-      operationId: getTrustBundle
+      operationId: getIssuerTrustBundle
       description: |
         For issuers of the types `builtin` and `vault_pki`. Consumers can read it for the issuers that they may use.
         409 with the code `no_trusted_ca` means that there is no CA to trust any more: stop using an older bundle.
@@ -1935,15 +2090,20 @@ paths:
     get:
       tags: [Built-in CA]
       summary: List certificates that the CAs signed
-      operationId: listIssued
+      operationId: listIssuedCertificates
       description: |
         Those that have not expired, newest first, including those whose certificate was deleted here.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema: {type: array, items: {$ref: "#/components/schemas/IssuedCertificate"}}
@@ -1969,7 +2129,7 @@ paths:
     post:
       tags: [Built-in CA]
       summary: Revoke a certificate by its serial number
-      operationId: revokeSerial
+      operationId: revokeIssuedCertificate
       description: |
         Also works after the certificate was deleted here. The new CRL is published at once. After `key_compromise`
         everything of the tenant with the same key is revoked too.
@@ -1980,22 +2140,18 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [serial, reason], properties: {serial: {type: string, description: "Hexadecimal, with or without colons"}, reason: {$ref: "#/components/schemas/RevocationReason"}}}
+            schema: {$ref: "#/components/schemas/SerialRevocationInput"}
       responses:
         "200":
           description: OK
           content:
             application/json:
-              schema:
-                allOf:
-                  - $ref: "#/components/schemas/IssuedCertificate"
-                  - type: object
-                    required: [certificates, other_serials]
-                    properties:
-                      certificates: {type: array, items: {$ref: "#/components/schemas/AffectedCertificate"}}
-                      other_serials: {type: array, items: {type: string}, description: Other revoked certificates that have no version here any more}
+              schema: {$ref: "#/components/schemas/SerialRevoked"}
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: Invalid, or refused by the CA
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SerialNotRevoked"}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2007,17 +2163,20 @@ paths:
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
-          $ref: "#/components/responses/ServerError"
+          description: Server error
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SerialNotRevoked"}
         "502":
           description: Another certificate with the key could not be revoked
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/NotRevoked"}
+              schema: {$ref: "#/components/schemas/SerialNotRevoked"}
         "503":
           description: Another certificate with the key could not be revoked now
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/NotRevoked"}
+              schema: {$ref: "#/components/schemas/SerialNotRevoked"}
 
   /api/v1/issuers/{id}/renew-certificates:
     parameters:
@@ -2030,7 +2189,7 @@ paths:
     post:
       tags: [Built-in CA]
       summary: Renew the certificates that the active CA has not signed
-      operationId: renewCertificates
+      operationId: renewIssuerCertificates
       description: |
         To finish a rotation early. Certificates that already have an unfinished job keep it.
       security:
@@ -2040,13 +2199,13 @@ paths:
         required: false
         content:
           application/json:
-            schema: {type: object, properties: {over_seconds: {type: integer, minimum: 0, maximum: 2592000, default: 3600, description: Spread the renewals over this time}}}
+            schema: {$ref: "#/components/schemas/RenewCertificatesInput"}
       responses:
         "202":
           description: Queued
           content:
             application/json:
-              schema: {type: object, required: [renewing, manual], properties: {renewing: {type: integer}, manual: {type: array, description: "Certificates that are not renewed automatically", items: {type: string, format: uuid}}}}
+              schema: {$ref: "#/components/schemas/RenewCertificatesResult"}
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -2055,10 +2214,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -2069,18 +2228,26 @@ paths:
       tags: [Configuration]
       summary: List DNS zones
       operationId: listDNSZones
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Domain"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/DNSZone"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2092,6 +2259,8 @@ paths:
       summary: Create a DNS zone
       operationId: createDNSZone
       description: Only in the default tenant. For other tenants, its administrators use `/tenants/{id}/dns-zones`.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2104,6 +2273,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -2114,12 +2285,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -2184,10 +2357,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -2220,18 +2393,26 @@ paths:
       tags: [Configuration]
       summary: List destinations
       operationId: listDestinations
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Name"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Destination"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2242,6 +2423,8 @@ paths:
       tags: [Configuration]
       summary: Create a destination
       operationId: createDestination
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2254,6 +2437,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -2264,12 +2449,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -2338,10 +2525,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -2374,18 +2561,26 @@ paths:
       tags: [Credentials]
       summary: List API keys
       operationId: listCredentials
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Name"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Credential"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2396,6 +2591,8 @@ paths:
       tags: [Credentials]
       summary: Create an API key
       operationId: createCredential
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2408,6 +2605,8 @@ paths:
       responses:
         "201":
           description: Created. This is the only time the key is shown.
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -2420,8 +2619,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -2488,18 +2691,26 @@ paths:
       tags: [Tenants]
       summary: List tenants
       operationId: listTenants
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Name"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Tenant"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2512,6 +2723,8 @@ paths:
       tags: [Tenants]
       summary: Create a tenant
       operationId: createTenant
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2524,6 +2737,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -2536,12 +2751,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -2556,6 +2773,8 @@ paths:
       tags: [Tenants]
       summary: Create an administrator's API key for a tenant
       operationId: createTenantCredential
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2568,6 +2787,8 @@ paths:
       responses:
         "201":
           description: Created. This is the only time the key is shown.
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -2582,8 +2803,12 @@ paths:
           $ref: "#/components/responses/NotFound"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -2598,18 +2823,26 @@ paths:
       tags: [Tenants]
       summary: List a tenant's DNS zones
       operationId: listTenantDNSZones
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Domain"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
       responses:
         "200":
           description: OK
+          headers:
+            Link: {$ref: "#/components/headers/NextPage"}
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/DNSZone"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2622,6 +2855,8 @@ paths:
       tags: [Tenants]
       summary: Create a tenant's DNS zone
       operationId: createTenantDNSZone
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2634,6 +2869,8 @@ paths:
       responses:
         "201":
           description: Created
+          headers:
+            Idempotency-Replayed: {$ref: "#/components/headers/IdempotencyReplayed"}
           content:
             application/json:
               schema:
@@ -2646,12 +2883,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatch"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -2720,10 +2959,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "408":
           $ref: "#/components/responses/Timeout"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "500":
@@ -2762,6 +3001,48 @@ components:
       scheme: bearer
       description: Raw API key value (same as X-API-Key), not a JWT.
 
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      description: The most objects to return. Turns paging on; see the description of the API
+      schema: {type: integer, minimum: 1, maximum: 500}
+    Cursor:
+      name: cursor
+      in: query
+      description: Where the page starts, from the `Link` header of the one before. Without `limit`, a page has 100 objects
+      schema: {type: string}
+    Name:
+      name: name
+      in: query
+      description: Only objects with exactly this name
+      schema: {type: string}
+    Domain:
+      name: domain
+      in: query
+      description: Only zones with exactly this domain
+      schema: {type: string}
+    ConsumerID:
+      name: consumer_id
+      in: query
+      description: Only certificates of this consumer
+      schema: {type: string, format: uuid}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: |
+        Makes it safe to repeat the request; see the description of the API. Use a new random value, such as a UUID, for each
+        object to create. Servers before 0.3.0 ignore it.
+      schema: {type: string, minLength: 1, maxLength: 255, pattern: "^[!-~]+$"}
+
+  headers:
+    NextPage:
+      description: The next page as `<URL>; rel="next"`, relative to the server. Only when paging, and absent on the last page
+      schema: {type: string}
+    IdempotencyReplayed:
+      description: "`true` if this is the stored answer to an earlier request with the same `Idempotency-Key`"
+      schema: {type: string, enum: ["true"]}
+
   responses:
     BadRequest:
       description: Invalid ID or input, or a reference to an object that does not exist
@@ -2789,8 +3070,8 @@ components:
             $ref: "#/components/schemas/Error"
     Conflict:
       description: |
-        The name or delivery path is taken (`exists`), the object is in use (`in_use`), a job is running (`in_progress`),
-        or someone else changed the object since the `revision` you sent, or at the same moment (`changed`): read it again and retry
+        The name or delivery path is taken (`exists`), the object is in use (`in_use`), a job or the first request with
+        this `Idempotency-Key` is running (`in_progress`), the CA is in nobody's trust bundle yet (`no_trusted_ca`), or someone else changed the object since the `revision` you sent, or at the same moment (`changed`): read it again and retry
       content:
         application/json:
           schema:
@@ -2826,7 +3107,17 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Busy:
-      description: Too many uploads are being processed; try again after the time in `Retry-After`
+      description: Too many uploads are being processed (`busy`); try again after the time in `Retry-After`
+      headers:
+        Retry-After:
+          description: Seconds to wait
+          schema: {type: integer}
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    IdempotencyMismatch:
+      description: The `Idempotency-Key` was used for a different request (`idempotency_mismatch`)
       content:
         application/json:
           schema:
@@ -2837,7 +3128,56 @@ components:
       type: object
       required: [error]
       properties:
-        error: {type: object, required: [code, message], properties: {code: {type: string, description: "Stable, for programs"}, message: {type: string, description: "For people"}}}
+        error: {$ref: "#/components/schemas/ErrorDetail"}
+
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code: {$ref: "#/components/schemas/ErrorCode"}
+        message: {type: string, description: For people}
+
+    ErrorCode:
+      type: string
+      description: |
+        Stable, for programs. Newer servers can have others, so decide by the HTTP status when a code is unknown.
+
+        - `invalid` (400), `bad_reference` (400): invalid input, or a reference to an object that does not exist
+        - `unauthenticated` (401), `forbidden` (403)
+        - `not_found` (404), `no_private_key` (404): the version has none
+        - `method_not_allowed` (405), `timeout` (408), `too_large` (413)
+        - `exists` (409): the name or delivery path is taken
+        - `changed` (409): someone else changed the object; read it again
+        - `in_use` (409), `in_progress` (409), `no_trusted_ca` (409)
+        - `idempotency_mismatch` (422)
+        - `internal` (500), `ca_failed` (502), `ca_unavailable` (503), `busy` (503)
+      enum:
+        - invalid
+        - bad_reference
+        - unauthenticated
+        - forbidden
+        - not_found
+        - no_private_key
+        - method_not_allowed
+        - timeout
+        - too_large
+        - exists
+        - changed
+        - in_use
+        - in_progress
+        - no_trusted_ca
+        - idempotency_mismatch
+        - internal
+        - ca_failed
+        - ca_unavailable
+        - busy
+
+    ServerVersion:
+      type: object
+      required: [version, api_version]
+      properties:
+        version: {type: string, description: "Of the server, such as 0.3.0, or dev for a build that is not a release"}
+        api_version: {type: string, description: "Major and minor version of this API, such as 1.0. The minor version grows with additions"}
 
     ObjectName:
       type: string
@@ -2857,21 +3197,46 @@ components:
       required: [id, kind, certificate_id, state, attempts, max_attempts, requested_by, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
-        kind: {type: string, enum: [cert.issue, cert.renew, cert.renew_due, delivery.deliver, delivery.check]}
-        certificate_id: {type: string, format: uuid}
+        kind: {type: string, enum: [cert.issue, cert.renew, cert.renew_due, cert.revoke, delivery.deliver, delivery.check]}
+        certificate_id: {type: string, format: uuid, description: "For cert.revoke, this is the ID of the version instead"}
         destination_id: {type: string, format: uuid, description: Only for deliveries}
         state: {type: string, enum: [queued, running, succeeded, failed], description: "A job waiting to be retried is queued and has a last_error"}
         attempts: {type: integer}
         max_attempts: {type: integer}
-        next_attempt_at: {type: string, format: date-time}
+        next_attempt_at: {type: string, format: date-time, description: Only while queued}
         last_error: {type: string}
         requested_by: {type: string}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         finished_at: {type: string, format: date-time}
 
+    CertificateCreate:
+      type: object
+      description: |
+        acme_provider is also required for ACME, unless there is an issuer_id. provider_kind can be left out if there is an
+        issuer_id, whose type then decides.
+      required: [name, domains]
+      properties:
+        name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
+        provider_kind: {$ref: "#/components/schemas/ProviderKind"}
+        acme_provider: {$ref: "#/components/schemas/ACMEProvider"}
+        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom"}
+        challenge_type: {$ref: "#/components/schemas/ChallengeType"}
+        domains: {type: array, minItems: 1, items: {type: string}, description: Host names and IP addresses}
+        metadata: {type: object, additionalProperties: {type: string}}
+        consumer_id: {type: string, format: uuid, description: "Owner. Its rules limit the names, profile and issuer"}
+        profile_id: {type: string, format: uuid}
+        issuer_id: {type: string, format: uuid, description: "Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual"}
+        destination_ids: {type: array, items: {type: string, format: uuid}}
+        renewal_enabled: {type: boolean, default: true, description: "When false, automated renewal is skipped"}
+        sunset_at: {type: string, format: date-time, description: "Stop automated renewal from this time. The year must be 1 to 9999 in UTC"}
+        renewal_lead_seconds: {type: integer, description: "How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter"}
+        revision: {$ref: "#/components/schemas/Revision"}
+
     CertificatePatch:
       type: object
+      description: |
+        An empty string clears acme_provider, custom_acme_url and challenge_type.
       properties:
         name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
         provider_kind: {$ref: "#/components/schemas/ProviderKind"}
@@ -2884,50 +3249,78 @@ components:
         profile_id: {type: string, format: uuid, nullable: true}
         issuer_id: {type: string, format: uuid, nullable: true, description: "Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual"}
         destination_ids: {type: array, items: {type: string, format: uuid}}
-        renewal_enabled: {type: boolean, description: "Defaults to true. When false, automated renewal is skipped"}
+        renewal_enabled: {type: boolean, description: "When false, automated renewal is skipped"}
         sunset_at: {type: string, format: date-time, nullable: true, description: "Stop automated renewal from this time. The year must be 1 to 9999 in UTC"}
         renewal_lead_seconds: {type: integer, nullable: true, description: "How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter"}
         revision: {$ref: "#/components/schemas/Revision"}
 
-    CertificateCreate:
-      allOf:
-        - $ref: "#/components/schemas/CertificatePatch"
-        - type: object
-          required: [name, domains]
-          description: >-
-            acme_provider is also required for ACME, unless there is an issuer_id. provider_kind can be left out if there is an
-            issuer_id, whose type then decides.
-
     Certificate:
-      allOf:
-        - $ref: "#/components/schemas/CertificatePatch"
-        - type: object
-          required: [id, name, provider_kind, domains, status, source, key_exposed, revision, created_at, updated_at]
-          properties:
-            id: {type: string, format: uuid}
-            status: {$ref: "#/components/schemas/CertificateStatus"}
-            source: {type: string, enum: [acme, internal, manual, imported]}
-            key_exposed: {type: boolean, description: "Others may have the private key, for example because it was kept in Git"}
-            delivery_paths: {type: object, additionalProperties: {type: string}, description: Path at each destination by destination ID}
-            delivery_state: {type: string, enum: [pending, delivered, failed, drifted], description: "The worst state of the current version at the destinations, so delivered means everywhere. Absent without destinations"}
-            collected_at: {type: string, format: date-time, description: "When the current version was last collected: its private key downloaded, or it delivered to a destination. Absent if never"}
-            uncollected_since: {type: string, format: date-time, description: "Set if the current version has a private key, was not collected, and replaces a version that was: whatever uses that one still has it. It is when the first version after that one was stored. Absent for revoked certificates"}
-            created_at: {type: string, format: date-time}
-            updated_at: {type: string, format: date-time}
+      type: object
+      required: [id, name, provider_kind, domains, destination_ids, renewal_enabled, revision, status, source, key_exposed, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
+        provider_kind: {$ref: "#/components/schemas/ProviderKind"}
+        acme_provider: {$ref: "#/components/schemas/ACMEProvider"}
+        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom"}
+        challenge_type: {$ref: "#/components/schemas/ChallengeType"}
+        domains: {type: array, minItems: 1, items: {type: string}, description: Host names and IP addresses}
+        metadata: {type: object, additionalProperties: {type: string}}
+        consumer_id: {type: string, format: uuid, description: "Owner. Its rules limit the names, profile and issuer"}
+        profile_id: {type: string, format: uuid}
+        issuer_id: {type: string, format: uuid, description: "Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual"}
+        destination_ids: {type: array, items: {type: string, format: uuid}}
+        renewal_enabled: {type: boolean, description: "When false, automated renewal is skipped"}
+        sunset_at: {type: string, format: date-time, description: "Stop automated renewal from this time. The year must be 1 to 9999 in UTC"}
+        renewal_lead_seconds: {type: integer, description: "How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter"}
+        revision: {$ref: "#/components/schemas/Revision"}
+        status: {$ref: "#/components/schemas/CertificateStatus"}
+        source: {type: string, enum: [acme, internal, manual, imported]}
+        key_exposed: {type: boolean, description: "Others may have the private key, for example because it was kept in Git"}
+        delivery_paths: {type: object, additionalProperties: {type: string}, description: Path at each destination by destination ID}
+        delivery_state: {type: string, enum: [pending, delivered, failed, drifted], description: "The worst state of the current version at the destinations, so delivered means everywhere. Absent without destinations"}
+        collected_at: {type: string, format: date-time, description: "When the current version was last collected: its private key downloaded, or it delivered to a destination. Absent if never"}
+        uncollected_since: {type: string, format: date-time, description: "Set if the current version has a private key, was not collected, and replaces a version that was: whatever uses that one still has it. It is when the first version after that one was stored. Absent for revoked certificates"}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
 
     CertificateDetail:
-      allOf:
-        - $ref: "#/components/schemas/Certificate"
-        - type: object
-          properties:
-            latest_version: {$ref: "#/components/schemas/CertificateVersion"}
+      type: object
+      required: [id, name, provider_kind, domains, destination_ids, renewal_enabled, revision, status, source, key_exposed, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
+        provider_kind: {$ref: "#/components/schemas/ProviderKind"}
+        acme_provider: {$ref: "#/components/schemas/ACMEProvider"}
+        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom"}
+        challenge_type: {$ref: "#/components/schemas/ChallengeType"}
+        domains: {type: array, minItems: 1, items: {type: string}, description: Host names and IP addresses}
+        metadata: {type: object, additionalProperties: {type: string}}
+        consumer_id: {type: string, format: uuid, description: "Owner. Its rules limit the names, profile and issuer"}
+        profile_id: {type: string, format: uuid}
+        issuer_id: {type: string, format: uuid, description: "Configured CA to order from, in place of acme_provider and custom_acme_url. Required for the provider_kind internal, and not allowed for manual"}
+        destination_ids: {type: array, items: {type: string, format: uuid}}
+        renewal_enabled: {type: boolean, description: "When false, automated renewal is skipped"}
+        sunset_at: {type: string, format: date-time, description: "Stop automated renewal from this time. The year must be 1 to 9999 in UTC"}
+        renewal_lead_seconds: {type: integer, description: "How long before expiry to renew at the latest, even if the CA suggests a later time. Without it the profile's applies, and without that the CA's suggestion, or else 30 days or a third of the lifetime, whichever is shorter"}
+        revision: {$ref: "#/components/schemas/Revision"}
+        status: {$ref: "#/components/schemas/CertificateStatus"}
+        source: {type: string, enum: [acme, internal, manual, imported]}
+        key_exposed: {type: boolean, description: "Others may have the private key, for example because it was kept in Git"}
+        delivery_paths: {type: object, additionalProperties: {type: string}, description: Path at each destination by destination ID}
+        delivery_state: {type: string, enum: [pending, delivered, failed, drifted], description: "The worst state of the current version at the destinations, so delivered means everywhere. Absent without destinations"}
+        collected_at: {type: string, format: date-time, description: "When the current version was last collected: its private key downloaded, or it delivered to a destination. Absent if never"}
+        uncollected_since: {type: string, format: date-time, description: "Set if the current version has a private key, was not collected, and replaces a version that was: whatever uses that one still has it. It is when the first version after that one was stored. Absent for revoked certificates"}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        latest_version: {$ref: "#/components/schemas/CertificateVersion"}
 
     CertificateVersion:
       type: object
-      required: [id, sequence, not_before, not_after, has_private_key, has_chain, created_at]
+      required: [id, sequence, not_before, not_after, has_private_key, has_chain, created_at, provider_kind]
       properties:
         id: {type: string, format: uuid}
-        sequence: {type: integer, description: "1 for the first version of the certificate, higher for later ones"}
+        sequence: {type: integer, format: int64, description: "1 for the first version of the certificate, higher for later ones"}
         not_before: {type: string, format: date-time}
         not_after: {type: string, format: date-time}
         fingerprint: {type: string, description: "Lower-case hex SHA-256 of the certificate"}
@@ -2935,8 +3328,8 @@ components:
         renew_after: {type: string, format: date-time, description: "When to renew, from the period that the CA suggests (ACME Renewal Information). Absent if it suggests none, or has not been asked yet"}
         has_private_key: {type: boolean}
         has_chain: {type: boolean}
-        certificate_pem: {type: string, description: "Only when getting one version"}
-        chain_pem: {type: string, description: "Only when getting one version"}
+        certificate_pem: {type: string, description: "Only when getting one version, and in the answer to a CSR"}
+        chain_pem: {type: string, description: "Only when getting one version, and in the answer to a CSR"}
         created_at: {type: string, format: date-time}
         revoked_at: {type: string, format: date-time, description: "When it was revoked through cert-herder. Absent if it was not"}
         revocation_pending: {type: boolean, description: "A revocation was asked for that the CA has not confirmed, so programs still accept the version. It is retried in the background"}
@@ -2944,40 +3337,61 @@ components:
         provider_kind: {$ref: "#/components/schemas/ProviderKind"}
         issuer_id: {type: string, format: uuid, description: "The issuer that signed it, which may have been deleted since"}
 
+    UploadedVersion:
+      type: object
+      required: [id, sequence, not_before, not_after, has_private_key, has_chain, created_at, provider_kind, findings]
+      properties:
+        id: {type: string, format: uuid}
+        sequence: {type: integer, format: int64, description: "1 for the first version of the certificate, higher for later ones"}
+        not_before: {type: string, format: date-time}
+        not_after: {type: string, format: date-time}
+        fingerprint: {type: string, description: "Lower-case hex SHA-256 of the certificate"}
+        serial: {type: string, description: "Lower-case hex"}
+        renew_after: {type: string, format: date-time, description: "When to renew, from the period that the CA suggests (ACME Renewal Information). Absent if it suggests none, or has not been asked yet"}
+        has_private_key: {type: boolean}
+        has_chain: {type: boolean}
+        certificate_pem: {type: string, description: "Only when getting one version, and in the answer to a CSR"}
+        chain_pem: {type: string, description: "Only when getting one version, and in the answer to a CSR"}
+        created_at: {type: string, format: date-time}
+        revoked_at: {type: string, format: date-time, description: "When it was revoked through cert-herder. Absent if it was not"}
+        revocation_pending: {type: boolean, description: "A revocation was asked for that the CA has not confirmed, so programs still accept the version. It is retried in the background"}
+        revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
+        provider_kind: {$ref: "#/components/schemas/ProviderKind"}
+        issuer_id: {type: string, format: uuid, description: "The issuer that signed it, which may have been deleted since"}
+        findings: {type: array, items: {$ref: "#/components/schemas/ImportFinding"}}
+
+    FileInput:
+      type: object
+      required: [name, content]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 1024, description: "Used in the answer, in error messages and in the audit log"}
+        content: {type: string, format: byte}
+
     ImportInput:
       type: object
       required: [files]
       properties:
-        files:
-          type: array
-          minItems: 1
-          maxItems: 20
-          items:
-            type: object
-            required: [name, content]
-            properties:
-              name: {type: string, minLength: 1, maxLength: 1024, description: "Used in the answer and the audit log"}
-              content: {type: string, format: byte}
+        files: {type: array, minItems: 1, maxItems: 20, items: {$ref: "#/components/schemas/FileInput"}}
         passwords: {type: array, maxItems: 64, items: {type: string}, writeOnly: true, description: "Tried on PKCS#12 files and old encrypted PEM keys"}
         dry_run: {type: boolean, default: false, description: "Say what would be done, and store nothing"}
         with_key: {type: array, items: {type: string}, description: "Only in a dry run: fingerprints of certificates whose private key you have but do not send"}
-        name: {allOf: [{$ref: "#/components/schemas/ObjectName"}], description: "For a certificate that is created. Allowed only if the files hold one that is current. By default derived from its common name"}
-        consumer_id: {type: string, format: uuid, nullable: true, description: "Owner of what is created. Only this consumer's certificates get new versions"}
-        profile_id: {type: string, format: uuid, nullable: true, description: "For what is created"}
+        name: {type: string, maxLength: 253, pattern: '^(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$', description: "For a certificate that is created. Allowed only if the files hold one that is current. By default derived from its common name"}
+        consumer_id: {type: string, format: uuid, description: "Owner of what is created. Only this consumer's certificates get new versions"}
+        profile_id: {type: string, format: uuid, description: "For what is created"}
         destination_ids: {type: array, items: {type: string, format: uuid}, description: "For what is created"}
-        key_exposed: {type: boolean, nullable: true, description: "Others may have the private keys, for example because they were kept in Git. If not sent, a new version whose key was used before keeps or gets the mark, and anything else has none"}
+        key_exposed: {type: boolean, description: "Others may have the private keys, for example because they were kept in Git. If not sent, a new version whose key was used before keeps or gets the mark, and anything else has none"}
 
     ImportFinding:
       type: object
       required: [code, severity, message]
       properties:
-        code: {type: string, description: "Stable, for programs, such as expired, no_key, weak_key, encrypted or unsupported"}
+        code: {type: string, description: "Stable, for programs", enum: [expired, expires_soon, not_yet_valid, no_key, key_without_certificate, shared_key, ca_key, weak_key, weak_signature, ed25519, incomplete_chain, wrong_chain, expired_chain, self_signed, other_issuer, duplicate, encrypted, unparsable, unsupported, unreadable, symlink, too_large, limit]}
         severity: {type: string, enum: [info, warning, error]}
         message: {type: string}
 
     ImportItem:
       type: object
-      required: [action, fingerprint, subject, issuer, not_before, not_after, files, has_key]
+      required: [action, suggested_name, names, subject, issuer, serial, fingerprint, not_before, not_after, is_ca, key_type, signature_algorithm, files, has_key, chain_status]
       properties:
         action: {type: string, enum: [created, new_version, present, skipped], description: "In a dry run, what would be done. present means already stored"}
         reason: {type: string, enum: [superseded, ca_certificate, expired, unsupported_names, invalid_name, not_permitted, name_taken, path_taken, ambiguous, key_not_stored], description: "Why it was skipped. key_not_stored comes with present: the files have the private key, but it is not stored"}
@@ -3006,65 +3420,52 @@ components:
         supersedes: {type: array, items: {type: string}}
         findings: {type: array, items: {$ref: "#/components/schemas/ImportFinding"}}
 
+    ImportKey:
+      type: object
+      required: [key_type, fingerprint, files]
+      properties:
+        key_type: {type: string}
+        key_bits: {type: integer}
+        fingerprint: {type: string, description: Of the public key}
+        files: {type: array, items: {type: string}}
+        findings: {type: array, items: {$ref: "#/components/schemas/ImportFinding"}}
+
+    ImportFile:
+      type: object
+      description: |
+        What was found in a file. Counts of 0 are left out.
+      required: [path]
+      properties:
+        path: {type: string}
+        certificates: {type: integer}
+        keys: {type: integer}
+        requests: {type: integer}
+        findings: {type: array, items: {$ref: "#/components/schemas/ImportFinding"}}
+
     ImportResult:
       type: object
       required: [dry_run, certificates, keys, files, ignored_files, truncated]
       properties:
         dry_run: {type: boolean}
         certificates: {type: array, items: {$ref: "#/components/schemas/ImportItem"}}
-        keys:
-          type: array
-          description: Private keys for which no certificate was found. They are not stored.
-          items:
-            type: object
-            properties:
-              key_type: {type: string}
-              key_bits: {type: integer}
-              fingerprint: {type: string, description: Of the public key}
-              files: {type: array, items: {type: string}}
-              findings: {type: array, items: {$ref: "#/components/schemas/ImportFinding"}}
-        files:
-          type: array
-          items:
-            type: object
-            properties:
-              path: {type: string}
-              certificates: {type: integer}
-              keys: {type: integer}
-              requests: {type: integer}
-              findings: {type: array, items: {$ref: "#/components/schemas/ImportFinding"}}
+        keys: {type: array, description: Private keys for which no certificate was found. They are not stored, items: {$ref: "#/components/schemas/ImportKey"}}
+        files: {type: array, items: {$ref: "#/components/schemas/ImportFile"}}
         ignored_files: {type: integer, description: Files with nothing of interest}
         truncated: {type: boolean, description: "A limit was reached, so there may be more. Only in a dry run: otherwise the import is refused"}
         findings: {type: array, items: {$ref: "#/components/schemas/ImportFinding"}}
 
     VersionInput:
       type: object
-      description: Either certificate_pem or files is required.
+      description: |
+        Either certificate_pem or files is required.
       properties:
         certificate_pem: {type: string, description: "May also contain the chain and the private key"}
-        files:
-          type: array
-          maxItems: 20
-          description: "PEM, DER or PKCS#12 files that together hold one certificate, and optionally its chain and private key"
-          items:
-            type: object
-            required: [name, content]
-            properties:
-              name: {type: string, minLength: 1, maxLength: 1024, description: "Used in error messages"}
-              content: {type: string, format: byte}
+        files: {type: array, maxItems: 20, description: "PEM, DER or PKCS#12 files that together hold one certificate, and optionally its chain and private key", items: {$ref: "#/components/schemas/FileInput"}}
         passwords: {type: array, maxItems: 64, items: {type: string}, writeOnly: true, description: "Tried on PKCS#12 files and old encrypted PEM keys"}
         chain_pem: {type: string}
         private_key_pem: {type: string, writeOnly: true, description: Not encrypted}
-        key_exposed: {type: boolean, nullable: true, description: "Others may have the private key. If not sent, the key of the current version stays as it is marked, one of an earlier version is marked, and a new one is not"}
+        key_exposed: {type: boolean, description: "Others may have the private key. If not sent, the key of the current version stays as it is marked, one of an earlier version is marked, and a new one is not"}
         force: {type: boolean, default: false, description: "Accept a certificate that is older than the current version, not valid now, or lacks a private key although one was expected"}
-
-    UploadedVersion:
-      allOf:
-        - $ref: "#/components/schemas/CertificateVersion"
-        - type: object
-          required: [findings]
-          properties:
-            findings: {type: array, items: {$ref: "#/components/schemas/ImportFinding"}}
 
     Delivery:
       type: object
@@ -3075,13 +3476,23 @@ components:
         current: {type: boolean, description: False for older versions and former destinations}
         state: {type: string, enum: [pending, delivered, failed, drifted, superseded], description: "pending is tried again by itself, also after an error; failed is not, until something changes, except that a version that was there before is looked at every 6 hours; drifted means the destination no longer holds what was delivered; superseded means a newer version took its place"}
         version_id: {type: string, format: uuid, description: Absent if there is no version yet}
-        sequence: {type: integer}
+        sequence: {type: integer, format: int64}
         has_private_key: {type: boolean, description: "False if the version is delivered without its key, because cert-herder does not have it"}
         revision: {type: string, description: "The destination's own version of the entry"}
         last_error: {type: string, description: "Why the last attempt failed, or a note that someone had changed the entry"}
         next_attempt_at: {type: string, format: date-time}
         delivered_at: {type: string, format: date-time}
         checked_at: {type: string, format: date-time}
+
+    ConsumerInput:
+      type: object
+      required: [name, name_patterns]
+      properties:
+        name: {$ref: "#/components/schemas/ObjectName"}
+        name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
+        profile_ids: {type: array, items: {type: string, format: uuid}}
+        issuer_ids: {type: array, items: {type: string, format: uuid}}
+        revision: {$ref: "#/components/schemas/Revision"}
 
     ConsumerPatch:
       type: object
@@ -3092,15 +3503,9 @@ components:
         issuer_ids: {type: array, items: {type: string, format: uuid}}
         revision: {$ref: "#/components/schemas/Revision"}
 
-    ConsumerInput:
-      allOf:
-        - $ref: "#/components/schemas/ConsumerPatch"
-        - type: object
-          required: [name, name_patterns]
-
     Consumer:
       type: object
-      required: [id, name, name_patterns, revision, created_at, updated_at]
+      required: [id, name, name_patterns, profile_ids, issuer_ids, revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
@@ -3110,6 +3515,19 @@ components:
         revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+
+    ProfileInput:
+      type: object
+      required: [name, usage, key_type, name_patterns]
+      properties:
+        name: {$ref: "#/components/schemas/ObjectName"}
+        usage: {type: string, enum: [server, client, both], description: "ACME CAs do not issue client certificates, so they refuse client, and both gives a server certificate"}
+        key_type: {type: string, enum: [ec256, ec384, rsa2048], description: "Type of new private keys"}
+        lifetime_seconds: {type: integer, minimum: 3600, description: "Has no effect with ACME CAs, which choose the lifetime themselves"}
+        renewal_lead_seconds: {type: integer, minimum: 1, description: "For certificates that do not set it themselves"}
+        reuse_key: {type: boolean, description: "Keep the private key at renewal, whatever its type, unless it is marked as exposed"}
+        name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
+        revision: {$ref: "#/components/schemas/Revision"}
 
     ProfilePatch:
       type: object
@@ -3123,46 +3541,42 @@ components:
         name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
         revision: {$ref: "#/components/schemas/Revision"}
 
-    ProfileInput:
-      allOf:
-        - $ref: "#/components/schemas/ProfilePatch"
-        - type: object
-          required: [name, usage, key_type, name_patterns]
-
     Profile:
       type: object
-      required: [id, name, usage, key_type, name_patterns, revision, created_at, updated_at]
+      required: [id, name, usage, key_type, name_patterns, reuse_key, revision, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
         usage: {type: string, enum: [server, client, both], description: "ACME CAs do not issue client certificates, so they refuse client, and both gives a server certificate"}
         key_type: {type: string, enum: [ec256, ec384, rsa2048], description: "Type of new private keys"}
-        lifetime_seconds: {type: integer, minimum: 3600, nullable: true, description: "Has no effect with ACME CAs, which choose the lifetime themselves"}
-        renewal_lead_seconds: {type: integer, minimum: 1, nullable: true, description: "For certificates that do not set it themselves"}
+        lifetime_seconds: {type: integer, minimum: 3600, description: "Has no effect with ACME CAs, which choose the lifetime themselves"}
+        renewal_lead_seconds: {type: integer, minimum: 1, description: "For certificates that do not set it themselves"}
         reuse_key: {type: boolean, description: "Keep the private key at renewal, whatever its type, unless it is marked as exposed"}
         name_patterns: {type: array, minItems: 1, items: {type: string}, description: "Permitted certificate names. * stands for part of a label and ** for anything"}
         revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
+    IssuerInput:
+      type: object
+      description: |
+        config and secrets depend on the type. The type acme needs directory_url, vault_pki needs address, role and auth, and builtin needs nothing.
+      required: [name, type]
+      properties:
+        name: {$ref: "#/components/schemas/ObjectName"}
+        type: {type: string, enum: [acme, builtin, vault_pki], description: Decides which fields of config apply}
+        config: {$ref: "#/components/schemas/IssuerConfig"}
+        secrets: {$ref: "#/components/schemas/IssuerSecrets"}
+        revision: {$ref: "#/components/schemas/Revision"}
+
     IssuerPatch:
       type: object
       properties:
         name: {$ref: "#/components/schemas/ObjectName"}
-        type: {type: string, enum: [acme, builtin, vault_pki]}
-        config:
-          anyOf:
-            - {$ref: "#/components/schemas/ACMEIssuerConfig"}
-            - {$ref: "#/components/schemas/VaultPKIConfig"}
-            - {$ref: "#/components/schemas/BuiltinIssuerConfig"}
-        secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {eab_hmac: {type: string, nullable: true}, token: {type: string, nullable: true}, secret_id: {type: string, nullable: true}}}
+        type: {type: string, enum: [acme, builtin, vault_pki], description: Cannot be changed}
+        config: {$ref: "#/components/schemas/IssuerConfig"}
+        secrets: {$ref: "#/components/schemas/IssuerSecrets"}
         revision: {$ref: "#/components/schemas/Revision"}
-
-    IssuerInput:
-      allOf:
-        - $ref: "#/components/schemas/IssuerPatch"
-        - type: object
-          required: [name, type, config]
 
     Issuer:
       type: object
@@ -3170,40 +3584,144 @@ components:
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
-        type: {type: string, enum: [acme, builtin, vault_pki]}
-        config:
-          anyOf:
-            - {$ref: "#/components/schemas/ACMEIssuerConfig"}
-            - {$ref: "#/components/schemas/VaultPKIConfig"}
-            - {$ref: "#/components/schemas/BuiltinIssuerConfig"}
+        type: {type: string, enum: [acme, builtin, vault_pki], description: Decides which fields of config apply}
+        config: {$ref: "#/components/schemas/IssuerConfig"}
+        revision: {$ref: "#/components/schemas/Revision"}
         secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    IssuerConfig:
+      type: object
+      description: The issuer's type decides which of these fields it has. Others are refused.
+      properties:
+        directory_url: {type: string, format: uri, description: "acme, required"}
+        contact_email: {type: string, format: email, description: acme}
+        eab_key_id: {type: string, description: "acme. External account binding; needs the secret eab_hmac"}
+        address: {type: string, format: uri, description: "vault_pki, required. The server"}
+        namespace: {type: string, description: vault_pki}
+        mount: {type: string, description: "vault_pki. Mount of the PKI secrets engine; defaults to pki"}
+        role: {type: string, description: "vault_pki, required. Role that signs. Set use_csr_common_name and use_csr_sans to false on it"}
+        auth: {$ref: "#/components/schemas/VaultAuth"}
+        ca_pem: {type: string, description: "vault_pki. CA certificates to trust for this server"}
+        crl_base_url: {type: string, format: uri, description: "builtin. Start of the CRLs' addresses, if not CERT_HERDER_PUBLIC_URL. Plain HTTP is normal here"}
+
+    IssuerSecrets:
+      type: object
+      writeOnly: true
+      description: Those not sent are kept. An empty string or null removes one
+      properties:
+        eab_hmac: {type: string, nullable: true, writeOnly: true, description: "acme, with eab_key_id"}
+        token: {type: string, nullable: true, writeOnly: true, description: "vault_pki. For the auth method token"}
+        secret_id: {type: string, nullable: true, writeOnly: true, description: "vault_pki. For the auth method approle"}
+
+    DNSZoneInput:
+      type: object
+      required: [provider, domain, hosted_zone_id]
+      properties:
+        provider: {type: string, enum: [route53]}
+        domain: {type: string}
+        hosted_zone_id: {type: string}
+        region: {type: string}
+        role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
+        revision: {$ref: "#/components/schemas/Revision"}
+
+    DNSZonePatch:
+      type: object
+      properties:
+        provider: {type: string, enum: [route53]}
+        domain: {type: string}
+        hosted_zone_id: {type: string}
+        region: {type: string}
+        role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
+        revision: {$ref: "#/components/schemas/Revision"}
+
+    DNSZone:
+      type: object
+      required: [id, provider, domain, hosted_zone_id, revision, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        provider: {type: string, enum: [route53]}
+        domain: {type: string}
+        hosted_zone_id: {type: string}
+        region: {type: string}
+        role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
         revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
-    ACMEIssuerConfig:
+    DestinationInput:
       type: object
-      required: [directory_url]
+      required: [name, type, config, secrets]
       properties:
-        directory_url: {type: string, format: uri}
-        contact_email: {type: string, format: email}
-        eab_key_id: {type: string, description: "External account binding; needs the secret eab_hmac"}
+        name: {$ref: "#/components/schemas/ObjectName"}
+        type: {type: string, enum: [vault_kv]}
+        config: {$ref: "#/components/schemas/VaultKVConfig"}
+        secrets: {$ref: "#/components/schemas/DestinationSecrets"}
+        revision: {$ref: "#/components/schemas/Revision"}
 
-    VaultPKIConfig:
+    DestinationPatch:
       type: object
-      required: [address, role, auth]
+      properties:
+        name: {$ref: "#/components/schemas/ObjectName"}
+        type: {type: string, enum: [vault_kv], description: Cannot be changed}
+        config: {$ref: "#/components/schemas/VaultKVConfigPatch"}
+        secrets: {$ref: "#/components/schemas/DestinationSecrets"}
+        revision: {$ref: "#/components/schemas/Revision"}
+
+    Destination:
+      type: object
+      required: [id, name, type, config, revision, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {$ref: "#/components/schemas/ObjectName"}
+        type: {type: string, enum: [vault_kv]}
+        config: {$ref: "#/components/schemas/VaultKVConfig"}
+        revision: {$ref: "#/components/schemas/Revision"}
+        secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
+        login_error: {type: string, description: "Why the server last refused these credentials, or why they cannot be tried yet. Deliveries can still work for a while, with a token from an earlier login"}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    DestinationSecrets:
+      type: object
+      writeOnly: true
+      description: Those not sent are kept. An empty string or null removes one
+      properties:
+        token: {type: string, nullable: true, writeOnly: true, description: "For the auth method token"}
+        secret_id: {type: string, nullable: true, writeOnly: true, description: "For the auth method approle"}
+
+    VaultKVConfig:
+      type: object
+      required: [address, mount, path_template, auth]
       properties:
         address: {type: string, format: uri}
         namespace: {type: string}
-        mount: {type: string, description: "Mount of the PKI secrets engine; defaults to pki"}
-        role: {type: string, description: "Role that signs. Set use_csr_common_name and use_csr_sans to false on it"}
+        mount: {type: string}
+        path_template: {type: string, description: "Path below the mount, such as certs/{consumer}/{name}. Placeholders are {tenant}, {consumer}, {name} and {certificate_id}, at most one between slashes, and one of the last two is required"}
         auth: {$ref: "#/components/schemas/VaultAuth"}
         ca_pem: {type: string, description: "CA certificates to trust for this server"}
 
-    BuiltinIssuerConfig:
+    VaultKVConfigPatch:
       type: object
+      description: |
+        Fields that are not sent keep their value. A new address or auth method drops the stored secrets.
       properties:
-        crl_base_url: {type: string, format: uri, description: "Start of the CRLs' addresses, if not CERT_HERDER_PUBLIC_URL. Plain HTTP is normal here"}
+        address: {type: string, format: uri}
+        namespace: {type: string}
+        mount: {type: string}
+        path_template: {type: string, description: "Path below the mount, such as certs/{consumer}/{name}. Placeholders are {tenant}, {consumer}, {name} and {certificate_id}, at most one between slashes, and one of the last two is required"}
+        auth: {$ref: "#/components/schemas/VaultAuth"}
+        ca_pem: {type: string, description: "CA certificates to trust for this server"}
+
+    VaultAuth:
+      type: object
+      description: |
+        How to log in to HashiCorp Vault or OpenBao.
+      properties:
+        method: {type: string, enum: [approle, token], description: "Required when creating. approle needs the secret secret_id, and token the secret token"}
+        mount: {type: string, description: "For approle; defaults to approle"}
+        role_id: {type: string, description: "For approle"}
 
     Revoked:
       type: object
@@ -3211,21 +3729,59 @@ components:
       properties:
         revoked: {type: array, items: {type: string, format: uuid}, description: "Versions that this request revoked, the requested one first"}
         still_valid: {type: array, items: {type: string, format: uuid}, description: Versions of the certificate that programs still accept}
-        other_certificates: {type: array, items: {$ref: "#/components/schemas/AffectedCertificate"}, description: "After key_compromise, other certificates with the same key"}
+        other_certificates: {type: array, description: "After key_compromise, other certificates with the same key", items: {$ref: "#/components/schemas/AffectedCertificate"}}
         other_serials: {type: array, items: {type: string}, description: Revoked certificates that have no version here any more}
         job: {$ref: "#/components/schemas/Job"}
+
     NotRevoked:
+      type: object
       description: |
-        An error. If the revocation was recorded but a CA failed or refused, or a replacement could not be ordered, the lists
-        of the successful answer are there too. Repeat the request for the same version.
-      allOf:
-        - $ref: "#/components/schemas/Error"
-        - type: object
-          properties:
-            revoked: {type: array, items: {type: string, format: uuid}}
-            still_valid: {type: array, items: {type: string, format: uuid}}
-            other_certificates: {type: array, items: {$ref: "#/components/schemas/AffectedCertificate"}}
-            other_serials: {type: array, items: {type: string}}
+        An error. If the revocation was recorded but a CA failed or refused, or a replacement could not be ordered, the other
+        fields of the successful answer are there too. Repeat the request.
+      required: [error]
+      properties:
+        error: {$ref: "#/components/schemas/ErrorDetail"}
+        revoked: {type: array, items: {type: string, format: uuid}, description: "Versions that this request revoked, the requested one first"}
+        still_valid: {type: array, items: {type: string, format: uuid}, description: Versions of the certificate that programs still accept}
+        other_certificates: {type: array, description: "After key_compromise, other certificates with the same key", items: {$ref: "#/components/schemas/AffectedCertificate"}}
+        other_serials: {type: array, items: {type: string}, description: Revoked certificates that have no version here any more}
+
+    SerialRevoked:
+      type: object
+      required: [authority_id, serial, fingerprint, names, not_before, not_after, certificates, other_serials]
+      properties:
+        authority_id: {type: string, format: uuid}
+        serial: {type: string}
+        fingerprint: {type: string}
+        certificate_id: {type: string, format: uuid, description: The certificate may have been deleted}
+        names: {type: array, items: {type: string}}
+        not_before: {type: string, format: date-time}
+        not_after: {type: string, format: date-time}
+        revoked_at: {type: string, format: date-time}
+        revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
+        certificates: {type: array, description: Managed certificates with versions that this revoked, items: {$ref: "#/components/schemas/AffectedCertificate"}}
+        other_serials: {type: array, items: {type: string}, description: Revoked certificates that have no version here any more}
+
+    SerialNotRevoked:
+      type: object
+      description: |
+        An error. If the revocation was recorded but a CA failed or refused, or a replacement could not be ordered, the other
+        fields of the successful answer are there too. Repeat the request.
+      required: [error]
+      properties:
+        error: {$ref: "#/components/schemas/ErrorDetail"}
+        authority_id: {type: string, format: uuid}
+        serial: {type: string}
+        fingerprint: {type: string}
+        certificate_id: {type: string, format: uuid, description: The certificate may have been deleted}
+        names: {type: array, items: {type: string}}
+        not_before: {type: string, format: date-time}
+        not_after: {type: string, format: date-time}
+        revoked_at: {type: string, format: date-time}
+        revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
+        certificates: {type: array, description: Managed certificates with versions that this revoked, items: {$ref: "#/components/schemas/AffectedCertificate"}}
+        other_serials: {type: array, items: {type: string}, description: Revoked certificates that have no version here any more}
+
     AffectedCertificate:
       type: object
       required: [certificate_id, name, revoked, still_valid]
@@ -3234,26 +3790,81 @@ components:
         name: {type: string}
         revoked: {type: array, items: {type: string, format: uuid}}
         still_valid: {type: array, items: {type: string, format: uuid}}
+
     RevocationReason:
       type: string
       enum: [unspecified, key_compromise, affiliation_changed, superseded, cessation_of_operation, privilege_withdrawn]
+
+    RevocationInput:
+      type: object
+      required: [reason]
+      properties:
+        reason: {$ref: "#/components/schemas/RevocationReason"}
+
+    VersionRevocationInput:
+      type: object
+      required: [reason]
+      properties:
+        reason: {$ref: "#/components/schemas/RevocationReason"}
+        replace: {type: boolean, default: false, description: Renew the certificate at once. Only if the newest version is among those revoked}
+
+    SerialRevocationInput:
+      type: object
+      required: [serial, reason]
+      properties:
+        serial: {type: string, description: "Hexadecimal, with or without colons"}
+        reason: {$ref: "#/components/schemas/RevocationReason"}
+
+    SignCSRInput:
+      type: object
+      required: [csr]
+      properties:
+        csr: {type: string, description: PEM}
+
+    PFXInput:
+      type: object
+      required: [password]
+      properties:
+        password: {type: string, format: password, minLength: 12, maxLength: 256, writeOnly: true, description: "All that protects the key in the file. Printable ASCII only, because Java cannot open files with other passwords"}
+        format: {type: string, enum: [modern, legacy], default: modern, description: "modern uses AES-256 and SHA-256 and is read by OpenSSL 1.1.1, Java 12 and Windows Server 2019 and later. legacy uses 3DES and SHA-1, which is weak: only for software that cannot read modern"}
+
+    RootKeyExportInput:
+      type: object
+      required: [password]
+      properties:
+        password: {type: string, format: password, minLength: 12, maxLength: 128, writeOnly: true, description: Printable ASCII only}
+
+    RenewCertificatesInput:
+      type: object
+      properties:
+        over_seconds: {type: integer, format: int64, minimum: 0, maximum: 2592000, default: 3600, description: Spread the renewals over this time}
+
+    RenewCertificatesResult:
+      type: object
+      required: [renewing, manual]
+      properties:
+        renewing: {type: integer}
+        manual: {type: array, description: Certificates that are not renewed automatically, items: {type: string, format: uuid}}
+
+    AuthoritySubject:
+      type: object
+      description: |
+        For generate and csr.
+      required: [common_name]
+      properties:
+        common_name: {type: string, maxLength: 64}
+        organization: {type: string, maxLength: 64}
+        country: {type: string, pattern: "^[A-Z]{2}$"}
 
     AuthorityInput:
       type: object
       required: [method]
       properties:
         method: {type: string, enum: [generate, csr, import]}
-        subject:
-          type: object
-          description: For generate and csr
-          required: [common_name]
-          properties:
-            common_name: {type: string, maxLength: 64}
-            organization: {type: string, maxLength: 64}
-            country: {type: string, pattern: "^[A-Z]{2}$"}
+        subject: {$ref: "#/components/schemas/AuthoritySubject"}
         key_type: {type: string, enum: [ec256, ec384], default: ec384, description: For generate and csr}
-        lifetime_seconds: {type: integer, minimum: 86400, maximum: 946080000, description: "For generate. Defaults to 5 years"}
-        root_lifetime_seconds: {type: integer, minimum: 86400, maximum: 946080000, description: "For generate with a new root. Defaults to 20 years"}
+        lifetime_seconds: {type: integer, format: int64, minimum: 86400, maximum: 946080000, description: "For generate. Defaults to 5 years"}
+        root_lifetime_seconds: {type: integer, format: int64, minimum: 86400, maximum: 946080000, description: "For generate with a new root. Defaults to 20 years"}
         same_root_as: {type: string, format: uuid, description: "For generate: a CA of this issuer whose root also signs the new one"}
         permitted_dns_names: {type: array, items: {type: string}, description: "For generate: the CA can sign only for these domains and names below them, and for no IP addresses"}
         client_only: {type: boolean, default: false, description: "For generate: the CA can sign only client certificates"}
@@ -3279,23 +3890,32 @@ components:
         crl_url: {type: string, format: uri}
         crl_number: {type: integer, format: int64}
         crl_next_update: {type: string, format: date-time}
-        certificates_issued: {type: integer}
-        certificates_unexpired: {type: integer}
+        certificates_issued: {type: integer, format: int64}
+        certificates_unexpired: {type: integer, format: int64}
         warning: {type: string, description: What somebody should do about this CA}
-        root:
-          type: object
-          description: Only if the root was made here
-          required: [id, not_after, has_key]
-          properties:
-            id: {type: string, format: uuid}
-            not_after: {type: string, format: date-time}
-            has_key: {type: boolean}
-            key_exported_at: {type: string, format: date-time}
+        root: {$ref: "#/components/schemas/AuthorityRoot"}
         created_at: {type: string, format: date-time}
         activated_at: {type: string, format: date-time}
         retired_at: {type: string, format: date-time}
         revoked_at: {type: string, format: date-time}
         revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
+
+    AuthorityRoot:
+      type: object
+      description: |
+        Only if the root was made here.
+      required: [id, not_after, has_key]
+      properties:
+        id: {type: string, format: uuid}
+        not_after: {type: string, format: date-time}
+        has_key: {type: boolean}
+        key_exported_at: {type: string, format: date-time}
+
+    AuthorityCertificateInput:
+      type: object
+      required: [certificate_pem]
+      properties:
+        certificate_pem: {type: string, description: "The CA's certificate, then the others up to and including the root"}
 
     IssuedCertificate:
       type: object
@@ -3311,84 +3931,6 @@ components:
         revoked_at: {type: string, format: date-time}
         revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
 
-    DNSZonePatch:
-      type: object
-      properties:
-        provider: {type: string, enum: [route53]}
-        domain: {type: string}
-        hosted_zone_id: {type: string}
-        region: {type: string}
-        role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
-        revision: {$ref: "#/components/schemas/Revision"}
-
-    DNSZoneInput:
-      allOf:
-        - $ref: "#/components/schemas/DNSZonePatch"
-        - type: object
-          required: [provider, domain, hosted_zone_id]
-
-    DNSZone:
-      type: object
-      required: [id, provider, domain, hosted_zone_id, revision, created_at, updated_at]
-      properties:
-        id: {type: string, format: uuid}
-        provider: {type: string, enum: [route53]}
-        domain: {type: string}
-        hosted_zone_id: {type: string}
-        region: {type: string}
-        role_arn: {type: string, description: "IAM role to assume; without one the service uses its own AWS identity"}
-        revision: {$ref: "#/components/schemas/Revision"}
-        created_at: {type: string, format: date-time}
-        updated_at: {type: string, format: date-time}
-
-    DestinationPatch:
-      type: object
-      properties:
-        name: {$ref: "#/components/schemas/ObjectName"}
-        type: {type: string, enum: [vault_kv]}
-        config: {$ref: "#/components/schemas/VaultKVConfig"}
-        secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {token: {type: string, nullable: true}, secret_id: {type: string, nullable: true}}}
-        revision: {$ref: "#/components/schemas/Revision"}
-
-    DestinationInput:
-      allOf:
-        - $ref: "#/components/schemas/DestinationPatch"
-        - type: object
-          required: [name, type, config, secrets]
-
-    Destination:
-      type: object
-      required: [id, name, type, config, revision, created_at, updated_at]
-      properties:
-        id: {type: string, format: uuid}
-        name: {$ref: "#/components/schemas/ObjectName"}
-        type: {type: string, enum: [vault_kv]}
-        config: {$ref: "#/components/schemas/VaultKVConfig"}
-        secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
-        login_error: {type: string, description: "Why the server last refused these credentials, or why they cannot be tried yet. Deliveries can still work for a while, with a token from an earlier login"}
-        revision: {$ref: "#/components/schemas/Revision"}
-        created_at: {type: string, format: date-time}
-        updated_at: {type: string, format: date-time}
-
-    VaultKVConfig:
-      type: object
-      required: [address, mount, path_template, auth]
-      properties:
-        address: {type: string, format: uri}
-        namespace: {type: string}
-        mount: {type: string}
-        path_template: {type: string, description: "Path below the mount, such as certs/{consumer}/{name}. Placeholders are {tenant}, {consumer}, {name} and {certificate_id}, at most one between slashes, and one of the last two is required"}
-        auth: {$ref: "#/components/schemas/VaultAuth"}
-        ca_pem: {type: string, description: "CA certificates to trust for this server"}
-
-    VaultAuth:
-      type: object
-      required: [method]
-      properties:
-        method: {type: string, enum: [approle, token], description: "approle needs the secret secret_id, and token the secret token"}
-        mount: {type: string, description: "For approle; defaults to approle"}
-        role_id: {type: string, description: "For approle"}
-
     CredentialInput:
       type: object
       required: [name, role, expires_at]
@@ -3397,25 +3939,34 @@ components:
         role: {type: string, enum: [admin, operator, viewer, consumer]}
         consumer_id: {type: string, format: uuid, description: "Required for the consumer role, and only allowed there"}
         expires_at: {type: string, format: date-time}
+        secret: {type: string, writeOnly: true, minLength: 43, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$', description: "The secret part of the key, which is then ch_<key_id>.<secret>. Take it from a cryptographic random generator: 32 bytes as Base64url without padding, for example. Without it, the server makes one. Servers before 0.3.0 refuse this field"}
 
     Credential:
-      allOf:
-        - $ref: "#/components/schemas/CredentialInput"
-        - type: object
-          required: [id, key_id, created_at]
-          properties:
-            id: {type: string, format: uuid}
-            key_id: {type: string, description: "Public part of the key"}
-            revoked_at: {type: string, format: date-time}
-            created_at: {type: string, format: date-time}
+      type: object
+      required: [id, name, role, expires_at, key_id, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        role: {type: string, enum: [admin, operator, viewer, consumer]}
+        consumer_id: {type: string, format: uuid, description: "Required for the consumer role, and only allowed there"}
+        expires_at: {type: string, format: date-time}
+        key_id: {type: string, description: "Public part of the key"}
+        revoked_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
 
     CredentialCreated:
-      allOf:
-        - $ref: "#/components/schemas/Credential"
-        - type: object
-          required: [key]
-          properties:
-            key: {type: string}
+      type: object
+      required: [id, name, role, expires_at, key_id, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        role: {type: string, enum: [admin, operator, viewer, consumer]}
+        consumer_id: {type: string, format: uuid, description: "Required for the consumer role, and only allowed there"}
+        expires_at: {type: string, format: date-time}
+        key_id: {type: string, description: "Public part of the key"}
+        revoked_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        key: {type: string, description: "The API key, which is shown only here. Absent if the request had a secret"}
 
     TenantInput:
       type: object
@@ -3437,6 +3988,7 @@ components:
       properties:
         name: {type: string}
         expires_at: {type: string, format: date-time}
+        secret: {type: string, writeOnly: true, minLength: 43, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$', description: "The secret part of the key, which is then ch_<key_id>.<secret>. Take it from a cryptographic random generator: 32 bytes as Base64url without padding, for example. Without it, the server makes one. Servers before 0.3.0 refuse this field"}
 
     ACMEProvider:
       type: string
@@ -3478,6 +4030,7 @@ components:
 
     StatsBreakdown:
       type: object
+      required: [provider_kind, status, count]
       properties:
         provider_kind:
           type: string
