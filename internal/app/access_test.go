@@ -77,6 +77,7 @@ var roles = map[string]string{
 	"GET /api/v1/stats": "aov",
 
 	"GET /api/v1/certificates": "aovc", "POST /api/v1/certificates": "ao",
+	"GET /api/v1/version":           "aovc",
 	"GET /api/v1/certificates/{id}": "aovc", "PATCH /api/v1/certificates/{id}": "ao", "DELETE /api/v1/certificates/{id}": "ao",
 	"POST /api/v1/certificates/{id}/issue": "ao", "POST /api/v1/certificates/{id}/renew": "ao", "POST /api/v1/certificates/{id}/csr": "ao",
 	"GET /api/v1/certificates/{id}/jobs": "aovc", "GET /api/v1/certificates/{id}/deliveries": "aovc",
@@ -133,14 +134,21 @@ type accessFixture struct {
 	t  *testing.T
 	st *sqlstore.Store
 	r  chi.Router
+	*documented
 }
 
 func newAccessFixture(t *testing.T) *accessFixture {
+	return newAccessFixtureWith(t, func(d AppData) AppData { return d })
+}
+
+// newAccessFixtureWith lets wrap change how the data is reached.
+func newAccessFixtureWith(t *testing.T, wrap func(AppData) AppData) *accessFixture {
 	cfg, st, cleanup := testAppDeps(t)
 	t.Cleanup(cleanup)
 	issuers := newIssuers(cfg.ACME, st)
 	issuers.signers[domain.IssuerBuiltin] = newCA(cfg, st).Signer
-	return &accessFixture{t, st, newRouter(cfg, checkOnce{st, map[string]*domain.Principal{}}, &audit.Logger{Repo: st}, &acmesvc.Service{Store: st, Signer: issuers.signer}, delivery.New(st, nil, clock.Real{}, true), renewal.NewPolicy(cfg.ACME))}
+	r := newRouter(cfg, wrap(checkOnce{st, map[string]*domain.Principal{}}), &audit.Logger{Repo: st}, &acmesvc.Service{Store: st, Signer: issuers.signer}, delivery.New(st, nil, clock.Real{}, true), renewal.NewPolicy(cfg.ACME))
+	return &accessFixture{t, st, r, newDocumented(t, r)}
 }
 
 // routes returns every route of the running program, and fails on one that is not in the table.
@@ -182,14 +190,19 @@ func (f *accessFixture) key(tenant domain.TenantID, role domain.Role, consumer *
 }
 
 func (f *accessFixture) do(key, route, body string) *httptest.ResponseRecorder {
+	return f.send(key, route, body, nil)
+}
+
+func (f *accessFixture) send(key, route, body string, header http.Header) *httptest.ResponseRecorder {
 	method, path, _ := strings.Cut(route, " ")
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	maps.Copy(req.Header, header)
 	req.Header.Set("X-API-Key", key)
 	if strings.HasPrefix(path, "/web/") {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	w := httptest.NewRecorder()
-	f.r.ServeHTTP(w, req)
+	f.ServeHTTP(w, req)
 	return w
 }
 
@@ -294,7 +307,7 @@ func (f *accessFixture) populate(tenant domain.TenantID, name string) objects {
 	o.bodies["/api/v1/certificates/import"] = `{"files":[{"name":"a","content":""}],"consumer_id":"` + consumer + `"}`
 
 	certID, now := uuid.MustParse(cert), time.Now()
-	v := &domain.CertificateVersion{CertificateID: certID, NotBefore: now, NotAfter: now.Add(time.Hour)}
+	v := &domain.CertificateVersion{ProviderKind: domain.ProviderKindACME, CertificateID: certID, NotBefore: now, NotAfter: now.Add(time.Hour)}
 	v.LeafPEM, v.PrivateKeyPEM = keyPair(f.t)
 	j := &domain.Job{Kind: domain.JobCertIssue, SubjectID: certID, MaxAttempts: 1, RunAt: now, RequestedBy: "x"}
 	for _, err := range []error{
