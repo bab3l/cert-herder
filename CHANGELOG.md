@@ -10,6 +10,7 @@
 - Downloads as PFX, and as one PEM file with the key
 - A warning, metrics and an alert for certificates that were renewed but not collected
 - Signing of certificate requests (CSRs) made elsewhere, and trust bundles
+- Web pages for all of this: setting up and replacing CAs, exporting the root's key, revoking, and signing CSRs
 - The API shows when and why a version was revoked, and answers 502 or 503 when a CA fails or cannot be reached
 - Metrics and alerts for CAs that expire and CRLs that are not renewed
 - Fix: a shorter configuration in an update of an issuer was stored damaged, and the issuer could not be read any more
