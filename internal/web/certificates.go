@@ -68,6 +68,7 @@ type certificateView struct {
 	deliveries         []delivery
 	older              []delivery // of earlier versions and former destinations
 	mayWrite, mayReadK bool
+	maySign            bool
 	active             bool // something is about to change, so look again soon
 	now                time.Time
 }
@@ -90,6 +91,7 @@ func certificatePage(c *call) error {
 	}
 	v := certificateView{
 		page: c.page(cert.Name, "/"), certificate: *cert, mayWrite: c.mayWrite(), mayReadK: c.may(apiauth.PrivateKeysRead), now: c.now,
+		maySign: c.may(apiauth.CSRSign),
 	}
 	if v.choices, err = c.choices(); err != nil {
 		return err

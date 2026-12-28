@@ -10,8 +10,11 @@
 - Downloads as PFX, and as one PEM file with the key
 - A warning, metrics and an alert for certificates that were renewed but not collected
 - Signing of certificate requests (CSRs) made elsewhere, and trust bundles
+- Web pages for all of this: setting up and replacing CAs, exporting the root's key, revoking, and signing CSRs
 - The API shows when and why a version was revoked, and answers 502 or 503 when a CA fails or cannot be reached
 - Metrics and alerts for CAs that expire and CRLs that are not renewed
+- Fix: Vault could lock a role out if wrong secrets for it were tried while a login with the right one was answered
+  slowly
 - Fix: a shorter configuration in an update of an issuer was stored damaged, and the issuer could not be read any more
 
 Upgrading migrates the database (009 and 010). Make a backup first: going back is refused once there are CAs.

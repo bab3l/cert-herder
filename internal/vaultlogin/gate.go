@@ -94,7 +94,7 @@ func (g Gate) done(st port.TenantStore, log *slog.Logger, a *domain.LoginAttempt
 	switch {
 	case errors.Is(result, vaultclient.ErrLogin):
 		log.Warn("vault refused a login", "used_by", a.DestinationID, "error", result)
-		err = st.LoginRefused(ctx, a.ID, ErrorText(result))
+		err = st.LoginRefused(ctx, a.ID, ErrorText(result), g.Now())
 	case result == nil || vaultclient.Unprocessed(result):
 		err = st.LoginEnded(ctx, a, result == nil)
 		if g.Wake != nil {

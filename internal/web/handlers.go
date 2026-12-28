@@ -123,6 +123,10 @@ func (h *Handlers) routes() []route {
 		{"POST", version + "/bundle", apiauth.PrivateKeysRead, downloadBundle},
 		{"GET", version + "/pfx", apiauth.PrivateKeysRead, pfxPage},
 		{"POST", version + "/pfx", apiauth.PrivateKeysRead, downloadPFX},
+		{"GET", version + "/revoke", apiauth.CertificatesWrite, revokePage},
+		{"POST", version + "/revoke", apiauth.CertificatesWrite, revokeVersion},
+		{"GET", cert + "/sign-csr", apiauth.CSRSign, signPage},
+		{"POST", cert + "/sign-csr", apiauth.CSRSign, signCSR},
 
 		{"GET", "/web/api-keys", apiauth.CredentialsManage, apiKeysPage},
 		{"POST", "/web/api-keys", apiauth.CredentialsManage, createAPIKey},
@@ -134,6 +138,7 @@ func (h *Handlers) routes() []route {
 	for _, k := range inventoryKinds {
 		list = append(list, k.routes()...)
 	}
+	list = append(list, authorityRoutes()...)
 	return list
 }
 
@@ -256,12 +261,20 @@ func (c *call) fail(err error) {
 func (c *call) explain(err error) *apierr.Error {
 	var known *apierr.Error
 	var invalid domain.InvalidError
+	var ca port.CAError
 	switch {
 	case errors.As(err, &known):
 	case errors.As(err, &invalid):
 		known = apierr.New(http.StatusBadRequest, "invalid", invalid.Error())
 	case errors.Is(err, port.ErrNotFound):
 		known = apierr.ErrNotFound
+	case errors.As(err, &ca):
+		slog.ErrorContext(c.Context(), "a CA failed", "method", c.Method, "path", c.URL.Path, "error", err)
+		status, code := http.StatusBadGateway, "ca_failed"
+		if ca.Unavailable {
+			status, code = http.StatusServiceUnavailable, "ca_unavailable"
+		}
+		known = apierr.New(status, code, ca.Text)
 	default:
 		slog.ErrorContext(c.Context(), "web request failed", "method", c.Method, "path", c.URL.Path, "error", err)
 		known = apierr.ErrInternal

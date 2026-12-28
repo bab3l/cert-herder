@@ -159,7 +159,7 @@ type DeliveryRepository interface {
 	// ListLoginJobs returns the unfinished jobs that wait for a login to work again.
 	ListLoginJobs(ctx context.Context) ([]domain.Job, error)
 	// LoginRefused completes a reserved attempt.
-	LoginRefused(ctx context.Context, id uuid.UUID, reason string) error
+	LoginRefused(ctx context.Context, id uuid.UUID, reason string, at time.Time) error
 	// LoginEnded removes an attempt that was not refused. If it was accepted, refused and unanswered attempts with
 	// credentials that share a part with it go too, others at the role are forgiven, and
 	// its destinations' jobs that wait to log in run at once.

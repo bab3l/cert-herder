@@ -21,17 +21,26 @@ type link struct{ Path, Text string }
 
 // notices are the texts that [call.done] can name.
 var notices = map[string]string{
-	"created":          "Created.",
-	"saved":            "Saved.",
-	"deleted":          "Deleted.",
-	"queued":           "Requested. This page shows the progress.",
-	"created-queued":   "Created. The certificate is being requested now, and this page shows the progress.",
-	"created-unqueued": "Created, but requesting the certificate could not be started. Use “Issue now” to try again.",
-	"deliver":          "Delivery requested. This page shows the progress.",
-	"uploaded":         "The new version was stored.",
-	"uploaded-present": "This is the current version already, so nothing was stored.",
-	"retry":            "Saved without changes, so that cert-herder logs in again now. Reload this page in a moment to see the result.",
-	"revoked":          "The API key was revoked and no longer works.",
+	"created":           "Created.",
+	"saved":             "Saved.",
+	"deleted":           "Deleted.",
+	"queued":            "Requested. This page shows the progress.",
+	"created-queued":    "Created. The certificate is being requested now, and this page shows the progress.",
+	"created-unqueued":  "Created, but requesting the certificate could not be started. Use “Issue now” to try again.",
+	"deliver":           "Delivery requested. This page shows the progress.",
+	"uploaded":          "The new version was stored.",
+	"uploaded-present":  "This is the current version already, so nothing was stored.",
+	"retry":             "Saved without changes, so that cert-herder logs in again now. Reload this page in a moment to see the result.",
+	"revoked":           "The API key was revoked and no longer works.",
+	"version-revoked":   "Revoked.",
+	"revoked-replacing": "Revoked. A new certificate is being requested.",
+	"signed":            "The request was signed. Download the certificate below.",
+	"ca-created":        "The CA was added.",
+	"ca-completed":      "The certificate was stored. The CA can be activated now.",
+	"activated":         "Activated. This CA signs from now on.",
+	"ca-revoked":        "The CA was revoked.",
+	"ca-deleted":        "The CA was deleted.",
+	"root-key-deleted":  "The root's key was deleted here.",
 }
 
 func (c *call) page(title, section string) page {
@@ -80,7 +89,9 @@ type confirmation struct {
 	// Fields, if set, are more inputs of the form.
 	Fields templ.Component
 	// Tick, if set, is the text of a box that must be ticked.
-	Tick  string
+	Tick string
+	// Force, if set, is the text of a second box that must be ticked, about what would be lost.
+	Force string
 	Error string
 }
 

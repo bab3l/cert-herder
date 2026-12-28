@@ -123,7 +123,7 @@ func overviewView(o overview) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			} else if o.total > 0 {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<p class=\"notice good\"><strong>Nothing needs attention.</strong> All certificates are valid and delivered.</p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<p class=\"notice good\"><strong>Nothing needs attention.</strong> No certificate in use has a problem.</p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
