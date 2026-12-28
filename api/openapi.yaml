@@ -1172,7 +1172,8 @@ paths:
       summary: Update an issuer
       operationId: patchIssuer
       description: |
-        `type` cannot change. Changing the directory URL discards the stored secrets, so send them again.
+        `type` cannot change. Changing the directory URL discards the stored secrets, so send them again. For
+        `vault_pki`, so does a change of the address, namespace or anything under `auth`.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2294,9 +2295,12 @@ components:
       type: object
       properties:
         name: {$ref: "#/components/schemas/ObjectName"}
-        type: {type: string, enum: [acme]}
-        config: {$ref: "#/components/schemas/ACMEIssuerConfig"}
-        secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {eab_hmac: {type: string, nullable: true}}}
+        type: {type: string, enum: [acme, vault_pki]}
+        config:
+          anyOf:
+            - {$ref: "#/components/schemas/ACMEIssuerConfig"}
+            - {$ref: "#/components/schemas/VaultPKIConfig"}
+        secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {eab_hmac: {type: string, nullable: true}, token: {type: string, nullable: true}, secret_id: {type: string, nullable: true}}}
         revision: {$ref: "#/components/schemas/Revision"}
 
     IssuerInput:
@@ -2311,8 +2315,11 @@ components:
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
-        type: {type: string, enum: [acme]}
-        config: {$ref: "#/components/schemas/ACMEIssuerConfig"}
+        type: {type: string, enum: [acme, vault_pki]}
+        config:
+          anyOf:
+            - {$ref: "#/components/schemas/ACMEIssuerConfig"}
+            - {$ref: "#/components/schemas/VaultPKIConfig"}
         secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
         revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
@@ -2325,6 +2332,17 @@ components:
         directory_url: {type: string, format: uri}
         contact_email: {type: string, format: email}
         eab_key_id: {type: string, description: "External account binding; needs the secret eab_hmac"}
+
+    VaultPKIConfig:
+      type: object
+      required: [address, role, auth]
+      properties:
+        address: {type: string, format: uri}
+        namespace: {type: string}
+        mount: {type: string, description: "Mount of the PKI secrets engine; defaults to pki"}
+        role: {type: string, description: "Role that signs. Set use_csr_common_name and use_csr_sans to false on it"}
+        auth: {$ref: "#/components/schemas/VaultAuth"}
+        ca_pem: {type: string, description: "CA certificates to trust for this server"}
 
     DNSZonePatch:
       type: object

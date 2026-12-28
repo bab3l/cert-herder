@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -19,7 +20,7 @@ type loginGate = vaultlogin.Func
 
 // gate is the login protection that signing shares.
 func (s *Service) gate(tenant domain.TenantID, l login) loginGate {
-	return vaultlogin.Gate{Stores: s.store, Now: s.now, Wake: s.wake}.For(tenant, l)
+	return vaultlogin.Gate{Now: s.now, Wake: s.wake}.For(s.store.Tenant(tenant), slog.With("tenant_id", tenant), l)
 }
 
 // loginAt returns when the destination may try to log in again after a refusal. Fixed tokens have no recorded

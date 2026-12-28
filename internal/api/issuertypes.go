@@ -18,6 +18,12 @@ type applyIssuer func(i *domain.Issuer, config json.RawMessage, secrets secretsI
 var issuerTypes = map[domain.IssuerType]applyIssuer{
 	domain.IssuerACME: issuerConfig((*domain.Issuer).ValidateACME,
 		func(old, now domain.ACMEIssuerConfig) bool { return old.DirectoryURL == now.DirectoryURL }),
+	domain.IssuerVaultPKI: issuerConfig((*domain.Issuer).ValidateVaultPKI, sameVaultLogin),
+}
+
+// sameVaultLogin reports whether a stored token or secret ID still goes to the same place.
+func sameVaultLogin(old, now domain.VaultPKIConfig) bool {
+	return old.Address == now.Address && old.Namespace == now.Namespace && old.Auth == now.Auth
 }
 
 func issuerTypeNames() []string {

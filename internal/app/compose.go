@@ -10,11 +10,13 @@ import (
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/instrument"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/metrics"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
+	"github.com/cert-herder/cert-herder/internal/provider/vaultpki"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/delivery"
@@ -46,8 +48,10 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 	clk := clock.Real{}
 	deliveries := delivery.New(st, alog, clk, cfg.DevMode)
 	deliveries.Interval = deliveryInterval
+	issuers := newIssuers(cfg.ACME, st)
+	issuers.signers[domain.IssuerVaultPKI] = vaultpki.New(clk.Now, deliveries.DestinationChanged, cfg.DevMode).Signer
 	acmeSvc := &acmesvc.Service{
-		Store: st, Issuer: instrument.Issuers(newIssuers(cfg.ACME, st).build), Stored: deliveries.VersionStored, Audit: alog, Clock: clk,
+		Store: st, Issuer: instrument.Issuers(issuers.build), Stored: deliveries.VersionStored, Audit: alog, Clock: clk,
 		StaleAfter: policy.StaleAfter,
 	}
 	handlers := acmeSvc.JobHandlers(policy.DefaultLead)

@@ -40,19 +40,18 @@ type Func = func(context.Context) (func(error), error)
 
 // Gate decides about logins.
 type Gate struct {
-	Stores port.Stores
-	Now    func() time.Time
+	Now func() time.Time
 	// Wake, if set, is called when a login did not fail, because jobs may have waited for it.
 	Wake func()
 }
 
-// For returns the gate for a tenant's logins with l. It reserves a login attempt, or says why there cannot be
+// For returns the gate for logins with l by the tenant whose store st is. log should say who logs in. It reserves a login attempt, or says why there cannot be
 // one now. It waits for attempts in progress if it depends on them: giving up would hold back the work, although
 // the login most likely works.
-func (g Gate) For(tenant domain.TenantID, l Login) Func {
+func (g Gate) For(st port.TenantStore, log *slog.Logger, l Login) Func {
 	return func(ctx context.Context) (func(error), error) {
 		for tries := loginTimeout / loginPoll; ; tries-- {
-			done, err := g.reserve(ctx, tenant, l)
+			done, err := g.reserve(ctx, st, log, l)
 			if !errors.Is(err, errLoginsUnderway) || tries == 0 {
 				return done, err
 			}
@@ -65,10 +64,9 @@ func (g Gate) For(tenant domain.TenantID, l Login) Func {
 	}
 }
 
-func (g Gate) reserve(ctx context.Context, tenant domain.TenantID, l Login) (func(error), error) {
+func (g Gate) reserve(ctx context.Context, st port.TenantStore, log *slog.Logger, l Login) (func(error), error) {
 	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
 	defer cancel()
-	st := g.Stores.Tenant(tenant)
 	now := g.Now()
 	a := &domain.LoginAttempt{Role: l.Role(), At: now}
 	var err error
@@ -86,17 +84,16 @@ func (g Gate) reserve(ctx context.Context, tenant domain.TenantID, l Login) (fun
 	}); err != nil {
 		return nil, err
 	}
-	return func(result error) { g.done(tenant, a, result) }, nil
+	return func(result error) { g.done(st, log, a, result) }, nil
 }
 
-func (g Gate) done(tenant domain.TenantID, a *domain.LoginAttempt, result error) {
+func (g Gate) done(st port.TenantStore, log *slog.Logger, a *domain.LoginAttempt, result error) {
 	ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 	defer cancel()
-	st := g.Stores.Tenant(tenant)
 	var err error
 	switch {
 	case errors.Is(result, vaultclient.ErrLogin):
-		slog.Warn("vault refused a login", "tenant_id", tenant, "used_by", a.DestinationID, "error", result)
+		log.Warn("vault refused a login", "used_by", a.DestinationID, "error", result)
 		err = st.LoginRefused(ctx, a.ID, ErrorText(result))
 	case result == nil || vaultclient.Unprocessed(result):
 		err = st.LoginEnded(ctx, a, result == nil)
@@ -105,10 +102,10 @@ func (g Gate) done(tenant domain.TenantID, a *domain.LoginAttempt, result error)
 		}
 	default:
 		// Vault may have refused it, and then it counts. So the attempt stays, until it is too old or a later one works.
-		slog.Warn("no answer to a vault login; it counts as refused", "tenant_id", tenant, "used_by", a.DestinationID, "error", result)
+		log.Warn("no answer to a vault login; it counts as refused", "used_by", a.DestinationID, "error", result)
 	}
 	if err != nil {
-		slog.Error("record a login; it counts as refused", "tenant_id", tenant, "used_by", a.DestinationID, "error", err)
+		log.Error("record a login; it counts as refused", "used_by", a.DestinationID, "error", err)
 	}
 }
 
