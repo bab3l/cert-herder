@@ -135,6 +135,7 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 	var known *apierr.Error
 	var invalid domain.InvalidError
 	var tooLarge *http.MaxBytesError
+	var ca port.CAError
 	switch {
 	case errors.As(err, &known):
 		return known
@@ -157,6 +158,12 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver),
 		errors.Is(err, port.ErrNotSupported):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
+	case errors.As(err, &ca):
+		slog.WarnContext(r.Context(), "a CA failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		if ca.Unavailable {
+			return apierr.New(http.StatusServiceUnavailable, "ca_unavailable", ca.Text)
+		}
+		return apierr.New(http.StatusBadGateway, "ca_failed", ca.Text)
 	}
 	slog.ErrorContext(r.Context(), "API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	return apierr.ErrInternal

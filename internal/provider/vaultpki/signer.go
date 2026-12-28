@@ -197,7 +197,7 @@ func (r refusal) Unwrap() []error { return []error{domain.InvalidError(r.text), 
 func (s *signer) explain(err error, path string) error {
 	var e *vaultclient.Error
 	if !errors.As(err, &e) {
-		return err
+		return fault(err)
 	}
 	var hint string
 	switch {
@@ -226,5 +226,5 @@ func (s *signer) explain(err error, path string) error {
 	if errors.Is(err, port.ErrRejected) {
 		return refusal{err.Error(), err}
 	}
-	return err
+	return fault(err)
 }
