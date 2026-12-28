@@ -107,6 +107,9 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.U
 	if err := checkLeaf(leaf, cert.Domains, r.Usage, s.now()); err != nil {
 		return nil, err
 	}
+	if err := checkLifetime(leaf, r.Lifetime, s.now()); err != nil {
+		return nil, err
+	}
 	v = &domain.CertificateVersion{
 		CertificateID: id, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
 		NewKey: newKey, ProviderKind: cert.ProviderKind, CreatedAt: s.now(),

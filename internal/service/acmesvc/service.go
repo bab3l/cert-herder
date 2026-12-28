@@ -313,6 +313,9 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	if err == nil {
 		leaf, err = checkIssued(issued, cert.Domains, order.Usage, s.now())
 	}
+	if err == nil && cert.ProviderKind == domain.ProviderKindInternal {
+		err = checkLifetime(leaf, order.Lifetime, s.now())
+	}
 	if err != nil {
 		_ = s.recordFailure(ctx, repo, cert, err)
 		return err
@@ -394,6 +397,18 @@ func checkLeaf(leaf *x509.Certificate, names []string, usage domain.Usage, now t
 	if leaf.NotBefore.After(now.Add(clockSkew)) || !leaf.NotAfter.After(now) {
 		return fmt.Errorf("the CA's certificate is valid from %s to %s, but it is now %s; check the clock",
 			leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339), now.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// lifetimeSlack allows for a CA whose clock is ahead of ours.
+const lifetimeSlack = 10 * time.Minute
+
+// checkLifetime refuses a certificate from our own CA that is valid for longer than was ordered; 0 orders nothing.
+func checkLifetime(leaf *x509.Certificate, ordered time.Duration, now time.Time) error {
+	if ordered > 0 && leaf.NotAfter.After(now.Add(ordered+lifetimeSlack)) {
+		return domain.InvalidError(fmt.Sprintf("the CA's certificate is valid until %s, longer than the %s that the profile asks for; "+
+			"check the CA's settings and its clock", leaf.NotAfter.UTC().Format(time.RFC3339), ordered))
 	}
 	return nil
 }
