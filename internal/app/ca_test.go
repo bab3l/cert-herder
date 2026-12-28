@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -115,17 +116,20 @@ func TestCompose_builtinCA(t *testing.T) {
 	}
 	f.do(f.admin, "POST", "/certificates/"+cert+"/versions/"+first.ID.String()+"/revoke", `{"reason":"superseded","replace":true}`, http.StatusBadRequest)
 	f.do(f.admin, "POST", "/certificates/"+cert+"/versions/current/revoke", `{"reason":"because"}`, http.StatusBadRequest)
-	f.do(f.admin, "POST", "/certificates/"+cert+"/versions/current/revoke", `{"reason":"key_compromise","replace":true}`, http.StatusAccepted)
+	out := f.do(f.admin, "POST", "/certificates/"+cert+"/versions/current/revoke", `{"reason":"key_compromise","replace":true}`, http.StatusAccepted)
+	if got := fmt.Sprint(out["revoked"], out["still_valid"]); got != fmt.Sprint([]any{second.ID, first.ID}, []any{}) || out["job"] == nil {
+		t.Errorf("the version with the same key was forgotten: %v", out)
+	}
 	third := f.waitFor(cert, second.ID.String())
-	if crypto.SameCertificateKey(second.LeafPEM, third.LeafPEM) || !f.revoked(second) || f.revoked(first) || f.revoked(third) {
+	if crypto.SameCertificateKey(second.LeafPEM, third.LeafPEM) || !f.revoked(second) || !f.revoked(first) || f.revoked(third) {
 		t.Error("wrong key or CRL after replacing")
 	}
 	if got := f.get("/certificates/" + cert + "/versions/" + second.ID.String()); got["revoked_at"] == nil || got["revocation_reason"] != "key_compromise" {
 		t.Errorf("%v", got)
 	}
 	f.do(f.admin, "POST", "/issuers/"+f.issuer+"/revoke", `{"serial":"`+first.Serial+`","reason":"superseded"}`, http.StatusOK)
-	if got := f.get("/certificates/" + cert + "/versions/" + first.ID.String()); got["revoked_at"] == nil || got["revocation_reason"] != "superseded" {
-		t.Errorf("revoked by serial number: %v", got)
+	if got := f.get("/certificates/" + cert + "/versions/" + first.ID.String()); got["revoked_at"] == nil || got["revocation_reason"] != "key_compromise" {
+		t.Errorf("the first revocation counts: %v", got)
 	}
 	if got := f.get("/certificates/" + cert)["latest_version"].(map[string]any); got["revoked_at"] != nil || got["revocation_reason"] != nil {
 		t.Errorf("%v", got)
@@ -146,7 +150,10 @@ func TestCompose_builtinCA(t *testing.T) {
 	}
 
 	// Without a replacement, the certificate is not renewed any more.
-	f.do(f.admin, "POST", "/certificates/"+cert+"/versions/current/revoke", `{"reason":"cessation_of_operation"}`, http.StatusNoContent)
+	out = f.do(f.admin, "POST", "/certificates/"+cert+"/versions/current/revoke", `{"reason":"cessation_of_operation"}`, http.StatusOK)
+	if got := fmt.Sprint(out["revoked"], out["still_valid"], out["job"]); got != fmt.Sprint([]any{fourth.ID}, []any{third.ID}, nil) {
+		t.Errorf("%v", out)
+	}
 	if got := f.get("/certificates/" + cert); got["status"] != "revoked" || !f.revoked(fourth) {
 		t.Errorf("%v", got)
 	}
@@ -241,12 +248,27 @@ func TestCompose_signsCSR(t *testing.T) {
 	latest := f.waitFor(cert, "")
 
 	// A key that others have is not certified again.
-	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"key_compromise"}`, http.StatusNoContent)
-	f.do(key, "POST", path+"/sign-csr", string(body), http.StatusBadRequest)
+	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"key_compromise"}`, http.StatusOK)
+	f.do(f.admin, "POST", path+"/sign-csr", string(body), http.StatusBadRequest)
+	twin := f.post("/certificates", `{"name":"twin","domains":["b.dev.test"],"issuer_id":"`+f.issuer+`","consumer_id":"`+consumer+`"}`)["id"].(string)
+	f.do(key, "POST", "/certificates/"+twin+"/sign-csr", string(body), http.StatusBadRequest)
+
+	// The consumer cannot undo the revocation, but an operator can.
+	f.do(key, "POST", path+"/sign-csr", csrBody(t), http.StatusBadRequest)
+	if got := f.get(path); got["status"] != "revoked" {
+		t.Errorf("%v", got)
+	}
+	f.do(f.admin, "POST", path+"/sign-csr", csrBody(t), http.StatusCreated)
 	f.do(key, "POST", path+"/sign-csr", csrBody(t), http.StatusCreated)
 	if got := f.get(path); got["status"] != "issued" || got["key_exposed"] != false {
 		t.Errorf("%v", got)
 	}
+
+	// Nor can it go on with one that is out of use.
+	f.do(f.admin, "PATCH", path, `{"sunset_at":"2020-01-01T00:00:00Z","renewal_enabled":false}`, http.StatusOK)
+	f.do(key, "POST", path+"/sign-csr", csrBody(t), http.StatusBadRequest)
+	f.do(f.admin, "POST", path+"/sign-csr", csrBody(t), http.StatusCreated)
+	f.do(f.admin, "PATCH", path, `{"sunset_at":null,"renewal_enabled":true}`, http.StatusOK)
 
 	// Policies count as for any other certificate.
 	f.do(f.admin, "PATCH", "/consumers/"+consumer, `{"name_patterns":["*.other.test"]}`, http.StatusOK)
@@ -283,4 +305,50 @@ func TestCompose_signsCSR(t *testing.T) {
 	f.do(key, "POST", path+"/sign-csr", csrBody(t), http.StatusBadRequest)
 	f.do(f.admin, "PATCH", "/consumers/"+consumer, `{"issuer_ids":[]}`, http.StatusOK)
 	bundle(key, http.StatusNotFound)
+}
+
+// Revoking by serial number has the same effects as revoking a version.
+func TestCompose_revokedBySerial(t *testing.T) {
+	f := newCAApp(t)
+	profile := f.post("/profiles", `{"name":"p","usage":"both","key_type":"ec256","reuse_key":true,"name_patterns":["**"]}`)["id"].(string)
+	path := "/certificates/" + f.post("/certificates", `{"name":"c","domains":["c.test"],"issuer_id":"`+f.issuer+`","profile_id":"`+profile+`"}`)["id"].(string)
+	cert := strings.TrimPrefix(path, "/certificates/")
+	f.do(f.admin, "POST", path+"/issue", "", http.StatusAccepted)
+	first := f.waitFor(cert, "")
+	f.do(f.admin, "POST", "/issuers/"+f.issuer+"/revoke", `{"serial":"`+first.Serial+`","reason":"key_compromise"}`, http.StatusOK)
+	if got := f.get(path); got["status"] != "revoked" || got["key_exposed"] != true {
+		t.Errorf("%v", got)
+	}
+	f.do(f.admin, "POST", path+"/renew", "", http.StatusBadRequest)
+	f.do(f.admin, "POST", path+"/versions/current/revoke", `{"reason":"superseded","replace":true}`, http.StatusAccepted)
+	second := f.waitFor(cert, first.ID.String())
+	if got := f.get(path); got["status"] != "issued" || got["key_exposed"] != false || crypto.SameCertificateKey(first.LeafPEM, second.LeafPEM) {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestCompose_nothingToTrust(t *testing.T) {
+	f := newCAApp(t)
+	crl := "/crl/" + f.crlID() + ".crl"
+	for _, method := range []string{"GET", "HEAD"} {
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, httptest.NewRequest(method, crl, nil))
+		if w.Code != http.StatusOK || w.Header().Get("Content-Length") == "" || w.Header().Get("Content-Type") != "application/pkix-crl" || method == "GET" && w.Body.Len() == 0 {
+			t.Errorf("%s: %d %v", method, w.Code, w.Header())
+		}
+	}
+	f.do(f.admin, "POST", "/issuers/"+f.issuer+"/authorities/"+f.authority+"/revoke", `{"reason":"key_compromise"}`, http.StatusOK)
+	out := f.do(f.admin, "GET", "/issuers/"+f.issuer+"/trust-bundle", "", http.StatusConflict)
+	if e := out["error"].(map[string]any); e["code"] != "no_trusted_ca" || !strings.Contains(e["message"].(string), "must stop using it") {
+		t.Errorf("%v", out)
+	}
+}
+
+func (f *caApp) crlID() string {
+	f.Helper()
+	a, err := f.st.Tenant(domain.DefaultTenant).GetAuthority(f.Context(), uuid.MustParse(f.authority))
+	if err != nil || a == nil {
+		f.Fatal(err)
+	}
+	return a.CRLID
 }

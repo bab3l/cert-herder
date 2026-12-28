@@ -98,6 +98,21 @@ func (q *Queries) DeleteFinishedJobs(ctx context.Context, finishedAt int64) (int
 	return result.RowsAffected()
 }
 
+const deleteQueuedCertificateJobs = `-- name: DeleteQueuedCertificateJobs :exec
+DELETE FROM jobs WHERE tenant_id = ?1 AND subject_id = ?2 AND target_id = '' AND state = 'queued'
+`
+
+type DeleteQueuedCertificateJobsParams struct {
+	TenantID  string
+	SubjectID string
+}
+
+// Leaves deliveries, which have a target.
+func (q *Queries) DeleteQueuedCertificateJobs(ctx context.Context, arg DeleteQueuedCertificateJobsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteQueuedCertificateJobs, arg.TenantID, arg.SubjectID)
+	return err
+}
+
 const deleteQueuedJobs = `-- name: DeleteQueuedJobs :exec
 DELETE FROM jobs WHERE tenant_id = ?1 AND subject_id = ?2 AND state = 'queued'
 `

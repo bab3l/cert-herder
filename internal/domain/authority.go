@@ -18,7 +18,7 @@ const (
 	AuthorityReady AuthorityState = "ready"
 	// AuthorityActive signs. An issuer has at most one.
 	AuthorityActive AuthorityState = "active"
-	// AuthorityRetired signs only CRLs, and is in the trust bundle as long as one of its certificates is valid.
+	// AuthorityRetired signs only CRLs, and is in the trust bundle as long as one of its certificates may be valid.
 	AuthorityRetired AuthorityState = "retired"
 )
 
@@ -31,9 +31,14 @@ type Authority struct {
 	// RootID is that root for the authorities it signed.
 	RootID *uuid.UUID
 	State  AuthorityState
-	// PublicKeyHash is unique in a tenant.
+	// PublicKeyHash is unique, across all tenants too.
 	PublicKeyHash string
-	CSRPEM        []byte
+	// SubjectKey is the subject for comparing it. It is unique in a tenant, because relying parties find CAs and
+	// CRLs by the name.
+	SubjectKey string
+	// Imported marks a CA that was used elsewhere before, and may have signed what is not recorded here.
+	Imported bool
+	CSRPEM   []byte
 	// CertificatePEM is empty while pending. ChainPEM goes from its issuer up to and including the root.
 	CertificatePEM, ChainPEM []byte
 	// PrivateKeyPEM is only for storing a new authority. Reading it back is a separate, deliberate call.
@@ -61,6 +66,7 @@ type IssuedCertificate struct {
 	AuthorityID uuid.UUID
 	// Serial and Fingerprint are as in [CertificateVersion].
 	Serial, Fingerprint string
+	PublicKeyHash       string
 	CertificateID       *uuid.UUID // nil for the certificate of an authority
 	Names               []string
 	NotBefore, NotAfter time.Time

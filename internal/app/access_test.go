@@ -35,7 +35,7 @@ import (
 // roles says who may use each route: a(dmin), o(perator), v(iewer), c(onsumer). "-" marks public
 // routes and "web" those for people who log in. A route missing here fails the tests below.
 var roles = map[string]string{
-	"GET /health": "-", "* /metrics": "-", "GET /.well-known/acme-challenge/{token}": "-", "GET /crl/{name}": "-",
+	"GET /health": "-", "* /metrics": "-", "GET /.well-known/acme-challenge/{token}": "-", "GET /crl/{name}": "-", "HEAD /crl/{name}": "-",
 	"GET /web/login": "-", "POST /web/login": "-", "POST /web/logout": "-",
 
 	// Which roles may use these is tested in internal/web.

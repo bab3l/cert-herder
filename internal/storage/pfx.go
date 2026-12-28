@@ -12,6 +12,10 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 )
 
+// pfxIterations is far more than the 2048 of the library, but .NET refuses files with more than 300,000 for one key
+// or 600,000 in total, and each file has three.
+const pfxIterations = 100_000
+
 // EncodePFX builds a password-protected PKCS#12 file of the key, the certificate and its chain. The legacy
 // encoding is for old Windows and Java versions and protects the content only weakly.
 func EncodePFX(certPEM, chainPEM, keyPEM []byte, password string, legacy bool) ([]byte, error) {
@@ -19,7 +23,7 @@ func EncodePFX(certPEM, chainPEM, keyPEM []byte, password string, legacy bool) (
 	if legacy {
 		encoder = pkcs12.LegacyDES
 	}
-	return encodePFX(encoder, certPEM, chainPEM, keyPEM, password)
+	return encodePFX(encoder.WithIterations(pfxIterations), certPEM, chainPEM, keyPEM, password)
 }
 
 // PEMToPFXBase64 builds a password-protected PKCS#12 bundle as base64 text.

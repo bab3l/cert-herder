@@ -20,7 +20,7 @@ An *issuer* of the type `builtin` has one or more CAs:
 | `pending` | no; waits for its certificate from an offline root | no |
 | `ready` | no | yes |
 | `active` | yes; at most one per issuer | yes |
-| `retired` | only CRLs | until its last certificate has expired, unless it was revoked |
+| `retired` | only CRLs | until its last certificate has expired, or an imported CA itself; not once it is revoked |
 
 All requests below need an administrator's API key.
 
@@ -43,7 +43,7 @@ one. Export it once, with a password of at least 12 characters, and keep file an
     POST /api/v1/issuers/ISSUER_ID/authorities/CA_ID/root-key
     {"password": "…"}
 
-The answer is a PKCS#12 file. Check that you can open it before you delete the key here; a second export is refused:
+The answer is a PKCS#12 file (AES-256, 600,000 rounds of PBKDF2). Check that you can open it before you delete the key here; a second export is refused:
 
 <!-- run: check-export -->
 ```sh
@@ -147,8 +147,12 @@ chain up to the self-signed root. Certificates between the two may be in `chain.
 
 The same checks apply, and RSA keys of 2048 bits or more are accepted. A root cannot be imported to sign directly.
 **cert-herder does not know what the CA signed or revoked before.** Its CRLs contain only its own revocations, so
-stop publishing CRLs elsewhere only when the older revoked certificates have expired. The key exists elsewhere:
-prefer a new CA below the same root.
+stop publishing CRLs elsewhere only when the older revoked certificates have expired. For the same reason an imported
+CA stays in the trust bundle after a rotation, and its CRL is published, until the CA expires. Delete it (with
+`?force=true`) once nobody needs its certificates. The key exists elsewhere: prefer a new CA below the same root.
+
+A CA's key can be in cert-herder only once, whatever the tenant, because each copy would publish a different CRL. All
+CAs of a tenant need different subjects, as programs find CAs and CRLs by the name.
 
 ## Certificates
 
@@ -183,7 +187,9 @@ cert-herder cannot renew such a certificate, so send a CSR again in time; it cou
     GET /api/v1/issuers/ISSUER_ID/trust-bundle
 
 has the roots to trust, in PEM. Consumers may read it for their issuers. Fetch it regularly, because it changes with
-a rotation. Servers send the issuing CA along with their certificate; for the setup of servers that ask for client
+a rotation. **The answer can be 409 with the code `no_trusted_ca`**: no CA is left to trust, for example because the
+only one was revoked. Then stop using the bundle that you have, and refuse all clients until there is a new one. After
+any other error keep the old one and try again. Servers send the issuing CA along with their certificate; for the setup of servers that ask for client
 certificates see [monitoring checks](monitoring-checks.md#the-site-under-test).
 
 ## Rotation
@@ -209,8 +215,16 @@ expire before a new certificate does. The log says so daily.
     {"reason": "key_compromise", "replace": true}
 
 With `replace` a new certificate, with a new key after `key_compromise`, is ordered at once. Without it the
-certificate has the status `revoked` and is not renewed. Reasons are `unspecified`, `key_compromise`,
+certificate has the status `revoked` and is not renewed: waiting renewals are cancelled, `renew` is refused, and so are
+CSRs from the consumer. Only an operator or administrator ends this, with `issue`, `sign-csr`, an upload or `replace`. If a
+renewal is running at that moment, its new certificate is thrown away: nobody gets it or its key, and it appears only
+in the list of what the CA signed. `replace` then answers 409; send the request again a moment later. Reasons are `unspecified`, `key_compromise`,
 `affiliation_changed`, `superseded`, `cessation_of_operation` and `privilege_withdrawn`. Revoking cannot be undone.
+
+After `key_compromise` all other versions with the same key are revoked too, and the key is never used or signed again for
+any certificate of the tenant, by any internal CA or Vault. The answer lists what was `revoked`, and in `still_valid`
+other versions that programs still accept. A later request with `key_compromise` for a version that was revoked for
+another reason does the same, but the CRL keeps the first reason.
 
 cert-herder remembers what it signed after a certificate is deleted. `GET …/issuers/ISSUER_ID/issued` lists it, and
 
@@ -234,8 +248,10 @@ If a CA's key is stolen, revoke the CA:
     POST /api/v1/issuers/ISSUER_ID/authorities/CA_ID/revoke
     {"reason": "key_compromise"}
 
-This retires it and removes it from the trust bundle. **Certificates from it stop being trusted** where the new
-bundle is used, so activate another CA first and renew. Relying parties learn of it only from the root's CRL, which
+This retires it and removes its root from the trust bundle, **unless another CA of the issuer has the same root**
+(`same_root_as`). With a root of its own, certificates from it stop being trusted where the new bundle is used, so
+activate another CA first and renew. With a shared root they are still accepted by every program that does not check the
+root's CRL: replace the other CAs too, by one with a new root. The CA's `warning` says which applies. Relying parties learn of it only from the root's CRL, which
 cert-herder signs if it has the root's key. An offline root does it like this:
 
 <!-- run: revoke-ca -->
@@ -260,4 +276,5 @@ root's file and password, or the offline root's directory, elsewhere.
   certificates. New ones are signed right after the start.
 
 Deleting a CA destroys its key and its records, so its certificates cannot be revoked any more. That is refused while
-one of them is valid, unless you add `?force=true`. An issuer can be deleted once it has no CAs.
+one of them is valid, or while the root's last CRL, which goes with it, is still needed to say that a CA is revoked,
+unless you add `?force=true`. An issuer can be deleted once it has no CAs.

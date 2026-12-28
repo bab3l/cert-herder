@@ -17,3 +17,14 @@ func TestProviderAndStatusConstants(t *testing.T) {
 		t.Fatal("acme name drift")
 	}
 }
+
+func TestNormalizeNames_zones(t *testing.T) {
+	for _, n := range []string{"::1%anything", "fe80::1%eth0", "::ffff:10.0.0.1%x y"} {
+		if got, err := NormalizeNames([]string{n}); err == nil {
+			t.Errorf("accepted %q as %q", n, got)
+		}
+	}
+	if _, err := NormalizeNames([]string{"fe80::1", "10.0.0.1"}); err != nil {
+		t.Error(err)
+	}
+}

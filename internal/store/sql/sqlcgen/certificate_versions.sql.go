@@ -10,8 +10,24 @@ import (
 	"database/sql"
 )
 
+const countCompromisedKeys = `-- name: CountCompromisedKeys :one
+SELECT COUNT(*) FROM compromised_keys WHERE tenant_id = ?1 AND public_key_hash = ?2
+`
+
+type CountCompromisedKeysParams struct {
+	TenantID      string
+	PublicKeyHash string
+}
+
+func (q *Queries) CountCompromisedKeys(ctx context.Context, arg CountCompromisedKeysParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countCompromisedKeys, arg.TenantID, arg.PublicKeyHash)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getCertificateVersion = `-- name: GetCertificateVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2 AND id = ?3
 `
 
@@ -44,6 +60,7 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 		&i.CreatedAt,
 		&i.RenewCheckAt,
 		&i.KeyReadAt,
+		&i.PublicKeyHash,
 		&i.RevokedAt,
 		&i.RevocationReason,
 	)
@@ -51,7 +68,7 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 }
 
 const getLatestVersion = `-- name: GetLatestVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC LIMIT 1
 `
@@ -84,6 +101,7 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 		&i.CreatedAt,
 		&i.RenewCheckAt,
 		&i.KeyReadAt,
+		&i.PublicKeyHash,
 		&i.RevokedAt,
 		&i.RevocationReason,
 	)
@@ -91,8 +109,8 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 }
 
 const insertCertificateVersion = `-- name: InsertCertificateVersion :exec
-INSERT INTO certificate_versions (tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+INSERT INTO certificate_versions (tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, public_key_hash, renew_after, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
 `
 
 type InsertCertificateVersionParams struct {
@@ -111,6 +129,7 @@ type InsertCertificateVersionParams struct {
 	ChallengeType sql.NullString
 	Fingerprint   string
 	Serial        string
+	PublicKeyHash string
 	RenewAfter    sql.NullInt64
 	CreatedAt     string
 }
@@ -132,14 +151,32 @@ func (q *Queries) InsertCertificateVersion(ctx context.Context, arg InsertCertif
 		arg.ChallengeType,
 		arg.Fingerprint,
 		arg.Serial,
+		arg.PublicKeyHash,
 		arg.RenewAfter,
 		arg.CreatedAt,
 	)
 	return err
 }
 
+const insertCompromisedKey = `-- name: InsertCompromisedKey :exec
+INSERT INTO compromised_keys (tenant_id, public_key_hash, created_at)
+VALUES (?1, ?2, ?3)
+ON CONFLICT DO NOTHING
+`
+
+type InsertCompromisedKeyParams struct {
+	TenantID      string
+	PublicKeyHash string
+	CreatedAt     int64
+}
+
+func (q *Queries) InsertCompromisedKey(ctx context.Context, arg InsertCompromisedKeyParams) error {
+	_, err := q.db.ExecContext(ctx, insertCompromisedKey, arg.TenantID, arg.PublicKeyHash, arg.CreatedAt)
+	return err
+}
+
 const listCertificateVersions = `-- name: ListCertificateVersions :many
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC
 `
@@ -178,6 +215,7 @@ func (q *Queries) ListCertificateVersions(ctx context.Context, arg ListCertifica
 			&i.CreatedAt,
 			&i.RenewCheckAt,
 			&i.KeyReadAt,
+			&i.PublicKeyHash,
 			&i.RevokedAt,
 			&i.RevocationReason,
 		); err != nil {
@@ -194,25 +232,61 @@ func (q *Queries) ListCertificateVersions(ctx context.Context, arg ListCertifica
 	return items, nil
 }
 
-const listVersionsWithoutFingerprint = `-- name: ListVersionsWithoutFingerprint :many
-SELECT tenant_id, id, leaf_pem FROM certificate_versions WHERE fingerprint = '' AND leaf_pem <> ''
+const listCertificatesWith = `-- name: ListCertificatesWith :many
+SELECT DISTINCT certificate_id FROM certificate_versions
+WHERE tenant_id = ?1 AND ((fingerprint = ?2 AND fingerprint <> '') OR (public_key_hash = ?3 AND public_key_hash <> ''))
+ORDER BY certificate_id
 `
 
-type ListVersionsWithoutFingerprintRow struct {
+type ListCertificatesWithParams struct {
+	TenantID      string
+	Fingerprint   string
+	PublicKeyHash string
+}
+
+// Those with a version that is this certificate, or has this key. In a fixed order, for taking their locks.
+func (q *Queries) ListCertificatesWith(ctx context.Context, arg ListCertificatesWithParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listCertificatesWith, arg.TenantID, arg.Fingerprint, arg.PublicKeyHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var certificate_id string
+		if err := rows.Scan(&certificate_id); err != nil {
+			return nil, err
+		}
+		items = append(items, certificate_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVersionsWithoutIdentity = `-- name: ListVersionsWithoutIdentity :many
+SELECT tenant_id, id, leaf_pem FROM certificate_versions WHERE (fingerprint = '' OR public_key_hash = '') AND leaf_pem <> ''
+`
+
+type ListVersionsWithoutIdentityRow struct {
 	TenantID string
 	ID       string
 	LeafPem  string
 }
 
-func (q *Queries) ListVersionsWithoutFingerprint(ctx context.Context) ([]ListVersionsWithoutFingerprintRow, error) {
-	rows, err := q.db.QueryContext(ctx, listVersionsWithoutFingerprint)
+func (q *Queries) ListVersionsWithoutIdentity(ctx context.Context) ([]ListVersionsWithoutIdentityRow, error) {
+	rows, err := q.db.QueryContext(ctx, listVersionsWithoutIdentity)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListVersionsWithoutFingerprintRow{}
+	items := []ListVersionsWithoutIdentityRow{}
 	for rows.Next() {
-		var i ListVersionsWithoutFingerprintRow
+		var i ListVersionsWithoutIdentityRow
 		if err := rows.Scan(&i.TenantID, &i.ID, &i.LeafPem); err != nil {
 			return nil, err
 		}
@@ -268,21 +342,23 @@ func (q *Queries) NextVersionSequence(ctx context.Context, arg NextVersionSequen
 }
 
 const setVersionIdentity = `-- name: SetVersionIdentity :exec
-UPDATE certificate_versions SET fingerprint = ?1, serial = ?2
-WHERE tenant_id = ?3 AND id = ?4
+UPDATE certificate_versions SET fingerprint = ?1, serial = ?2, public_key_hash = ?3
+WHERE tenant_id = ?4 AND id = ?5
 `
 
 type SetVersionIdentityParams struct {
-	Fingerprint string
-	Serial      string
-	TenantID    string
-	ID          string
+	Fingerprint   string
+	Serial        string
+	PublicKeyHash string
+	TenantID      string
+	ID            string
 }
 
 func (q *Queries) SetVersionIdentity(ctx context.Context, arg SetVersionIdentityParams) error {
 	_, err := q.db.ExecContext(ctx, setVersionIdentity,
 		arg.Fingerprint,
 		arg.Serial,
+		arg.PublicKeyHash,
 		arg.TenantID,
 		arg.ID,
 	)

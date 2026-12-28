@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/certtest"
+	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 )
@@ -40,7 +41,7 @@ func (f *caFixture) must(err error) {
 func (f *caFixture) authority(root *domain.Authority) *domain.Authority {
 	now := time.Now()
 	a := &domain.Authority{
-		ID: uuid.New(), IssuerID: f.issuer.ID, State: domain.AuthorityReady, PublicKeyHash: uuid.NewString(), PrivateKeyPEM: []byte("key"), CRLID: uuid.NewString(),
+		ID: uuid.New(), IssuerID: f.issuer.ID, State: domain.AuthorityReady, PublicKeyHash: uuid.NewString(), SubjectKey: uuid.NewString(), PrivateKeyPEM: []byte("key"), CRLID: uuid.NewString(),
 		CertificatePEM: f.ca.PEM(), NotBefore: now, NotAfter: now.Add(time.Hour), CreatedAt: now,
 	}
 	if root != nil {
@@ -237,7 +238,11 @@ func checkAuthorities(t *testing.T, s testStore) {
 	if err := s.RecordIssued(ctx, issuedBy(root)); !errors.Is(err, port.ErrChanged) {
 		t.Errorf("signed without a key: %v", err)
 	}
-	f.must(s.DeleteAuthority(ctx, f.issuer.ID, second.ID, false, now))
+	// Its last CRL is the only word about the first CA, which was deleted here already.
+	if err := s.DeleteAuthority(ctx, f.issuer.ID, second.ID, false, now); !errors.Is(err, port.ErrInUse) || !strings.Contains(err.Error(), "revoked") {
+		t.Error(err)
+	}
+	f.must(s.DeleteAuthority(ctx, f.issuer.ID, second.ID, false, now.Add(2*time.Hour)))
 	f.must(s.DeleteAuthority(ctx, f.issuer.ID, third.ID, true, now))
 	if got := states(); got != "gone gone gone" {
 		t.Error(got)
@@ -301,7 +306,7 @@ func checkAuthorityRaces(t *testing.T, replicas []testStore) {
 		wg.Go(func() {
 			for range 10 {
 				c := issuedBy(list[0])
-				_, err := r.db.Exec(r.db.Rebind("INSERT INTO ca_issued (tenant_id, authority_id, serial, fingerprint, certificate_id, names_json, not_before, not_after, created_at) VALUES (?, ?, ?, '', '', '[]', 0, ?, 0)"),
+				_, err := r.db.Exec(r.db.Rebind("INSERT INTO ca_issued (tenant_id, authority_id, serial, fingerprint, public_key_hash, certificate_id, names_json, not_before, not_after, created_at) VALUES (?, ?, ?, '', '', '', '[]', 0, ?, 0)"),
 					string(domain.DefaultTenant), list[0].ID.String(), c.Serial, c.NotAfter.UnixMilli())
 				if err != nil {
 					t.Error(err)
@@ -405,5 +410,142 @@ func checkRevokedVersions(t *testing.T, s testStore) {
 		if v.RevocationReason != want.reason || (v.RevokedAt != nil) != (want.reason != "") || v.RevokedAt != nil && !v.RevokedAt.Equal(at) {
 			t.Errorf("got %v %q, want %q", v.RevokedAt, v.RevocationReason, want.reason)
 		}
+	}
+}
+
+func TestStore_revocationEffects(t *testing.T) { checkRevocationEffects(t, openTestDB(t)) }
+
+// checkRevocationEffects runs against every supported database.
+func checkRevocationEffects(t *testing.T, s testStore) {
+	t.Helper()
+	ctx, f, now := t.Context(), newCAFixture(t, s), time.Now()
+	leaf := certtest.Server(t, f.ca, "a.test")
+	add := func(name string, change func(*domain.CertificateVersion)) (*domain.Certificate, error) {
+		c := &domain.Certificate{Name: name + uuid.NewString(), Domains: []string{"a.test"}, ProviderKind: domain.ProviderKindInternal, IssuerID: &f.issuer.ID, Status: domain.StatusIssued}
+		f.must(s.CreateCertificate(ctx, c))
+		v := &domain.CertificateVersion{CertificateID: c.ID, NotAfter: leaf.NotAfter, LeafPEM: leaf.PEM(), ProviderKind: domain.ProviderKindInternal, CreatedAt: now, NewKey: true}
+		if change != nil {
+			change(v)
+		}
+		return c, s.InsertCertificateVersion(ctx, v)
+	}
+	status := func(c *domain.Certificate, want domain.CertificateStatus, exposed bool) {
+		t.Helper()
+		got, err := s.GetCertificate(ctx, c.ID)
+		f.must(err)
+		if got.Status != want || got.KeyExposed != exposed {
+			t.Errorf("%s: %s, exposed %v", c.Name, got.Status, got.KeyExposed)
+		}
+	}
+	same := certtest.Server(t, f.ca, "a.test", certtest.WithKey(leaf.Key))
+	fingerprint, _ := domain.LeafIdentity(leaf.PEM())
+	first, err := add("first", nil)
+	f.must(err)
+	twin, err := add("twin", func(v *domain.CertificateVersion) { v.LeafPEM = same.PEM() })
+	f.must(err)
+	other, err := add("other", func(v *domain.CertificateVersion) { v.LeafPEM = certtest.Server(t, f.ca, "a.test").PEM() })
+	f.must(err)
+	job := func(c *domain.Certificate, target *uuid.UUID) *domain.Job {
+		return &domain.Job{Kind: domain.JobCertRenew, SubjectID: c.ID, TargetID: target, MaxAttempts: 3, RunAt: now.Add(time.Hour)}
+	}
+	target := uuid.New()
+	f.must(errors.Join(s.EnqueueJob(ctx, job(first, nil)), s.EnqueueJob(ctx, job(first, &target)), s.EnqueueJob(ctx, job(twin, nil))))
+
+	f.must(s.MarkVersionRevoked(ctx, fingerprint, domain.RevokedSuperseded, now))
+	status(first, domain.StatusRevoked, false)
+	status(twin, domain.StatusIssued, false)
+	f.must(s.MarkVersionRevoked(ctx, fingerprint, domain.RevokedKeyCompromise, now))
+	status(first, domain.StatusRevoked, true)
+	status(twin, domain.StatusIssued, true)
+	status(other, domain.StatusIssued, false)
+	for c, want := range map[*domain.Certificate]int{first: 1, twin: 1} { // a delivery is no matter of this
+		if list, err := s.ListJobs(ctx, c.ID); err != nil || len(list) != want {
+			t.Errorf("%s: %+v %v", c.Name, list, err)
+		}
+	}
+
+	// Only what is meant to ends the status.
+	if err := s.SetStatus(ctx, first.ID, domain.StatusIssued); !errors.Is(err, port.ErrRevoked) {
+		t.Error(err)
+	}
+	fresh := func(reopen bool) error {
+		return s.InsertCertificateVersion(ctx, &domain.CertificateVersion{CertificateID: first.ID, LeafPEM: certtest.Server(t, f.ca, "a.test").PEM(), CreatedAt: now, NewKey: true, Reopen: reopen})
+	}
+	if err := fresh(false); !errors.Is(err, port.ErrRevoked) {
+		t.Error(err)
+	}
+	status(first, domain.StatusRevoked, true)
+	f.must(fresh(true))
+	status(first, domain.StatusIssued, false)
+	f.must(s.SetStatus(ctx, twin.ID, domain.StatusRevoked))
+	f.must(s.EnqueueJobReopening(ctx, job(twin, nil)))
+	status(twin, domain.StatusPending, true)
+
+	// The key is refused for every certificate, but another tenant learns nothing.
+	hash := crypto.CertificateKeyHash(leaf.PEM())
+	if _, err := add("late", nil); !errors.Is(err, port.ErrCompromisedKey) {
+		t.Error(err)
+	}
+	if yes, err := s.KeyCompromised(ctx, hash); err != nil || !yes {
+		t.Error(yes, err)
+	}
+	tenant := &domain.Tenant{Name: "t-" + uuid.NewString()}
+	f.must(s.CreateTenant(ctx, tenant))
+	if yes, err := s.Tenant(tenant.ID).KeyCompromised(ctx, hash); err != nil || yes {
+		t.Error(yes, err)
+	}
+}
+
+func TestStore_authorityNames(t *testing.T) { checkAuthorityNames(t, openTestDB(t)) }
+
+// checkAuthorityNames runs against every supported database.
+func checkAuthorityNames(t *testing.T, s testStore) {
+	t.Helper()
+	ctx, f := t.Context(), newCAFixture(t, s)
+	const subject = "cn=same"
+	var made atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			a := f.authority(nil)
+			a.SubjectKey = subject
+			switch err := s.CreateAuthorities(ctx, []*domain.Authority{a}, nil); {
+			case err == nil:
+				made.Add(1)
+			case !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "same subject"):
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := made.Load(); n != 1 {
+		t.Errorf("%d CAs with one subject", n)
+	}
+	pending := f.authority(nil)
+	pending.State, pending.CertificatePEM = domain.AuthorityPending, nil
+	f.must(s.CreateAuthorities(ctx, []*domain.Authority{pending}, nil))
+	pending.SubjectKey, pending.CertificatePEM = subject, f.ca.PEM()
+	if err := s.CompleteAuthority(ctx, pending); !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "same subject") {
+		t.Errorf("completed: %v", err)
+	}
+
+	// Another tenant may use the name, but not the key, and does not learn why.
+	tenant := &domain.Tenant{Name: "t-" + uuid.NewString()}
+	f.must(s.CreateTenant(ctx, tenant))
+	b := s.Tenant(tenant.ID)
+	foreign := &caFixture{T: t, issuer: &domain.Issuer{Name: "b", Type: domain.IssuerBuiltin, Config: []byte("{}")}, ca: f.ca}
+	f.must(b.CreateIssuer(ctx, foreign.issuer))
+	a := foreign.authority(nil)
+	a.SubjectKey = subject
+	f.must(b.CreateAuthorities(ctx, []*domain.Authority{a}, nil))
+	again := foreign.authority(nil)
+	again.PublicKeyHash = pending.PublicKeyHash
+	if err := b.CreateAuthorities(ctx, []*domain.Authority{again}, nil); !errors.Is(err, port.ErrExists) || strings.Contains(err.Error(), "tenant") || !strings.Contains(err.Error(), "cannot be used here") {
+		t.Errorf("the key of another tenant's CA: %v", err)
+	}
+	again = f.authority(nil)
+	again.PublicKeyHash = pending.PublicKeyHash
+	if err := s.CreateAuthorities(ctx, []*domain.Authority{again}, nil); !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "a CA with this key") {
+		t.Errorf("the same key twice: %v", err)
 	}
 }

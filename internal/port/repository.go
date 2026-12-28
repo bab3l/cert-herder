@@ -22,6 +22,10 @@ var (
 	ErrChanged = errors.New("changed by someone else in the meantime; read it again and retry")
 	// ErrBadReference means an object refers to one that the tenant does not have.
 	ErrBadReference = errors.New("refers to an object that does not exist")
+	// ErrRevoked means the certificate was revoked, and nobody has asked for a new one since.
+	ErrRevoked = errors.New("the certificate is revoked")
+	// ErrCompromisedKey means others may have the private key.
+	ErrCompromisedKey = errors.New("others may have this private key; make a new one")
 	// ErrInvalidCredential means the key is malformed, unknown, expired or revoked.
 	ErrInvalidCredential = errors.New("invalid API key")
 )
@@ -62,11 +66,14 @@ type CertificateRepository interface {
 	// DeleteCertificate also deletes versions, keys, deliveries and waiting jobs. It returns
 	// [ErrJobRunning] while a job is working on the certificate.
 	DeleteCertificate(ctx context.Context, id uuid.UUID) error
+	// SetStatus returns [ErrRevoked] instead of ending the status revoked.
 	SetStatus(ctx context.Context, id uuid.UUID, status domain.CertificateStatus) error
 	CertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
 	// CertificateOverviews returns all certificates by name, or only the one with the given ID.
 	CertificateOverviews(ctx context.Context, id *uuid.UUID) ([]domain.CertificateOverview, error)
 
+	// InsertCertificateVersion also sets the status issued. It returns [ErrRevoked] if the certificate is revoked,
+	// unless v says to reopen it, and [ErrCompromisedKey] for a key that KeyCompromised reports.
 	InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error
 	// ListVersions returns the newest first.
 	ListVersions(ctx context.Context, certificateID uuid.UUID) ([]domain.CertificateVersion, error)
@@ -75,8 +82,12 @@ type CertificateRepository interface {
 	// GetVersionKey decrypts a version's private key. It returns nil if there is none.
 	GetVersionKey(ctx context.Context, certificateID, versionID uuid.UUID) ([]byte, error)
 	// MarkVersionRevoked is for versions whose CA was told to revoke them. [CARepository.RevokeIssued] does it too.
-	// It changes nothing if the version was marked before.
+	// A certificate whose newest version this is gets the status revoked, and its waiting jobs are deleted. After
+	// key_compromise the key counts as exposed for all certificates. The time and reason of a version that was
+	// marked before stay.
 	MarkVersionRevoked(ctx context.Context, fingerprint string, reason domain.RevocationReason, at time.Time) error
+	// KeyCompromised reports whether a certificate with the key was revoked for key_compromise.
+	KeyCompromised(ctx context.Context, publicKeyHash string) (bool, error)
 	// RecordKeyRead remembers that the key of a version was given out.
 	RecordKeyRead(ctx context.Context, certificateID, versionID uuid.UUID, at time.Time) error
 	// Collections returns that of each certificate with a version, or only of the one with the given ID.

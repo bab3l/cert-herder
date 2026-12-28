@@ -253,6 +253,8 @@ its name.
     curl -fsS -H @api-key.header -o client-ca.pem "$CERT_HERDER_URL/api/v1/issuers/$ISSUER_ID/trust-bundle"
 
 It changes when the CA is [rotated](internal-ca.md#rotation); fetch it again before the new CA is activated.
+If the answer has the status 409 and the code `no_trusted_ca`, all CAs were revoked, removed or have expired. Then
+remove the old file's CAs from the server, so that it accepts no client, instead of keeping the file.
 
 The examples below were tested with certificates from a root and an intermediate CA: the named client got in,
 another client of the same CA and a request without certificate did not (Traefik differs, see there).

@@ -47,8 +47,18 @@ SELECT COUNT(*) FROM certificates WHERE name_conflict <> '';
 DELETE FROM certificates WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: SetCertificateStatus :execrows
+-- Never ends the status 'revoked'.
 UPDATE certificates SET status = sqlc.arg(status), updated_at = sqlc.arg(updated_at)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND (status <> 'revoked' OR sqlc.arg(status) = 'revoked');
+
+-- name: ReopenCertificate :exec
+UPDATE certificates SET status = 'pending_validation', updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND status = 'revoked';
+
+-- name: SetKeyExposed :exec
+-- Raises the revision, like ClearKeyExposed.
+UPDATE certificates SET key_exposed = 1, revision = revision + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND key_exposed = 0;
 
 -- name: MarkCertificateIssued :exec
 UPDATE certificates SET status = 'issued', updated_at = sqlc.arg(updated_at)

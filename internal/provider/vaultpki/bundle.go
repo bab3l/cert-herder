@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 )
 
@@ -80,7 +79,7 @@ func (s *signer) TrustBundle(ctx context.Context) ([]byte, error) {
 		out = append(out, encode(c)...)
 	}
 	if len(out) == 0 {
-		return nil, domain.InvalidError(fmt.Sprintf("the PKI mount %q has no CA certificate that is still valid", s.mount))
+		return nil, port.ErrNoTrustedCA
 	}
 	return out, nil
 }
