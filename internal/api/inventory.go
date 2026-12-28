@@ -150,9 +150,7 @@ func (rs *resource[T, In]) log(h *Handlers, c *call, action string, v *T) {
 	id, name, _, _ := rs.meta(v)
 	details := map[string]string{"name": name}
 	if c.onBehalfOf != "" {
-		_ = h.Audit.Log(c.Context(), c.onBehalfOf, domain.AuditEvent{
-			Actor: c.caller.Actor, Action: domain.AuditAction(rs.kind + "." + action), ResourceType: rs.kind, ResourceID: id.String(), Details: details,
-		})
+		_ = h.auditIn(c, c.onBehalfOf, domain.AuditAction(rs.kind+"."+action), rs.kind, id.String(), details)
 		if c.onBehalfOf == c.caller.TenantID {
 			return
 		}
@@ -202,6 +200,7 @@ func (rs *resource[T, In]) handleCreate(h *Handlers, c *call) error {
 	if v, err := before(c, func(id uuid.UUID) (*T, error) { return rs.get(c.store, c.Context(), id) }); err != nil {
 		return err
 	} else if v != nil {
+		rs.log(h, c, "create", v)
 		return rs.send(c, http.StatusCreated, v)
 	}
 	if err := c.decode(&in); err != nil {

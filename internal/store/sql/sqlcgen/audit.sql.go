@@ -13,6 +13,7 @@ import (
 const insertAuditEvent = `-- name: InsertAuditEvent :exec
 INSERT INTO audit_events (tenant_id, id, actor, action, resource_type, resource_id, details_json, created_at)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+ON CONFLICT (tenant_id, id) DO NOTHING
 `
 
 type InsertAuditEventParams struct {

@@ -93,6 +93,10 @@ type importInput struct {
 	KeyExposed     *bool       `json:"key_exposed"`
 }
 
+func (c *call) importer() importer.Caller {
+	return importer.Caller{Principal: c.caller, Store: c.store, Resumed: c.attempt != nil && c.attempt.Resumed}
+}
+
 func (h *Handlers) importCertificates(c *call) error {
 	var in importInput
 	if err := c.decode(&in); err != nil {
@@ -114,7 +118,7 @@ func (h *Handlers) importCertificates(c *call) error {
 		ConsumerID: in.ConsumerID, ProfileID: in.ProfileID, KeyExposed: in.KeyExposed, WithKey: in.WithKey,
 		SetDestinations: func(cert *domain.Certificate) error { return h.setDestinations(c, cert, uniqueIDs(in.DestinationIDs)) },
 	}
-	result, err := h.Import.Import(c.Context(), importer.Caller{Principal: c.caller, Store: c.store}, req)
+	result, err := h.Import.Import(c.Context(), c.importer(), req)
 	if err != nil {
 		return err
 	}
@@ -149,7 +153,7 @@ func (h *Handlers) uploadVersion(c *call) error {
 	if err != nil {
 		return err
 	}
-	up, err := h.Import.Upload(c.Context(), importer.Caller{Principal: c.caller, Store: c.store}, cert, importer.Upload{
+	up, err := h.Import.Upload(c.Context(), c.importer(), cert, importer.Upload{
 		Files: files, Passwords: certimport.NewPasswords(in.Passwords...),
 		Certificate: []byte(in.CertificatePEM), Chain: []byte(in.ChainPEM), PrivateKey: []byte(in.PrivateKeyPEM),
 		KeyExposed: in.KeyExposed, Force: in.Force,

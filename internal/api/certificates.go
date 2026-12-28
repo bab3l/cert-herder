@@ -347,7 +347,7 @@ func (h *Handlers) createCertificate(c *call) error {
 	if cert, err := before(c, func(id uuid.UUID) (*domain.Certificate, error) { return c.store.GetCertificate(c.Context(), id) }); err != nil {
 		return err
 	} else if cert != nil {
-		return c.certificateJSON(http.StatusCreated, *cert)
+		return h.sendNewCertificate(c, cert)
 	}
 	in := certificateInput{RenewalEnabled: true}
 	if err := c.decode(&in); err != nil {
@@ -367,8 +367,12 @@ func (h *Handlers) createCertificate(c *call) error {
 		return err
 	}
 	c.created()
-	_ = h.audit(c, domain.AuditCertCreate, resourceCertificate, cert.ID.String(), certificateDetails(&cert))
-	return c.certificateJSON(http.StatusCreated, cert)
+	return h.sendNewCertificate(c, &cert)
+}
+
+func (h *Handlers) sendNewCertificate(c *call, cert *domain.Certificate) error {
+	_ = h.audit(c, domain.AuditCertCreate, resourceCertificate, cert.ID.String(), certificateDetails(cert))
+	return c.certificateJSON(http.StatusCreated, *cert)
 }
 
 func certificateDetails(cert *domain.Certificate) map[string]string {
@@ -586,8 +590,8 @@ func (h *Handlers) enqueueACME(kind domain.JobKind) func(*call) error {
 				return err
 			}
 			c.createdAs(j.ID) // a job that was waiting already keeps its ID
-			_ = h.audit(c, domain.AuditJobRequest, resourceCertificate, cert.ID.String(), map[string]string{"kind": string(kind), "job_id": j.ID.String()})
 		}
+		_ = h.audit(c, domain.AuditJobRequest, resourceCertificate, cert.ID.String(), map[string]string{"kind": string(kind), "job_id": j.ID.String()})
 		c.w.Header().Set("Location", "/api/v1/jobs/"+j.ID.String())
 		return c.json(http.StatusAccepted, toJobDTO(*j))
 	}

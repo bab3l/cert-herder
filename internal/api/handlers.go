@@ -273,9 +273,17 @@ func (c *call) pem(b []byte) error {
 
 // audit records a change in the caller's tenant.
 func (h *Handlers) audit(c *call, action domain.AuditAction, resource, id string, details map[string]string) error {
-	return h.Audit.Log(c.Context(), c.caller.TenantID, domain.AuditEvent{
-		Actor: c.caller.Actor, Action: action, ResourceType: resource, ResourceID: id, Details: details,
-	})
+	return h.auditIn(c, c.caller.TenantID, action, resource, id, details)
+}
+
+// auditIn records a change in any tenant. After an interruption, the next attempt at the request must record it again,
+// since it cannot know whether it was. Then there is still one entry.
+func (h *Handlers) auditIn(c *call, tenant domain.TenantID, action domain.AuditAction, resource, id string, details map[string]string) error {
+	ev := domain.AuditEvent{Actor: c.caller.Actor, Action: action, ResourceType: resource, ResourceID: id, Details: details}
+	if a := c.attempt; a != nil && (a.found || !a.Resumed) { // otherwise the object was deleted and made again
+		ev.ID = domain.AuditEventID(a.ID, string(action)+" "+resource+" "+id)
+	}
+	return h.Audit.Log(c.Context(), tenant, ev)
 }
 
 func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }

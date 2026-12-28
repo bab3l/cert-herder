@@ -31,6 +31,8 @@ type attempt struct {
 	*domain.RequestClaim
 	// created is set as soon as the request has changed something.
 	created bool
+	// found means that an earlier attempt made the object.
+	found bool
 	// exists looks for the object, whichever attempt made it.
 	exists func() bool
 	// nothing means that the request was only a trial, so its answer is not worth keeping.
@@ -71,7 +73,8 @@ func (c *call) nothing() {
 	}
 }
 
-// before returns what an interrupted attempt at the same request has created, or nil.
+// before returns what an interrupted attempt at the same request has created, or nil. That attempt may not have got to
+// the audit log, so the caller must log the creation again; see [Handlers.auditIn].
 func before[T any](c *call, get func(uuid.UUID) (*T, error)) (*T, error) {
 	if c.attempt == nil {
 		return nil, nil
@@ -86,6 +89,7 @@ func before[T any](c *call, get func(uuid.UUID) (*T, error)) (*T, error) {
 	v, err := get(c.attempt.ObjectID)
 	if v != nil {
 		c.created()
+		c.attempt.found = true
 	}
 	return v, err
 }

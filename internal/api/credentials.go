@@ -97,7 +97,13 @@ func (h *Handlers) newCredential(c *call, tenant domain.TenantID, in credentialI
 		return credentialDTO{}, domain.InvalidError("expires_at is required")
 	}
 	store := h.Stores.Tenant(tenant)
-	answer := func(cred *domain.Credential, key string) credentialDTO {
+	// done is for a credential that this or an earlier attempt has made.
+	done := func(cred *domain.Credential, key string) credentialDTO {
+		details := map[string]string{"name": cred.Name, "role": string(cred.Role)}
+		if cred.ConsumerID != nil {
+			details["consumer_id"] = cred.ConsumerID.String()
+		}
+		_ = h.auditIn(c, tenant, domain.AuditCredentialCreate, resourceCredential, cred.ID.String(), details)
 		dto := toCredentialDTO(*cred)
 		if secret.Secret == nil {
 			dto.Key = key
@@ -107,7 +113,7 @@ func (h *Handlers) newCredential(c *call, tenant domain.TenantID, in credentialI
 	if cred, err := before(c, func(id uuid.UUID) (*domain.Credential, error) { return findCredential(c, store, id) }); err != nil {
 		return credentialDTO{}, err
 	} else if cred != nil {
-		return answer(cred, c.attempt.APIKey), nil
+		return done(cred, c.attempt.APIKey), nil
 	}
 	var key string
 	if c.attempt != nil {
@@ -123,14 +129,7 @@ func (h *Handlers) newCredential(c *call, tenant domain.TenantID, in credentialI
 		return credentialDTO{}, err
 	}
 	c.created()
-	details := map[string]string{"name": cred.Name, "role": string(cred.Role)}
-	if cred.ConsumerID != nil {
-		details["consumer_id"] = cred.ConsumerID.String()
-	}
-	_ = h.Audit.Log(c.Context(), tenant, domain.AuditEvent{
-		Actor: c.caller.Actor, Action: domain.AuditCredentialCreate, ResourceType: resourceCredential, ResourceID: cred.ID.String(), Details: details,
-	})
-	return answer(cred, key), nil
+	return done(cred, key), nil
 }
 
 func findCredential(c *call, store port.TenantStore, id uuid.UUID) (*domain.Credential, error) {
@@ -203,18 +202,19 @@ func (h *Handlers) createTenant(c *call) error {
 	if err := domain.CheckObjectName(in.Name); err != nil {
 		return err
 	}
-	if t, err := before(c, func(id uuid.UUID) (*domain.Tenant, error) {
+	t, err := before(c, func(id uuid.UUID) (*domain.Tenant, error) {
 		return h.Tenants.GetTenant(c.Context(), domain.TenantID(id.String()))
-	}); err != nil {
-		return err
-	} else if t != nil {
-		return c.json(http.StatusCreated, toTenantDTO(*t))
-	}
-	t := &domain.Tenant{ID: domain.TenantID(c.newID().String()), Name: in.Name}
-	if err := h.Tenants.CreateTenant(c.Context(), t); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	c.created()
+	if t == nil {
+		t = &domain.Tenant{ID: domain.TenantID(c.newID().String()), Name: in.Name}
+		if err := h.Tenants.CreateTenant(c.Context(), t); err != nil {
+			return err
+		}
+		c.created()
+	}
 	_ = h.audit(c, domain.AuditTenantCreate, "tenant", string(t.ID), map[string]string{"name": t.Name})
 	return c.json(http.StatusCreated, toTenantDTO(*t))
 }

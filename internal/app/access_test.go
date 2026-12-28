@@ -26,6 +26,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/delivery"
@@ -147,7 +148,12 @@ func newAccessFixtureWith(t *testing.T, wrap func(AppData) AppData) *accessFixtu
 	t.Cleanup(cleanup)
 	issuers := newIssuers(cfg.ACME, st)
 	issuers.signers[domain.IssuerBuiltin] = newCA(cfg, st).Signer
-	r := newRouter(cfg, wrap(checkOnce{st, map[string]*domain.Principal{}}), &audit.Logger{Repo: st}, &acmesvc.Service{Store: st, Signer: issuers.signer}, delivery.New(st, nil, clock.Real{}, true), renewal.NewPolicy(cfg.ACME))
+	data := wrap(checkOnce{st, map[string]*domain.Principal{}})
+	log := &audit.Logger{Repo: st}
+	if repo, ok := data.(port.AuditRepository); ok {
+		log.Repo = repo
+	}
+	r := newRouter(cfg, data, log, &acmesvc.Service{Store: st, Signer: issuers.signer, Audit: log}, delivery.New(st, nil, clock.Real{}, true), renewal.NewPolicy(cfg.ACME))
 	return &accessFixture{t, st, r, newDocumented(t, r)}
 }
 

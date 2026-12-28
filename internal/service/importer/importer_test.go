@@ -45,7 +45,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(func() { _ = db.Close() })
 	sqltest.Migrate(t, db, sqlstore.Migrate)
 	st := sqlstore.New(db, "sqlite")
-	f := &fixture{T: t, st: st, caller: Caller{domain.Principal{TenantID: domain.DefaultTenant, Actor: "alice"}, st.Tenant(domain.DefaultTenant)}}
+	f := &fixture{T: t, st: st, caller: Caller{Principal: domain.Principal{TenantID: domain.DefaultTenant, Actor: "alice"}, Store: st.Tenant(domain.DefaultTenant)}}
 	f.s = &Service{Audit: &audit.Logger{Repo: st}, Stored: func(_ context.Context, tenant domain.TenantID, id uuid.UUID) error {
 		if tenant != domain.DefaultTenant {
 			t.Errorf("hint for tenant %s", tenant)

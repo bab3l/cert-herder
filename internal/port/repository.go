@@ -251,6 +251,7 @@ type TenantRepository interface {
 
 // AuditRepository records auditable events.
 type AuditRepository interface {
+	// Append does nothing if the tenant has an event with the ID already.
 	Append(ctx context.Context, tenant domain.TenantID, ev *domain.AuditEvent) error
 	ListRecent(ctx context.Context, tenant domain.TenantID, limit int) ([]domain.AuditEvent, error)
 }

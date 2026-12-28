@@ -41,6 +41,8 @@ type Service struct {
 type Caller struct {
 	domain.Principal
 	Store port.TenantStore
+	// Resumed means that an earlier attempt may have stored certificates without an entry in the audit log.
+	Resumed bool
 }
 
 // Action is what an import does with a certificate.
@@ -230,6 +232,7 @@ type plan struct {
 	Item
 	target *domain.Certificate        // to create, or to give a new version
 	latest *domain.CertificateVersion // of target, unless it is created
+	stored *domain.Certificate        // that has the certificate already, as latest, from an import
 }
 
 func (s *Service) importOne(ctx context.Context, caller Caller, req Request, inv *inventory, c certimport.Certificate) (*Item, error) {
@@ -239,6 +242,9 @@ func (s *Service) importOne(ctx context.Context, caller Caller, req Request, inv
 			return nil, err
 		}
 		if p.target == nil {
+			if caller.Resumed && p.stored != nil {
+				s.logStored(ctx, caller, domain.AuditCertImport, p.stored, p.latest, map[string]string{"action": string(p.Action), "file": c.Files[0]})
+			}
 			return &p.Item, nil
 		}
 		if req.DryRun {
@@ -386,6 +392,9 @@ func present(p *plan, req Request, certs []domain.Certificate, v domain.Certific
 			continue
 		}
 		p.Name = stored.Name
+		if stored.Source == domain.SourceImported {
+			p.stored, p.latest = &stored, &v
+		}
 		switch {
 		case p.HasKey && !v.HasPrivateKey:
 			p.Reason = ReasonKeyNotStored
@@ -447,20 +456,25 @@ func newVersion(c *certimport.Certificate) (*domain.CertificateVersion, error) {
 // stored records a new version and passes it on. It does so even if the caller has gone.
 func (s *Service) stored(ctx context.Context, caller Caller, action domain.AuditAction, c *domain.Certificate, v *domain.CertificateVersion, details map[string]string) {
 	ctx = context.WithoutCancel(ctx)
-	details["name"], details["version_id"], details["fingerprint"] = c.Name, v.ID.String(), v.Fingerprint
-	details["has_private_key"], details["key_exposed"] = strconv.FormatBool(v.HasPrivateKey), strconv.FormatBool(c.KeyExposed)
-	if c.ConsumerID != nil {
-		details["consumer_id"] = c.ConsumerID.String()
-	}
-	_ = s.Audit.Log(ctx, caller.TenantID, domain.AuditEvent{
-		Actor: caller.Actor, Action: action, ResourceType: "certificate", ResourceID: c.ID.String(), Details: details,
-	})
+	s.logStored(ctx, caller, action, c, v, details)
 	if s.Stored == nil {
 		return
 	}
 	if err := s.Stored(ctx, caller.TenantID, c.ID); err != nil {
 		slog.ErrorContext(ctx, "queue delivery of a new version", "tenant_id", caller.TenantID, "certificate_id", c.ID, "error", err)
 	}
+}
+
+// logStored records in the audit log, once for each version, how it got here.
+func (s *Service) logStored(ctx context.Context, caller Caller, action domain.AuditAction, c *domain.Certificate, v *domain.CertificateVersion, details map[string]string) {
+	details["name"], details["version_id"], details["fingerprint"] = c.Name, v.ID.String(), v.Fingerprint
+	details["has_private_key"], details["key_exposed"] = strconv.FormatBool(v.HasPrivateKey), strconv.FormatBool(c.KeyExposed)
+	if c.ConsumerID != nil {
+		details["consumer_id"] = c.ConsumerID.String()
+	}
+	_ = s.Audit.Log(ctx, caller.TenantID, domain.AuditEvent{
+		ID: domain.AuditEventID(v.ID, "stored"), Actor: caller.Actor, Action: action, ResourceType: "certificate", ResourceID: c.ID.String(), Details: details,
+	})
 }
 
 func isTrue(b *bool) bool { return b != nil && *b }

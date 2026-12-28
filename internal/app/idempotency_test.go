@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -23,7 +24,10 @@ import (
 // faults makes the store fail as if the service had ended at that point.
 type faults struct {
 	AppData
-	answers, activation *atomic.Bool
+	port.AuditRepository
+	answers, activation, audit *atomic.Bool
+	// missed are the entries that a fault kept out of the audit log.
+	missed []string
 	// expired makes every attempt believe that the lease of the one before has ended.
 	expired *atomic.Bool
 	// creating, if set, runs once, before a consumer is stored.
@@ -39,6 +43,18 @@ var errFault = errors.New("a fault for this test")
 
 func (f *faults) Tenant(id domain.TenantID) port.TenantStore {
 	return faultyTenant{f.AppData.Tenant(id), f}
+}
+
+func logged(tenant domain.TenantID, ev domain.AuditEvent) string {
+	return fmt.Sprint(tenant, ev.Actor, ev.Action, ev.ResourceType, ev.ResourceID)
+}
+
+func (f *faults) Append(ctx context.Context, tenant domain.TenantID, ev *domain.AuditEvent) error {
+	if f.audit.Load() {
+		f.missed = append(f.missed, logged(tenant, *ev))
+		return errFault
+	}
+	return f.AuditRepository.Append(ctx, tenant, ev)
 }
 
 func (f faultyTenant) AnswerRequest(ctx context.Context, c *domain.RequestClaim, a domain.StoredAnswer) error {
@@ -126,14 +142,31 @@ func (f *accessFixture) creating(a objects, name string) map[string]struct{ path
 }
 
 func newFaultyFixture(t *testing.T) (f *accessFixture, a objects, broken *faults) {
-	broken = &faults{answers: &atomic.Bool{}, activation: &atomic.Bool{}, expired: &atomic.Bool{}}
+	broken = &faults{answers: &atomic.Bool{}, activation: &atomic.Bool{}, audit: &atomic.Bool{}, expired: &atomic.Bool{}}
 	f = newAccessFixtureWith(t, func(d AppData) AppData {
 		broken.AppData = d
 		return broken
 	})
+	broken.AuditRepository = f.st
 	a = f.populate(domain.DefaultTenant, "a")
 	a.ids["/api/v1/tenants"] = string(f.tenant("team")) // so that its zones are not those of /dns-zones
 	return f, a, broken
+}
+
+// auditLog returns the entries of the two tenants that creating is about.
+func (f *accessFixture) auditLog(a objects) (out []string) {
+	f.t.Helper()
+	for _, tenant := range []domain.TenantID{domain.DefaultTenant, domain.TenantID(a.ids["/api/v1/tenants"])} {
+		events, err := f.st.ListRecent(f.t.Context(), tenant, 500)
+		if err != nil || len(events) == 500 {
+			f.t.Fatal(len(events), err)
+		}
+		for _, ev := range events {
+			out = append(out, logged(tenant, ev))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // everything returns what the API lists, as text, to compare.
@@ -191,6 +224,23 @@ func TestIdempotency_everyOperationThatCreates(t *testing.T) {
 			t.Errorf("%s: another request with the key: %d %s", route, w.Code, w.Body)
 		}
 	}
+	// The service ends after it made the object, and before or after it wrote to the audit log.
+	unaudited := f.creating(a, "unaudited")
+	for route, r := range unaudited {
+		broken.missed = nil
+		before := f.auditLog(a)
+		broken.answers.Store(true)
+		broken.audit.Store(true)
+		f.send(a.key, "POST /api/v1"+r.path, r.body, once("unaudited:"+route))
+		broken.answers.Store(false)
+		broken.audit.Store(false)
+		w := f.send(a.key, "POST /api/v1"+r.path, r.body, once("unaudited:"+route))
+		want := append(before, broken.missed...)
+		slices.Sort(want)
+		if got := f.auditLog(a); w.Code >= 300 || len(broken.missed) == 0 || !slices.Equal(got, want) {
+			t.Errorf("%s: %d, audit log %v, want %v", route, w.Code, got, want)
+		}
+	}
 	for route, r := range resumed {
 		broken.answers.Store(true)
 		first := f.send(a.key, "POST /api/v1"+r.path, r.body, once("resume:"+route))
@@ -199,8 +249,11 @@ func TestIdempotency_everyOperationThatCreates(t *testing.T) {
 			t.Errorf("%s: %d %s", route, first.Code, first.Body)
 			continue
 		}
-		before := f.everything(a)
+		before, log := f.everything(a), f.auditLog(a)
 		again := f.send(a.key, "POST /api/v1"+r.path, r.body, once("resume:"+route))
+		if got := f.auditLog(a); !slices.Equal(got, log) {
+			t.Errorf("%s: audit log %v, before %v", route, got, log)
+		}
 		if f.everything(a) != before {
 			t.Errorf("%s: resuming the request changed something", route)
 		}

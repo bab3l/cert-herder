@@ -143,9 +143,14 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id, versi
 		return nil, orRevoked(err)
 	}
 	s.announce(ctx, cert)
+	s.LogSigned(ctx, tenant, v)
+	return v, nil
+}
+
+// LogSigned records in the audit log, once for each version, that it was signed for a CSR.
+func (s *Service) LogSigned(ctx context.Context, tenant domain.TenantID, v *domain.CertificateVersion) {
 	_ = s.Audit.Log(ctx, tenant, domain.AuditEvent{
-		Actor: auth.Actor(ctx), Action: domain.AuditCSRSign, ResourceType: "certificate", ResourceID: id.String(),
+		ID: domain.AuditEventID(v.ID, string(domain.AuditCSRSign)), Actor: auth.Actor(ctx), Action: domain.AuditCSRSign, ResourceType: "certificate", ResourceID: v.CertificateID.String(),
 		Details: map[string]string{"version_id": v.ID.String(), "serial": v.Serial, "not_after": v.NotAfter.Format(time.RFC3339)},
 	})
-	return v, nil
 }

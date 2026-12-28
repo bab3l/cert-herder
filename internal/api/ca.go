@@ -263,10 +263,14 @@ func (h *Handlers) createAuthority(c *call) error {
 			return err
 		}
 	}
-	if in.Activate && a.State == domain.AuthorityReady {
+	_ = h.auditCA(c, domain.AuditCACreate, a, map[string]string{"method": in.Method})
+	switch {
+	case in.Activate && a.State == domain.AuthorityReady:
 		if err := h.activate(c, a); err != nil {
 			return err
 		}
+	case in.Activate && a.State == domain.AuthorityActive: // by an earlier attempt
+		_ = h.auditCA(c, domain.AuditCAActivate, a, nil)
 	}
 	return h.sendAuthority(c, http.StatusCreated, i, a.ID)
 }
@@ -292,7 +296,6 @@ func (h *Handlers) newAuthority(c *call, i *domain.Issuer, in authorityInput) (a
 		return nil, err
 	}
 	c.created()
-	_ = h.auditCA(c, domain.AuditCACreate, a, map[string]string{"method": in.Method})
 	return a, nil
 }
 
@@ -752,6 +755,8 @@ func (h *Handlers) signCSR(c *call) error {
 			return err
 		}
 		c.created()
+	} else {
+		h.ACME.LogSigned(c.Context(), c.caller.TenantID, v)
 	}
 	dto := toVersionDTO(*v)
 	dto.CertificatePEM, dto.ChainPEM = string(v.LeafPEM), string(v.ChainPEM)
