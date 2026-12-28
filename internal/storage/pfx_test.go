@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -13,6 +14,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"software.sslmate.com/src/go-pkcs12"
+
+	"github.com/cert-herder/cert-herder/internal/certtest"
 )
 
 func TestPEMToPFXBase64(t *testing.T) {
@@ -183,5 +188,22 @@ func TestParseAnyPrivateKey_Errors(t *testing.T) {
 	edPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: edDER})
 	if _, err := parseAnyPrivateKey(edPEM); err == nil || !strings.Contains(err.Error(), "unsupported private key type") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestEncodePFX_iterations(t *testing.T) {
+	c := certtest.Server(t, nil, "a.test")
+	for _, legacy := range []bool{false, true} {
+		file, err := EncodePFX(c.PEM(), nil, c.KeyPEM(t), "a password", legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// As a DER integer, for the MAC, the certificates and the key.
+		if n := bytes.Count(file, []byte{2, 3, 0x01, 0x86, 0xa0}); n != 3 {
+			t.Errorf("legacy %v: 100,000 iterations in %d of 3 places", legacy, n)
+		}
+		if _, cert, err := pkcs12.Decode(file, "a password"); err != nil || !cert.Equal(c.Certificate) {
+			t.Errorf("legacy %v: %v", legacy, err)
+		}
 	}
 }
