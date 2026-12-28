@@ -174,6 +174,7 @@ CREATE TABLE certificate_versions (
     renew_after BIGINT,
     created_at TEXT NOT NULL,
     renew_check_at BIGINT,
+    key_read_at BIGINT,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, certificate_id, sequence),
     FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE

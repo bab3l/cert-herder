@@ -73,6 +73,10 @@ type CertificateRepository interface {
 	GetLatestVersion(ctx context.Context, certificateID uuid.UUID) (*domain.CertificateVersion, error)
 	// GetVersionKey decrypts a version's private key. It returns nil if there is none.
 	GetVersionKey(ctx context.Context, certificateID, versionID uuid.UUID) ([]byte, error)
+	// RecordKeyRead remembers that the key of a version was given out.
+	RecordKeyRead(ctx context.Context, certificateID, versionID uuid.UUID, at time.Time) error
+	// Collections returns that of each certificate with a version, or only of the one with the given ID.
+	Collections(ctx context.Context, id *uuid.UUID) (map[uuid.UUID]domain.Collection, error)
 	// SetVersionRenewAfter stores the CA's advice, or nil for none, and when to ask again.
 	SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at, checkAgainAt *time.Time) error
 

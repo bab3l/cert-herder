@@ -30,6 +30,7 @@ type Source interface {
 	CountJobs(ctx context.Context) ([]domain.JobCount, error)
 	CountDueJobs(ctx context.Context, now time.Time) ([]domain.DueJobs, error)
 	CountByExpiry(ctx context.Context, now time.Time) ([]domain.ExpiryCount, error)
+	CountUncollected(ctx context.Context) (domain.UncollectedCount, error)
 }
 
 // queued are the kinds of jobs that exist, so that each always has a value.
@@ -45,6 +46,7 @@ type snapshot struct {
 	due          []domain.DueJobs
 	deliveries   []domain.DeliveryCount
 	expiry       []domain.ExpiryCount
+	uncollected  domain.UncollectedCount
 }
 
 type reader struct {
@@ -126,6 +128,9 @@ func (r *reader) load(ctx context.Context) (*snapshot, error) {
 	if s.expiry, err = r.source.CountByExpiry(ctx, now); err != nil {
 		return nil, err
 	}
+	if s.uncollected, err = r.source.CountUncollected(ctx); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -159,6 +164,9 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 	due := gauge("cert_herder.jobs_due", "Jobs that could run but were not started yet, by kind.")
 	oldest := seconds("cert_herder.jobs_oldest_due.age", "How long the oldest job has been waiting since it could run, by kind.")
 	deliveries := gauge("cert_herder.deliveries", "Current certificate versions at their destinations, by state: delivered, pending, retrying after an error, failed or drifted.")
+
+	uncollected := gauge("cert_herder.certificates_uncollected", "Certificates whose current version nobody has collected, although an older one was.")
+	remaining := seconds("cert_herder.uncollected.min_remaining", "Time until the first collected version of an uncollected certificate expires; negative once it has.")
 
 	registration, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		s, err := r.read(ctx)
@@ -206,6 +214,10 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 			}
 			o.ObserveInt64(due, d.Total, k)
 			o.ObserveFloat64(oldest, age, k)
+		}
+		o.ObserveInt64(uncollected, s.uncollected.Total)
+		if s.uncollected.Total > 0 {
+			o.ObserveFloat64(remaining, s.uncollected.FirstExpiry.Sub(s.at).Seconds())
 		}
 		for _, d := range s.deliveries {
 			state := string(d.State)
