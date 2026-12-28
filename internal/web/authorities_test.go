@@ -227,7 +227,7 @@ func (s *site) sign(issuer, cert string, name string) string {
 	s.must(err)
 	v := &domain.CertificateVersion{
 		CertificateID: uuid.MustParse(cert), NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
-		PrivateKeyPEM: pemKey, ProviderKind: domain.ProviderKindInternal,
+		PrivateKeyPEM: pemKey, ProviderKind: domain.ProviderKindInternal, Reopen: true,
 	}
 	s.must(s.data.InsertCertificateVersion(s.Context(), v))
 	return v.ID.String()
