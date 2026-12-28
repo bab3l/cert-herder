@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"fmt"
 	"strings"
 
 	"github.com/cert-herder/cert-herder/internal/domain"
@@ -57,6 +58,36 @@ func CheckPublicKey(pub crypto.PublicKey) error {
 		return nil
 	}
 	return weakKey("must be RSA, ECDSA or Ed25519")
+}
+
+// CheckKeyStrength refuses a key that is weaker than those that [GenerateKey] makes for the type. The error
+// completes a sentence like that of [CheckPublicKey], which must have accepted the key.
+func CheckKeyStrength(pub crypto.PublicKey, keyType string) error {
+	want, known := map[string]int{"ec256": 128, "ec384": 192, "rsa2048": 112}[keyType]
+	if known && strength(pub) >= want {
+		return nil
+	}
+	return weakKey(fmt.Sprintf("is weaker than %s, which the profile asks for", keyType))
+}
+
+// strength is the security strength in bits, as in NIST SP 800-57 part 1, table 2.
+func strength(pub crypto.PublicKey) int {
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		switch n := k.N.BitLen(); {
+		case n >= 7680:
+			return 192
+		case n >= 3072:
+			return 128
+		case n >= 2048:
+			return 112
+		}
+	case *ecdsa.PublicKey:
+		return k.Curve.Params().BitSize / 2
+	case ed25519.PublicKey:
+		return 128
+	}
+	return 0
 }
 
 // SameKey reports whether two public keys are equal.

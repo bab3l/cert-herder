@@ -74,6 +74,9 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.U
 	}
 	r := port.SignRequest{CSR: csrPEM, CertificateID: id, Usage: domain.UsageServer}
 	if profile != nil {
+		if err := crypto.CheckKeyStrength(csr.PublicKey, profile.KeyType); err != nil {
+			return nil, domain.InvalidError("the CSR's key " + err.Error())
+		}
 		r.Usage = profile.Usage
 		if profile.LifetimeSeconds != nil {
 			r.Lifetime = time.Duration(*profile.LifetimeSeconds) * time.Second

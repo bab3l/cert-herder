@@ -165,8 +165,18 @@ that the certificate belongs to:
     POST /api/v1/certificates/CERTIFICATE_ID/sign-csr
     {"csr": "-----BEGIN CERTIFICATE REQUEST-----\n…"}
 
-Only the CSR's public key is used, not its names or extensions. RSA keys need at least 2048 bits. cert-herder cannot
-renew such a certificate, so send a CSR again in time; it counts as `manual` in the [metrics](telemetry.md).
+Only the CSR's public key is used, not its names or extensions. RSA keys need at least 2048 bits.
+
+With a profile, the key must be at least as strong as its `key_type`, but may be of another type:
+
+| `key_type` | Accepted |
+|---|---|
+| `rsa2048` | every key |
+| `ec256` | P-256, P-384, P-521, Ed25519, RSA with 3072 bits or more |
+| `ec384` | P-384, P-521, RSA with 7680 bits or more |
+
+cert-herder cannot renew such a certificate, so send a CSR again in time; it counts as `manual` in the
+[metrics](telemetry.md).
 
 ### Trust bundle
 
