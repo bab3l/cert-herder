@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen"
@@ -185,6 +187,10 @@ func (t *tenantStore) insertDestinations(ctx context.Context, q *sqlcgen.Queries
 
 func (t *tenantStore) DeleteCertificate(ctx context.Context, id uuid.UUID) error {
 	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		// Before its jobs, like everything else that needs both.
+		if _, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: id.String()}); err != nil {
+			return err
+		}
 		if err := q.DeleteQueuedJobs(ctx, sqlcgen.DeleteQueuedJobsParams{TenantID: t.tenant, SubjectID: id.String()}); err != nil {
 			return err
 		}
@@ -200,9 +206,20 @@ func (t *tenantStore) DeleteCertificate(ctx context.Context, id uuid.UUID) error
 }
 
 func (t *tenantStore) SetStatus(ctx context.Context, id uuid.UUID, status domain.CertificateStatus) error {
-	return updated(t.q.SetCertificateStatus(ctx, sqlcgen.SetCertificateStatusParams{
+	n, err := t.q.SetCertificateStatus(ctx, sqlcgen.SetCertificateStatusParams{
 		Status: string(status), UpdatedAt: formatTime(time.Now()), TenantID: t.tenant, ID: id.String(),
-	}))
+	})
+	if err != nil || n > 0 {
+		return err
+	}
+	_, err = t.q.GetCertificate(ctx, sqlcgen.GetCertificateParams{TenantID: t.tenant, ID: id.String()})
+	if errors.Is(err, sql.ErrNoRows) {
+		return port.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return port.ErrRevoked
 }
 
 func (t *tenantStore) ClaimRenewal(ctx context.Context, id uuid.UUID, startedAt, staleBefore time.Time) (bool, error) {
@@ -252,7 +269,7 @@ func (s *Store) RepairAbandonedRenewals(ctx context.Context, staleBefore time.Ti
 	return s.q.RepairAbandonedRenewals(ctx, sqlcgen.RepairAbandonedRenewalsParams{UpdatedAt: formatTime(time.Now()), StaleBefore: nullTime(&staleBefore)})
 }
 
-// ListRenewalCandidates returns the ACME certificates of every tenant with their latest expiry. One
+// ListRenewalCandidates returns the automatically issued certificates of every tenant with their latest expiry. One
 // that cannot be read must not stop the renewal of the others.
 func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error) {
 	rows, err := s.q.ListRenewalCandidates(ctx)
@@ -264,12 +281,13 @@ func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCand
 		var p reader
 		c := domain.RenewalCandidate{
 			TenantID: domain.TenantID(r.TenantID), CertificateID: p.id(r.ID),
-			Status: domain.CertificateStatus(r.Status), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
+			Status: domain.CertificateStatus(r.Status), ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 			CustomACMEURL: r.CustomAcmeUrl.String, IssuerID: p.nullID(r.IssuerID), SunsetAt: p.nullTime(r.SunsetAt),
 			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), ProfileLeadSeconds: fromNullInt(r.ProfileLeadSeconds),
 			RenewalStartedAt: p.nullTime(r.RenewalStartedAt), NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),
 			VersionID: p.id(r.VersionID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
 			RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
+			VersionKind:     domain.ProviderKind(r.VersionKind),
 			VersionProvider: domain.ACMEProviderName(r.VersionProvider.String), VersionURL: r.VersionUrl.String,
 			VersionCreatedAt: p.time(r.VersionCreatedAt),
 		}
@@ -287,11 +305,21 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 	return domain.CertificateVersion{
 		ID: p.id(r.ID), CertificateID: p.id(r.CertificateID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
 		LeafPEM: []byte(r.LeafPem), ChainPEM: []byte(r.ChainPem), HasPrivateKey: r.PrivateKeyPem != "",
-		Fingerprint: r.Fingerprint, Serial: r.Serial, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
+		Fingerprint: r.Fingerprint, Serial: r.Serial, PublicKeyHash: r.PublicKeyHash, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
 		ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 		CustomACMEURL: r.CustomAcmeUrl.String, ChallengeType: domain.ChallengeType(r.ChallengeType.String),
-		CreatedAt: p.time(r.CreatedAt),
+		CreatedAt: p.time(r.CreatedAt), RevokedAt: fromNullMillis(r.RevokedAt), RevocationReason: domain.RevocationReason(r.RevocationReason), RevocationPending: r.RevocationPending != 0,
+		IssuerID: p.nullID(r.IssuerID),
 	}, p.err
+}
+
+func (t *tenantStore) KeyCompromised(ctx context.Context, publicKeyHash string) (bool, error) {
+	return t.keyCompromised(ctx, t.q, publicKeyHash)
+}
+
+func (t *tenantStore) keyCompromised(ctx context.Context, q *sqlcgen.Queries, hash string) (bool, error) {
+	n, err := q.CountCompromisedKeys(ctx, sqlcgen.CountCompromisedKeysParams{TenantID: t.tenant, PublicKeyHash: hash})
+	return n > 0, err
 }
 
 func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error {
@@ -299,7 +327,51 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 	if err != nil {
 		return err
 	}
-	return t.inTx(ctx, insert)
+	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
+		// Much can have happened since the version was ordered.
+		if err := t.lockTenant(ctx, q); err != nil {
+			return err
+		}
+		id := v.CertificateID.String()
+		if n, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: id}); err != nil {
+			return err
+		} else if n == 0 {
+			return port.ErrBadReference
+		}
+		c, err := q.GetCertificate(ctx, sqlcgen.GetCertificateParams{TenantID: t.tenant, ID: id})
+		if err != nil {
+			return err
+		}
+		if c.Status == string(domain.StatusRevoked) && !v.Reopen {
+			return port.ErrRevoked
+		}
+		compromised, err := t.keyCompromised(ctx, q, v.PublicKeyHash)
+		if err != nil {
+			return err
+		}
+		if compromised {
+			return port.ErrCompromisedKey
+		}
+		signed, err := q.ListIssuedWithKey(ctx, sqlcgen.ListIssuedWithKeyParams{TenantID: t.tenant, PublicKeyHash: v.PublicKeyHash})
+		if err != nil {
+			return err
+		}
+		for _, i := range signed {
+			if i.Fingerprint == v.Fingerprint && i.RevokedAt.Valid {
+				return port.ErrRevoked
+			}
+		}
+		if v.OrderedNames != nil {
+			var names []string
+			if err := json.Unmarshal([]byte(c.DomainsJson), &names); err != nil {
+				return err
+			}
+			if !slices.Equal(names, v.OrderedNames) {
+				return fmt.Errorf("%w: the certificate has other names now than those that the CA signed", port.ErrChanged)
+			}
+		}
+		return insert(q)
+	})
 }
 
 // prepareVersion returns what stores a new version, to be run in a transaction.
@@ -317,6 +389,7 @@ func (t *tenantStore) prepareVersion(ctx context.Context, v *domain.CertificateV
 	}
 	v.HasPrivateKey = key != ""
 	v.Fingerprint, v.Serial = domain.LeafIdentity(v.LeafPEM)
+	v.PublicKeyHash = crypto.CertificateKeyHash(v.LeafPEM)
 	certificate := v.CertificateID.String()
 	return func(q *sqlcgen.Queries) error {
 		n, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: certificate})
@@ -345,7 +418,8 @@ func (t *tenantStore) prepareVersion(ctx context.Context, v *domain.CertificateV
 			LeafPem: string(v.LeafPEM), ChainPem: string(v.ChainPEM), PrivateKeyPem: key,
 			ProviderKind: string(v.ProviderKind), AcmeProvider: nullString(string(v.ACMEProvider)),
 			CustomAcmeUrl: nullString(v.CustomACMEURL), ChallengeType: nullString(string(v.ChallengeType)),
-			Fingerprint: v.Fingerprint, Serial: v.Serial, RenewAfter: nullMillis(v.RenewAfter), CreatedAt: formatTime(v.CreatedAt),
+			Fingerprint: v.Fingerprint, Serial: v.Serial, PublicKeyHash: v.PublicKeyHash, RenewAfter: nullMillis(v.RenewAfter), CreatedAt: formatTime(v.CreatedAt),
+			IssuerID: nullID(v.IssuerID),
 		}))
 	}, nil
 }

@@ -13,18 +13,19 @@ func overviewFromRow(r sqlcgen.CertificateOverviewsRow) (domain.CertificateOverv
 	var p reader
 	o := domain.CertificateOverview{
 		RenewalCandidate: domain.RenewalCandidate{
-			CertificateID: p.id(r.ID), Status: domain.CertificateStatus(r.Status), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
+			CertificateID: p.id(r.ID), Status: domain.CertificateStatus(r.Status), ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 			CustomACMEURL: r.CustomAcmeUrl.String, IssuerID: p.nullID(r.IssuerID), SunsetAt: p.nullTime(r.SunsetAt),
 			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), ProfileLeadSeconds: fromNullInt(r.ProfileLeadSeconds),
 			RenewalStartedAt: p.nullTime(r.RenewalStartedAt), NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),
 		},
-		Name: r.Name, ProviderKind: domain.ProviderKind(r.ProviderKind), KeyExposed: r.KeyExposed != 0, RenewalEnabled: r.RenewalEnabled != 0,
+		Name: r.Name, KeyExposed: r.KeyExposed != 0, RenewalEnabled: r.RenewalEnabled != 0,
 		Failures: int(r.RenewalFailures),
 	}
 	p.json(r.DomainsJson, &o.Domains)
 	if r.VersionID.Valid {
 		o.VersionID, o.NotBefore, o.NotAfter = p.id(r.VersionID.String), p.time(r.NotBefore.String), p.time(r.NotAfter.String)
 		o.RenewAfter, o.VersionProvider = fromNullMillis(r.RenewAfter), domain.ACMEProviderName(r.VersionProvider.String)
+		o.VersionKind, o.VersionKeyless = domain.ProviderKind(r.VersionKind.String), r.Keyless == 1
 		o.VersionCreatedAt = p.time(r.VersionCreatedAt.String)
 	}
 	return o, p.named("certificate", r.ID)
@@ -61,6 +62,13 @@ func (t *tenantStore) CertificateOverviews(ctx context.Context, id *uuid.UUID) (
 	deliveries, err := t.q.OverviewDeliveries(ctx, sqlcgen.OverviewDeliveriesParams{TenantID: t.tenant, CertificateID: only})
 	if err != nil {
 		return nil, err
+	}
+	collections, err := t.Collections(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i].Collection = collections[list[i].CertificateID]
 	}
 	var p reader
 	for _, d := range deliveries {

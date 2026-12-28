@@ -12,6 +12,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/auth"
+	"github.com/cert-herder/cert-herder/internal/ca"
 	"github.com/cert-herder/cert-herder/internal/certimport"
 	"github.com/cert-herder/cert-herder/internal/config"
 	"github.com/cert-herder/cert-herder/internal/domain"
@@ -51,12 +52,15 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 	if cfg.MetricsListenAddr == "" {
 		r.Handle("/metrics", telemetry.MetricsHandler())
 	}
+	cas := newCA(cfg, data)
+	r.Get(ca.CRLPath+"{name}", serveCRL(data.GetCRL))
+	r.Head(ca.CRLPath+"{name}", serveCRL(data.GetCRL))
 	r.Get("/.well-known/acme-challenge/{token}", acmeChallenge(data.HTTP01Answer))
 
 	var apiRoutes http.Handler
 	r.Route("/api/v1", func(ar chi.Router) {
 		ar.Use(apiauth.Middleware(data, alog))
-		apiH := &api.Handlers{Stores: data, Tenants: data, Audit: alog, ACME: acme, Delivery: deliveries, DevMode: cfg.DevMode}
+		apiH := &api.Handlers{Stores: data, Tenants: data, Audit: alog, ACME: acme, Delivery: deliveries, DevMode: cfg.DevMode, CA: cas}
 		pfx := pfxproc.New(maxPFXProcesses, maxPFXProcessesTenant, pfxTimeLimit)
 		apiH.Import = &importer.Service{
 			PFX:    func(t domain.TenantID) certimport.PFXProcess { return pfx.For(string(t)) },

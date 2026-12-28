@@ -6,13 +6,32 @@ default tenant.
 - **Certificates** shows what needs attention first, then all certificates with search and filters. A
   certificate's page says when it is renewed and why, and shows its deliveries, its requests with their errors,
   and its history.
-- **New certificate** requests one from an issuer, or prepares one that you get from a CA yourself.
+- **New certificate** requests one from an issuer, or prepares one that you get from a CA yourself. With a CA of
+  your own, such as the [built-in CA](internal-ca.md) or [Vault PKI](vault.md), no proof of domain ownership is needed.
 - **Import** takes PEM, DER and PFX files. For a new version of a certificate that you manage by hand, use
   “Upload new version” on its page.
-- **Issuers**, **Profiles**, **DNS zones** and **Destinations** hold what certificates refer to. Stored secrets
+- **Issuers**, **Profiles**, **DNS zones** and **Destinations** hold what certificates refer to. An issuer is an
+  ACME CA, Vault PKI or the built-in CA; choose the type when you create it. Client certificates, such as those of
+  [monitoring checks](monitoring-checks.md), need a CA of your own. Stored secrets
   are never shown: leave the field empty to keep one. “Log in again now” on a destination ends the wait after a
   refused login.
-- **Private key** on a certificate's page asks for confirmation and is recorded in the **Audit log**.
+- A **Built-in CA** issuer's page lists its CAs, what each still does, their warnings and CRL addresses, and has the
+  trust bundle to download. **Add a CA** makes one (for home use), starts one for an offline root (download the
+  request, upload the signed certificate) or imports one. Activating, revoking, deleting, exporting the root's key
+  (once, with a password) and deleting it are confirmed on a page of their own; where something would be lost, a
+  second box says what. Only administrators can do these. See [internal-ca.md](internal-ca.md).
+- A certificate from your own CA can be **revoked** for a reason, version by version, and you can have a **CSR** of
+  a device with its own key signed (paste it or upload it). After a revocation the page shows what was revoked with it
+  and which other versions are still valid. A revoked certificate is not renewed; **Issue again** reopens it.
+  If the CA has not confirmed a revocation, the page says that programs still accept the version. It is retried
+  automatically, and you can repeat it by hand, which you must do to have a replacement ordered. A version revoked for another reason can still be reported as stolen, from the history.
+- **Private key**, **PEM bundle with key** and **PFX file** on a certificate's page ask for confirmation and are
+  recorded in the **Audit log**. A PFX file is protected by a password that you choose (12 ASCII characters or more,
+  entered twice); it is not stored. Use the legacy format only for software that cannot read the modern one,
+  because its encryption is weak.
+- A certificate's page shows when the current version was last collected: its key downloaded, or delivered to a
+  destination. If a renewed version was not collected although the one before was, the page and the list of what
+  needs attention say so, and until when the old one works.
 
 If someone else changed what you are editing, nothing is saved: the form shows what is stored now next to what you
 entered, and saving again replaces it.

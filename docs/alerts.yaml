@@ -7,6 +7,9 @@ groups:
         for: 1h
       - alert: CertificateNeedsAttention # nobody else will renew it
         expr: max by (expires_in) (cert_herder_certificates_by_expiry{renewal="manual", expires_in=~"expired|0-1d|1-7d|7-14d"}) > 0
+      - alert: CertificateNotCollected # whoever uses the old version must fetch the new one before it expires
+        expr: min(cert_herder_uncollected_min_remaining_seconds) < 14 * 86400
+        for: 1h
       - alert: OrdersFail # several within 6 hours
         expr: sum by (kind) (increase(cert_herder_issuance_duration_seconds_count{result="failed"}[6h])) > 2
       - alert: JobFailedForGood # within the last hour
@@ -19,6 +22,15 @@ groups:
         expr: sum by (target) (increase(cert_herder_destination_login_refusals_total[1h])) > 0
       - alert: DeliveriesNotDone
         expr: max by (state) (cert_herder_deliveries{state=~"failed|retrying|drifted"}) > 0
+        for: 1h
+      - alert: RevocationNotConfirmed # programs still accept the certificate; the log says what the CA refuses
+        expr: max(cert_herder_revocations_pending) > 0
+        for: 10m
+      - alert: CAExpiresSoon # add another CA and activate it
+        expr: min by (authority_id) (cert_herder_ca_expiry_timestamp_seconds{role="issuing", state="active"}) - time() < 90 * 86400
+        for: 1h
+      - alert: CRLNotRenewed # it should have been days ago; once expired, strict programs refuse all certificates
+        expr: max by (authority_id) (cert_herder_ca_crl_expiry_timestamp_seconds) - time() < 5 * 86400
         for: 1h
       - alert: NoNumbers # the service is down, or cannot read its database
         expr: absent(cert_herder_acme_in_renewal_window)

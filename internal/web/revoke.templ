@@ -1,0 +1,137 @@
+package web
+
+import (
+	"net/url"
+	"strconv"
+)
+
+templ reasonField(chosen string) {
+	<div class="field">
+		<label for="reason">Reason</label>
+		<select id="reason" name="reason" required>
+			<option value="">Choose one</option>
+			for _, r := range reasons {
+				<option value={ r.Path } selected?={ r.Path == chosen }>{ r.Text }</option>
+			}
+		</select>
+	</div>
+}
+
+templ revocationFields(reason string, canReplace, replace bool) {
+	@reasonField(reason)
+	if canReplace {
+		<label class="box"><input type="checkbox" name="replace" checked?={ replace }/> Replace it with a new certificate at once</label>
+		<p class="hint">With a new private key if the key was stolen.</p>
+	}
+}
+
+templ stolenKeyFields(canReplace, replace bool) {
+	<input type="hidden" name="reason" value={ keyCompromise }/>
+	if canReplace {
+		<label class="box"><input type="checkbox" name="replace" checked?={ replace }/> Replace it with a new certificate at once</label>
+		<p class="hint">With a new private key.</p>
+	}
+}
+
+templ revocationDoneView(v revocationView) {
+	@layout(v.page) {
+		<h1>{ v.Title }</h1>
+		if v.problem != "" {
+			<p class="notice bad" role="alert">{ v.problem }</p>
+		}
+		if v.pending {
+			<p>
+				The decision is recorded: cert-herder treats these certificates as revoked and does not use the key again if it was reported stolen.
+				The CA has not confirmed all of it, so <strong>programs still accept what is listed as not confirmed</strong>.
+				This is retried automatically until it succeeds, at least once an hour. You can also repeat it by hand; that is safe.
+				Nothing was ordered to replace it, and nothing will be by itself: to have a replacement, repeat the revocation, or issue the certificate again.
+			</p>
+		}
+		for i, a := range v.list {
+			<section>
+				<h2>
+					if i == 1 {
+						{ "Also revoked or affected, because of the same key: " }
+					}
+					<a href={ templ.SafeURL(a.certificate.path()) }>{ a.certificate.Name }</a>
+				</h2>
+				if len(a.revoked) > 0 {
+					<p>Revoked: version { sequences(a.revoked) }.</p>
+				}
+				if len(a.open) > 0 {
+					<div class="notice warning">
+						<p><strong>Programs still accept:</strong></p>
+						<ul class="plain">
+							for _, o := range a.open {
+								<li>
+									Version { strconv.FormatInt(o.Sequence, 10) }, until { formatTime(o.NotAfter) }
+									{ " " }
+									if o.RevocationPending {
+										(the CA has not confirmed it){ " " }
+										<a href={ templ.SafeURL(a.certificate.path() + "/versions/" + o.ID + "/revoke?reason=" + url.QueryEscape(v.reason)) }>Repeat the revocation of version { strconv.FormatInt(o.Sequence, 10) }</a>
+									} else {
+										<a href={ templ.SafeURL(a.certificate.path() + "/versions/" + o.ID + "/revoke") }>Revoke version { strconv.FormatInt(o.Sequence, 10) }</a>
+									}
+								</li>
+							}
+						</ul>
+					</div>
+				}
+			</section>
+		}
+		if len(v.serials) > 0 {
+			<p>Also revoked: { count(len(v.serials), "certificate that was", "certificates that were") } deleted here, with these serial numbers.</p>
+			<ul class="plain">
+				for _, s := range v.serials {
+					<li><code>{ s }</code></li>
+				}
+			</ul>
+		}
+		<p>A certificate whose newest version is revoked is not renewed. Issue it again from its page.</p>
+		<p><a class="button" href={ templ.SafeURL(v.list[0].certificate.path()) }>Back to the certificate</a></p>
+	}
+}
+
+// revocationResult says what else a revocation did, and what it did not.
+templ revocationResult(v certificateView) {
+	if len(v.also) > 0 {
+		<p class="notice warning">Also revoked, because of the same private key: version { sequences(v.also) }.</p>
+	}
+	if len(v.stillValid) > 0 {
+		<div class="notice warning">
+			<p><strong>Programs still accept other versions of this certificate.</strong> If they must not be used either, revoke them too.</p>
+			<ul class="plain">
+				for _, o := range v.stillValid {
+					<li>
+						Version { strconv.FormatInt(o.Sequence, 10) }, until { formatTime(o.NotAfter) }
+						if v.revocable(o) {
+							{ " " }
+							<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + o.ID + "/revoke") }>Revoke version { strconv.FormatInt(o.Sequence, 10) }</a>
+						}
+					</li>
+				}
+			</ul>
+		</div>
+	}
+}
+
+templ signCSRView(v signView) {
+	@layout(v.page) {
+		<p class="crumb"><a href={ templ.SafeURL(v.cert.path()) }>{ v.cert.Name }</a></p>
+		<h1>{ v.Title }</h1>
+		@problem(v.Error)
+		if v.cert.revokedStatus() {
+			<p class="notice warning">This certificate is revoked. Signing a request reopens it: do it only if the device should be trusted again.</p>
+		}
+		<p>For a device or program that makes its own private key: it sends a certificate signing request (CSR), and the CA signs it. Only the public key of the request counts; the names and lifetime are those of this certificate and its profile.</p>
+		<p>The key needs at least 2048 bits if it is RSA. With a profile it must also be at least as strong as the profile's type of key: for ECDSA P-256, P-256 or stronger, Ed25519, or RSA with 3072 bits; for P-384, P-384 or P-521, or RSA with 7680 bits.</p>
+		<p>cert-herder does not get the private key, so it cannot renew the result. Send a new request in time.</p>
+		<form class="edit" method="post" action={ templ.SafeURL(v.cert.path() + "/sign-csr") } enctype="multipart/form-data">
+			@pemInput("csr", "Request (CSR)", "PEM text that starts with BEGIN CERTIFICATE REQUEST.", v.get("csr"))
+			<div class="actions">
+				<button class="primary" type="submit">Sign</button>
+				<a class="button" href={ templ.SafeURL(v.cert.path()) }>Cancel</a>
+			</div>
+		</form>
+	}
+}

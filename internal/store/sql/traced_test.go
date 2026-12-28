@@ -54,10 +54,14 @@ func checkCounts(t *testing.T, s testStore) {
 	first := now.Add(40 * day)
 	past := now.Add(-time.Hour)
 	for name, c := range map[string]struct {
+		kind    domain.ProviderKind
 		expires time.Time
 		sunset  *time.Time
-	}{"a": {first, nil}, "b": {now.Add(50 * day), nil}, "c": {now.Add(60 * day), &past}} {
-		cert := &domain.Certificate{Name: "count-" + name, ProviderKind: domain.ProviderKindACME, Domains: []string{"x.test"}, Status: domain.StatusIssued, RenewalEnabled: true, SunsetAt: c.sunset}
+	}{
+		"a": {domain.ProviderKindACME, first, nil}, "b": {domain.ProviderKindInternal, now.Add(50 * day), nil},
+		"c": {domain.ProviderKindACME, now.Add(60 * day), &past},
+	} {
+		cert := &domain.Certificate{Name: "count-" + name, ProviderKind: c.kind, Domains: []string{"x.test"}, Status: domain.StatusIssued, RenewalEnabled: true, SunsetAt: c.sunset}
 		if err := s.CreateCertificate(t.Context(), cert); err != nil {
 			t.Fatal(err)
 		}

@@ -18,11 +18,13 @@ const (
 
 // stateFilters are the choices of the overview, with the texts for groups that need attention.
 var stateFilters = []struct{ value, text, heading string }{
+	{issueUnconfirmed, "Revocation not finished", "Revocation not finished"},
 	{issueFailed, "Issuing failed", "Issuing failed"},
 	{issueExpired, "Expired", "Expired"},
 	{issueDelivery, "Not delivered", "Not delivered"},
 	{issueExpiring, "Expires soon without renewal", "Expires soon, and no renewal is on its way"},
 	{issueExposed, "Private key exposed", "Private key exposed"},
+	{issueUncollected, "Renewed, not collected", "Renewed, but not collected"},
 	{issueWaiting, "Waiting or in progress", "Waiting or in progress"},
 	{"valid", "No problems", ""},
 }

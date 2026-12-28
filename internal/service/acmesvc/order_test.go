@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cert-herder/cert-herder/internal/certtest"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/port"
@@ -179,7 +180,7 @@ func TestService_refusesBeforeOrdering(t *testing.T) {
 			c.ProfileID = &p.ID
 			return "client certificates"
 		},
-		"issuer that is not built yet": func(f *orderFixture, c *domain.Certificate) string {
+		"issuer of another kind": func(f *orderFixture, c *domain.Certificate) string {
 			i := &domain.Issuer{Name: "ca", Type: domain.IssuerVaultPKI, Config: []byte(`{}`)}
 			f.must(f.st.CreateIssuer(f.Context(), i))
 			c.IssuerID = &i.ID
@@ -343,11 +344,74 @@ func TestCheckIssued_names(t *testing.T) {
 	issued := &port.IssuedCertificate{
 		CertificatePEM: ca.Sign([]string{"*.a.test", "xn--mnchen-3ya.test"}, &key.PublicKey), PrivateKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
 	}
-	if _, err := checkIssued(issued, []string{"*.a.test", "münchen.test"}, time.Now()); err != nil {
+	if _, err := checkIssued(issued, []string{"*.a.test", "münchen.test"}, domain.UsageServer, time.Now()); err != nil {
 		t.Errorf("got %v", err)
 	}
-	if _, err := checkIssued(issued, []string{"*.a.test", "a.test"}, time.Now()); err == nil {
+	if _, err := checkIssued(issued, []string{"*.a.test", "a.test"}, domain.UsageServer, time.Now()); err == nil {
 		t.Error("the missing apex was not noticed")
+	}
+}
+
+func TestCheckIssued_usage(t *testing.T) {
+	server, client, code := x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageCodeSigning
+	for _, tc := range []struct {
+		has   []x509.ExtKeyUsage
+		usage domain.Usage
+		want  string
+	}{
+		{nil, domain.UsageBoth, ""},
+		{[]x509.ExtKeyUsage{x509.ExtKeyUsageAny}, domain.UsageBoth, ""},
+		{[]x509.ExtKeyUsage{server, client}, domain.UsageBoth, ""},
+		{[]x509.ExtKeyUsage{server}, domain.UsageServer, ""},
+		{[]x509.ExtKeyUsage{client}, domain.UsageClient, ""},
+		{[]x509.ExtKeyUsage{server}, domain.UsageClient, "TLS client"},
+		{[]x509.ExtKeyUsage{server}, domain.UsageBoth, "TLS client"},
+		{[]x509.ExtKeyUsage{client, code}, domain.UsageServer, "TLS server"},
+	} {
+		c := certtest.Server(t, nil, "a.test", certtest.Change(func(c *x509.Certificate) { c.ExtKeyUsage = tc.has }))
+		_, err := checkIssued(&port.IssuedCertificate{CertificatePEM: c.PEM(), PrivateKeyPEM: c.KeyPEM(t)}, []string{"a.test"}, tc.usage, time.Now())
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v for %s: got %v", tc.has, tc.usage, err)
+		}
+	}
+	ca := certtest.CA(t, nil, "a.test", certtest.Names("a.test"))
+	if _, err := checkIssued(&port.IssuedCertificate{CertificatePEM: ca.PEM(), PrivateKeyPEM: ca.KeyPEM(t)}, []string{"a.test"}, domain.UsageServer, time.Now()); err == nil {
+		t.Error("a CA certificate was accepted")
+	}
+}
+
+func TestService_internalIssuer(t *testing.T) {
+	f := newOrderFixture(t)
+	issuer := &domain.Issuer{Name: "ca", Type: domain.IssuerBuiltin, Config: []byte(`{}`)}
+	f.must(f.st.CreateIssuer(t.Context(), issuer))
+	lifetime := 86400 // the CA below gives a day
+	profile := &domain.Profile{Name: "p", Usage: domain.UsageClient, NamePatterns: []string{"**"}, KeyType: "ec384", LifetimeSeconds: &lifetime}
+	f.must(f.st.CreateProfile(t.Context(), profile))
+	f.edit(func(c *domain.Certificate) {
+		c.ProviderKind, c.ACMEProvider, c.IssuerID, c.ProfileID = domain.ProviderKindInternal, "", &issuer.ID, &profile.ID
+	})
+	c := certtest.Server(t, nil, "acmesvc.test", certtest.Valid(0, 1), certtest.Change(func(c *x509.Certificate) { c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth} }))
+	f.log.issued = &port.IssuedCertificate{CertificatePEM: c.PEM(), PrivateKeyPEM: c.KeyPEM(t)}
+	j, err := f.svc.Enqueue(t.Context(), domain.DefaultTenant, f.id, domain.JobCertIssue)
+	f.must(err)
+	f.must(f.svc.JobHandlers(time.Hour)[j.Kind](t.Context(), j))
+	if o := f.log.orders[0]; o.Issuer == nil || o.Usage != domain.UsageClient || o.Lifetime != 24*time.Hour || o.KeyType != "ec384" {
+		t.Errorf("order %+v", o)
+	}
+	if v := f.latest(); v.ProviderKind != domain.ProviderKindInternal || v.ACMEProvider != "" || v.CustomACMEURL != "" {
+		t.Errorf("the version claims to be from ACME: %+v", v)
+	}
+	// It is valid for a day, so a renewal is due after two thirds of it.
+	start := f.svc.now()
+	f.svc.Clock = fixedClock{t: start.Add(7 * time.Hour)}
+	f.must(f.svc.RenewACMEIfDue(t.Context(), domain.DefaultTenant, f.id, 30*24*time.Hour))
+	if len(f.log.orders) != 1 {
+		t.Error("renewed too early")
+	}
+	f.svc.Clock = fixedClock{t: start.Add(17 * time.Hour)}
+	f.must(f.svc.RenewACMEIfDue(t.Context(), domain.DefaultTenant, f.id, 30*24*time.Hour))
+	if len(f.log.orders) != 2 {
+		t.Error("not renewed in time")
 	}
 }
 
@@ -376,5 +440,137 @@ func TestService_retryDelayFollowsExpiry(t *testing.T) {
 	}
 	if next := f.cert().RenewalNextAttemptAt; next == nil || next.Sub(now) > 16*time.Minute {
 		t.Errorf("an hour before expiry, the next attempt is at %v, now %v", next, now)
+	}
+}
+
+func (f *orderFixture) revoke(reason domain.RevocationReason) {
+	f.Helper()
+	f.must(f.st.MarkVersionRevoked(f.Context(), f.latest().Fingerprint, reason, f.svc.now()))
+	if s := f.cert().Status; s != domain.StatusRevoked {
+		f.Fatalf("status %s", s)
+	}
+}
+
+func (f *orderFixture) refused(err error) {
+	f.Helper()
+	var invalid domain.InvalidError
+	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "revoked") {
+		f.Errorf("got %v, want an invalid error about the revocation", err)
+	}
+}
+
+// Nothing that happens by itself replaces a revoked certificate.
+func TestService_revokedStaysRevoked(t *testing.T) {
+	f := newOrderFixture(t)
+	ctx, tenant := t.Context(), domain.DefaultTenant
+	f.must(f.svc.IssueACME(ctx, tenant, f.id))
+	first := f.latest().ID
+	queued, err := f.svc.Enqueue(ctx, tenant, f.id, domain.JobCertRenew)
+	f.must(err)
+	f.revoke(domain.RevokedSuperseded)
+	if list, err := f.st.ListJobs(ctx, f.id); err != nil || len(list) != 0 {
+		t.Errorf("still waiting: %+v %v", list, err)
+	}
+
+	// A worker that took the job just before, or decided from an old list.
+	f.refused(f.svc.JobHandlers(time.Hour)[queued.Kind](ctx, queued))
+	f.must(f.svc.RenewACMEIfDue(ctx, tenant, f.id, 10*365*24*time.Hour))
+	f.refused(f.svc.RenewLater(ctx, tenant, f.id, f.svc.now()))
+	_, err = f.svc.Enqueue(ctx, tenant, f.id, domain.JobCertRenew)
+	f.refused(err)
+	if len(f.log.orders) != 1 || f.latest().ID != first || f.cert().Status != domain.StatusRevoked {
+		t.Errorf("%d orders, status %s", len(f.log.orders), f.cert().Status)
+	}
+
+	// A person can end it, by issuing or replacing.
+	for _, start := range []func() (*domain.Job, error){
+		func() (*domain.Job, error) { return f.svc.Enqueue(ctx, tenant, f.id, domain.JobCertIssue) },
+		func() (*domain.Job, error) { return f.svc.Replace(ctx, tenant, f.id) },
+	} {
+		before := f.latest().ID
+		j, err := start()
+		f.must(err)
+		if s := f.cert().Status; s != domain.StatusPending {
+			t.Errorf("status %s", s)
+		}
+		f.must(f.svc.JobHandlers(time.Hour)[j.Kind](ctx, j))
+		if f.latest().ID == before || f.cert().Status != domain.StatusIssued {
+			t.Errorf("not issued again: %s", f.cert().Status)
+		}
+		f.revoke(domain.RevokedSuperseded)
+	}
+}
+
+// What a CA signs while the certificate is revoked reaches nobody.
+func TestService_revokedDuringARenewal(t *testing.T) {
+	f := newOrderFixture(t)
+	ctx, tenant := t.Context(), domain.DefaultTenant
+	f.must(f.svc.IssueACME(ctx, tenant, f.id))
+	first, told := f.latest().ID, len(f.told)
+	j, err := f.svc.Enqueue(ctx, tenant, f.id, domain.JobCertRenew)
+	f.must(err)
+	claimed, err := f.st.ClaimJob(ctx, port.JobClaim{LockedBy: "w", Now: time.Now().Add(time.Second), Until: time.Now().Add(time.Hour)})
+	if err != nil || claimed == nil || claimed.ID != j.ID {
+		t.Fatal(claimed, err)
+	}
+	f.svc.Issuer = func(ctx context.Context, o Order) (port.Issuer, error) {
+		f.revoke(domain.RevokedSuperseded)
+		// Not even a request for a replacement keeps it, as that would need a new order.
+		if _, err := f.svc.Replace(ctx, tenant, f.id); !errors.Is(err, ErrInProgress) {
+			t.Errorf("replaced meanwhile: %v", err)
+		}
+		return f.log.build(ctx, o)
+	}
+	f.refused(f.svc.JobHandlers(time.Hour)[j.Kind](ctx, j))
+	if f.latest().ID != first || len(f.told) != told || f.cert().Status != domain.StatusRevoked {
+		t.Errorf("status %s, told %d times", f.cert().Status, len(f.told)-told)
+	}
+}
+
+func TestService_compromisedKeyIsNotUsedAgain(t *testing.T) {
+	f := newOrderFixture(t)
+	ctx, tenant := t.Context(), domain.DefaultTenant
+	profile := &domain.Profile{Name: "p", NamePatterns: []string{"**"}, KeyType: "ec256", ReuseKey: true}
+	f.must(f.st.CreateProfile(ctx, profile))
+	f.edit(func(c *domain.Certificate) { c.ProfileID = &profile.ID })
+	f.must(f.svc.IssueACME(ctx, tenant, f.id))
+	f.revoke(domain.RevokedKeyCompromise)
+	if !f.cert().KeyExposed {
+		t.Error("the key is not marked as exposed")
+	}
+	_, err := f.svc.Replace(ctx, tenant, f.id)
+	f.must(err)
+	f.edit(func(c *domain.Certificate) { c.KeyExposed = false }) // the record of the key counts more
+	// The CA answers with the same key again.
+	if err := f.svc.RenewACME(ctx, tenant, f.id); !errors.Is(err, port.ErrCompromisedKey) {
+		t.Errorf("stored a certificate for a key that others have: %v", err)
+	}
+	if o := f.log.orders[len(f.log.orders)-1]; o.Key != nil {
+		t.Error("ordered with the old key")
+	}
+}
+
+// A certificate for names that were changed meanwhile is not stored, and the next attempt orders the new ones.
+func TestService_namesChangedDuringARenewal(t *testing.T) {
+	f := newOrderFixture(t)
+	ctx, tenant := t.Context(), domain.DefaultTenant
+	f.must(f.svc.IssueACME(ctx, tenant, f.id))
+	first, told, names := f.latest().ID, len(f.told), f.cert().Domains
+	f.svc.Issuer = func(ctx context.Context, o Order) (port.Issuer, error) {
+		f.edit(func(c *domain.Certificate) { c.Domains = append([]string{"new.test"}, names...) })
+		return f.log.build(ctx, o)
+	}
+	err := f.svc.RenewACME(ctx, tenant, f.id)
+	var final domain.InvalidError
+	if !errors.Is(err, port.ErrChanged) || errors.As(err, &final) {
+		t.Errorf("got %v, want an error after which the job is tried again", err)
+	}
+	if f.latest().ID != first || len(f.told) != told {
+		t.Error("stored a version for the old names")
+	}
+	f.svc.Issuer = f.log.build
+	_ = f.svc.RenewACME(ctx, tenant, f.id)
+	if o := f.log.orders[len(f.log.orders)-1]; o.Certificate.Domains[0] != "new.test" {
+		t.Errorf("ordered %v", o.Certificate.Domains)
 	}
 }

@@ -100,6 +100,11 @@ whichever is shorter.
 
 The dns-01 challenge needs a DNS zone in Route 53: see [docs/route53.md](docs/route53.md).
 
+cert-herder can be a CA itself, for internal names and client certificates: see [docs/internal-ca.md](docs/internal-ca.md).
+It can also have them signed by the PKI secrets engine of HashiCorp Vault or OpenBao: see [docs/vault.md](docs/vault.md).
+
+Client certificates for Icinga, Datadog and New Relic checks: see [docs/monitoring-checks.md](docs/monitoring-checks.md).
+
 Consumers restrict who gets which names.
 
 ## Settings
@@ -117,7 +122,7 @@ Consumers restrict who gets which names.
 | `CERT_HERDER_LDAP_USER_FILTER` | `(uid=%s)` | Finds the user by name |
 | `CERT_HERDER_DEV_MODE` | `false` | Permits no master key, no login and unencrypted LDAP |
 | `CERT_HERDER_LISTEN` | `:8080` | Listen address |
-| `CERT_HERDER_PUBLIC_URL` | `http://127.0.0.1:8080` | External address |
+| `CERT_HERDER_PUBLIC_URL` | `http://127.0.0.1:8080` | External address. Also in the certificates of the [built-in CA](docs/internal-ca.md#revocation), for CRLs |
 | `CERT_HERDER_TRUSTED_PROXIES` | none | Reverse proxies that name the client in `X-Forwarded-For`: addresses or networks, separated by commas |
 | `CERT_HERDER_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
 | `CERT_HERDER_DATABASE_URL` | local SQLite file | Database connection |

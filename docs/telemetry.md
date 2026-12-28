@@ -60,13 +60,19 @@ These are read from the database, at most every 10 seconds, and **every replica 
 | Metric | Labels | Meaning |
 |---|---|---|
 | `cert_herder_certificates` | `provider_kind`, `status`, `acme_provider`, `challenge_type` | Certificates |
-| `cert_herder_certificates_by_expiry` | `expires_in`, `renewal` | Current versions by time left: `expired`, `0-1d`, `1-7d`, `7-14d`, `14-30d`, `30-90d`, `90d+`. Empty ranges are missing. `renewal` is `automatic` if the service will renew it, otherwise `manual` |
+| `cert_herder_certificates_by_expiry` | `expires_in`, `renewal` | Current versions by time left: `expired`, `0-1d`, `1-7d`, `7-14d`, `14-30d`, `30-90d`, `90d+`. Empty ranges are missing. `renewal` is `automatic` if the service will renew it, otherwise `manual`, such as for a version signed for a CSR |
+| `cert_herder_certificates_uncollected` | | Certificates whose current version has a key that nobody has downloaded and no destination has received, although an older version was [collected](monitoring-checks.md#renewed-but-not-collected) |
+| `cert_herder_uncollected_min_remaining_seconds` | | Time until the first of those older versions expires; negative once it has. Missing without any |
 | `cert_herder_next_expiry_timestamp_seconds` | `renewal` | When the next certificate that is still valid expires |
 | `cert_herder_acme_in_renewal_window` | | Due for renewal and not being renewed now |
+| `cert_herder_revocations_pending` | | Versions that were to be revoked, but [whose CA has not confirmed it](internal-ca.md#revocation), without expired ones. Programs still accept them |
 | `cert_herder_jobs` | `kind`, `state` | Stored jobs |
 | `cert_herder_jobs_due` | `kind` | Could run, but were not started yet. Includes deliveries that wait for a server that is down |
 | `cert_herder_jobs_oldest_due_age_seconds` | `kind` | How long the oldest of these has waited; 0 without any |
 | `cert_herder_deliveries` | `state` | Current versions at their destinations |
+| `cert_herder_ca_expiry_timestamp_seconds` | `authority_id`, `role`, `state` | When a CA of a [built-in issuer](internal-ca.md) expires. `role` is `issuing` or `root` |
+| `cert_herder_ca_certificates_signed` | the same | Certificates that it signed, including expired ones |
+| `cert_herder_ca_crl_expiry_timestamp_seconds` | the same | When its latest CRL expires. Missing if the CA expired or its key was deleted |
 
 These count what one process did since it started. Use `sum` over replicas. Each of the durations is a
 histogram, with `_count`, `_sum` and `_bucket`.
@@ -74,7 +80,7 @@ histogram, with `_count`, `_sum` and `_bucket`.
 | Metric | Labels | Meaning |
 |---|---|---|
 | `cert_herder_job_duration_seconds` | `kind`, `result` | Attempts of jobs: `done`, `postponed`, `retry` or `failed` for good |
-| `cert_herder_issuance_duration_seconds` | `kind`, `challenge`, `result` | Orders at a CA: `issue` or `renew`; `issued` or `failed` |
+| `cert_herder_issuance_duration_seconds` | `kind`, `challenge`, `result` | Orders at a CA: `issue` or `renew`; `issued` or `failed`. `challenge` is `none` for an internal CA |
 | `cert_herder_delivery_duration_seconds` | `target`, `operation`, `result` | `deliver`: `written`, `unchanged`, `rejected` or `error`; `inspect`: `read`, `rejected` or `error` |
 | `cert_herder_destination_login_refusals_total` | `target` | Logins that a destination refused |
 | `cert_herder_imports_total` | `action` | Certificates in imports (`created`, `new_version`, `present`, `skipped`) and single uploads (`uploaded`); not dry runs |
@@ -86,8 +92,8 @@ Over OTLP the names have dots and no unit, such as `cert_herder.job.duration`.
 ### Suggested alerts
 
 [alerts.yaml](alerts.yaml) has rules for Prometheus: certificates that were not renewed or that somebody must
-replace, failing orders, jobs that failed for good, a stuck queue, refused logins, deliveries that do not
-succeed, and missing numbers. `promtool test rules docs/alerts_test.yaml` tests them.
+replace, renewed certificates that nobody has collected, failing orders, jobs that failed for good, a stuck queue, refused logins, deliveries that do not
+succeed, revocations that a CA does not confirm, CAs that expire soon, CRLs that are not renewed, and missing numbers. `promtool test rules docs/alerts_test.yaml` tests them.
 
 Certificates that live only for a few days are always in the first ranges; leave these out of the first rule if
 you have any. An expired certificate that is no longer used alerts until it is deleted from cert-herder.
@@ -105,6 +111,7 @@ own trace, linked to the request that asked for it.
 |---|---|
 | `GET /api/v1/certificates/{id}` and so on | A request, by route. The path and query are not recorded |
 | `job cert.renew` and so on | An attempt of a job |
+| `ca.issue`, `ca.renew` | Obtaining a certificate from an internal CA |
 | `acme.issue`, `acme.renew` | Obtaining a certificate, with the steps `acme.account`, `acme.order`, `acme.challenge` (one per name), `acme.finalize` |
 | `dns.present`, `dns.clean_up` | Changing TXT records; `dns.wait_in_sync` waits for Route 53 and `dns.wait_public` for public DNS |
 | `delivery.deliver`, `delivery.inspect` | One destination |

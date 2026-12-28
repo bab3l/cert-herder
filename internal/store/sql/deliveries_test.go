@@ -276,7 +276,7 @@ func checkLoginAttempts(t *testing.T, s testStore) {
 		must(err)
 		return all
 	}
-	must(s.LoginRefused(ctx, got[0].ID, "no"))
+	must(s.LoginRefused(ctx, got[0].ID, "no", now))
 	must(s.LoginEnded(ctx, got[1], false))
 	must(s.LoginEnded(ctx, got[2], false))
 	other := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: "b", At: now}
@@ -284,7 +284,7 @@ func checkLoginAttempts(t *testing.T, s testStore) {
 	if n := len(list()); n != 3 {
 		t.Fatalf("%d attempts", n)
 	}
-	other.At = now.Add(time.Second)
+	other.At = now.Add(loginClocks)
 	other2 := *other
 	must(s.LoginEnded(ctx, other, true))
 	for _, a := range list() {
@@ -314,6 +314,31 @@ func checkLoginAttempts(t *testing.T, s testStore) {
 			}
 		}
 		must(s.LoginEnded(ctx, recent, false))
+	}
+	// A refusal recorded since the login began may have come after it, so it still counts.
+	for _, credential := range []string{"a", "b"} {
+		at := now.Add(150 * time.Minute)
+		works := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: "a", At: at}
+		before := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: credential, At: at.Add(-loginClocks)}
+		during := &domain.LoginAttempt{Role: role, DestinationID: uuid.New(), Credential: credential, At: at.Add(-loginClocks)}
+		for _, a := range []*domain.LoginAttempt{works, before, during} {
+			must(s.ReserveLogin(ctx, a, func([]domain.LoginAttempt) error { return nil }))
+		}
+		must(s.LoginRefused(ctx, before.ID, "no", before.At))
+		must(s.LoginRefused(ctx, during.ID, "no", at.Add(time.Second)))
+		must(s.LoginEnded(ctx, works, true))
+		counted := 0
+		for _, a := range list() {
+			if a.ID == during.ID && !a.Forgiven && (a.Credential == "") == (credential == "a") {
+				counted++
+			} else if a.ID == before.ID && !a.Forgiven {
+				t.Errorf("%s: still counts: %+v", credential, a)
+			}
+		}
+		if counted != 1 {
+			t.Errorf("%s: a refusal during the login was forgiven", credential)
+		}
+		must(s.LoginEnded(ctx, during, false))
 	}
 	// Old ones go.
 	must(s.ReserveLogin(ctx, &domain.LoginAttempt{Role: uuid.New(), Credential: "a", At: now.Add(27 * time.Hour)}, limit))
@@ -354,7 +379,7 @@ func checkHeldDeliveries(t *testing.T, s testStore) {
 	login := func(d *domain.Destination, at time.Time) *domain.Job {
 		return &domain.Job{Kind: domain.JobDestinationLogin, SubjectID: d.ID, MaxAttempts: 9, RunAt: at, Baseline: fmt.Sprint(d.Revision)}
 	}
-	must(s.EnqueueJob(ctx, login(dead, now)))
+	must(s.EnqueueJob(ctx, login(dead, now.Add(-time.Second)))) // before the deliveries that an update wakes
 	must(s.EnqueueJob(ctx, login(refused, now.Add(time.Hour))))
 	held := []port.HeldDestination{{ID: dead.ID, Revision: dead.Revision}, {ID: busy.ID, Revision: busy.Revision}}
 	later := now.Add(time.Second)
@@ -376,9 +401,9 @@ func checkHeldDeliveries(t *testing.T, s testStore) {
 		t.Fatalf("got %+v, want the login", j)
 	}
 	want(dead)
-	must(s.UpdateDestination(ctx, refused))
 	want(dead)
 	want(dead)
+	must(s.UpdateDestination(ctx, refused)) // not before, as both could get the same time
 	want(refused)
 	want(refused)
 	want(refused)

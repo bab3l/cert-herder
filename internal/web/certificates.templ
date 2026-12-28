@@ -68,6 +68,8 @@ templ certificateDetails(v certificateView) {
 				<div class="actions">
 					if v.manual() {
 						<a class="button primary" href={ templ.SafeURL(v.certificate.path() + "/upload") }>Upload new version</a>
+					} else if v.revokedStatus() {
+						<a class="button primary" href={ templ.SafeURL(v.certificate.path() + "/issue") }>Issue again</a>
 					} else {
 						<form method="post" action={ templ.SafeURL(v.certificate.path() + "/issue") }>
 							<button class="primary" type="submit">{ v.issueText() }</button>
@@ -95,6 +97,7 @@ templ certificateDetails(v certificateView) {
 				</ul>
 			}
 		</section>
+		@revocationResult(v)
 		<div class="columns">
 			<div>
 				<section id="current" aria-labelledby="current-h">
@@ -102,6 +105,9 @@ templ certificateDetails(v certificateView) {
 					@currentVersion(v)
 				</section>
 				@signingRequest(v)
+				if v.internal() && v.maySign {
+					<p><a href={ templ.SafeURL(v.certificate.path() + "/sign-csr") }>Sign a request (CSR) from a device that has its own key</a></p>
+				}
 			</div>
 			<section aria-labelledby="settings-h">
 				<h2 id="settings-h">Settings</h2>
@@ -122,7 +128,7 @@ templ certificateDetails(v certificateView) {
 							{ v.issuerName() }
 						}
 					</dd>
-					if !v.manual() {
+					if !v.manual() && !v.internal() {
 						<dt>Proof of ownership</dt>
 						<dd>{ showProof([]string{v.ChallengeType}) }</dd>
 					}
@@ -158,6 +164,16 @@ templ currentVersion(v certificateView) {
 			<p>Nothing was issued yet.</p>
 		}
 	} else {
+		if v.current.RevocationPending {
+			<p class="notice bad">
+				<strong>The revocation is not finished.</strong> The CA has not confirmed it, so programs still accept this version. This is retried automatically. You can also repeat it by hand; that is safe.
+			</p>
+		}
+		if v.current.RevokedAt != nil {
+			<p class="notice bad">
+				<strong>This version is revoked</strong> since { formatTime(*v.current.RevokedAt) }: { reasonText(v.current.RevocationReason) }. It must not be used any more. You can still download it.
+			</p>
+		}
 		<dl>
 			<dt>Issued by</dt>
 			<dd>{ v.current.Issuer }</dd>
@@ -180,6 +196,16 @@ templ currentVersion(v certificateView) {
 					<span class="hint">cert-herder does not have the private key</span>
 				}
 			</dd>
+			if v.current.HasPrivateKey {
+				<dt>Collected</dt>
+				<dd>
+					if v.health.CollectedAt != nil {
+						@momentAnd(*v.health.CollectedAt, v.now)
+					} else {
+						Nobody has downloaded its key yet, and it was not delivered to a destination
+					}
+				</dd>
+			}
 			<dt>Serial number</dt>
 			<dd><code>{ v.current.Serial }</code></dd>
 			<dt>SHA-256 fingerprint</dt>
@@ -187,6 +213,17 @@ templ currentVersion(v certificateView) {
 		</dl>
 		<h3>Download</h3>
 		@downloads(v, v.current.version)
+		if v.revocable(v.current.version) {
+			<p>
+				<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + v.current.ID + "/revoke") }>
+					if v.current.RevocationPending {
+						Repeat the revocation
+					} else {
+						Revoke this version
+					}
+				</a>
+			</p>
+		}
 	}
 }
 
@@ -212,6 +249,9 @@ templ signingRequest(v certificateView) {
 }
 
 templ downloads(v certificateView, of version) {
+	if of.RevokedAt != nil || of.RevocationPending {
+		<p class="error">Revoked: do not install these files.</p>
+	}
 	<ul class="links">
 		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=full") } download>Certificate with chain</a></li>
 		<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/download?part=certificate") } download>Certificate only</a></li>
@@ -220,6 +260,8 @@ templ downloads(v certificateView, of version) {
 		}
 		if of.HasPrivateKey && v.mayReadK {
 			<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/private-key") }>Private key</a></li>
+			<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/bundle") }>PEM bundle with key</a></li>
+			<li><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + of.ID + "/pfx") }>PFX file</a></li>
 		}
 	</ul>
 }
@@ -371,6 +413,21 @@ templ history(v certificateView) {
 							if i == 0 {
 								<span class="hint">current</span>
 							}
+							if n.RevokedAt != nil {
+								@badge(bad, "Revoked")
+								<span class="hint">{ formatTime(*n.RevokedAt) }: { reasonText(n.RevocationReason) }</span>
+								if v.compromisable(n) {
+									{ " " }
+									<a class="hint" href={ templ.SafeURL(v.certificate.path() + "/versions/" + n.ID + "/revoke") } aria-label={ "Report the key of version " + strconv.FormatInt(n.Sequence, 10) + " as stolen" }>Was its key stolen?</a>
+								}
+							} else if n.RevocationPending {
+								@badge(bad, "Revocation not confirmed")
+								if v.revocable(n) {
+									<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + n.ID + "/revoke") } aria-label={ "Repeat the revocation of version " + strconv.FormatInt(n.Sequence, 10) }>Repeat</a>
+								}
+							} else if v.revocable(n) {
+								<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + n.ID + "/revoke") } aria-label={ "Revoke version " + strconv.FormatInt(n.Sequence, 10) }>Revoke</a>
+							}
 						</td>
 						<td role="cell" data-label="Valid from">
 							@moment(n.NotBefore)
@@ -417,9 +474,16 @@ templ certificateEditor(v certificateForm) {
 				<label for="source">Issuer</label>
 				<select id="source" name="source" required aria-describedby="source-h">
 					<option value="">Choose one</option>
-					if len(v.issuers) > 0 {
+					if list := v.issuersThat(true); len(list) > 0 {
+						<optgroup label="Your own CAs">
+							for _, i := range list {
+								<option data-internal value={ sourceIssuer + i.text("id") } selected?={ v.has("source", sourceIssuer+i.text("id")) }>{ i.text("name") }</option>
+							}
+						</optgroup>
+					}
+					if list := v.issuersThat(false); len(list) > 0 {
 						<optgroup label="Your issuers">
-							for _, i := range v.issuers {
+							for _, i := range list {
 								<option value={ sourceIssuer + i.text("id") } selected?={ v.has("source", sourceIssuer+i.text("id")) }>{ i.text("name") }</option>
 							}
 						</optgroup>
@@ -436,10 +500,13 @@ templ certificateEditor(v certificateForm) {
 						<option value={ sourceManual } selected?={ v.has("source", sourceManual) }>I request it from a CA myself</option>
 					</optgroup>
 				</select>
-				<p class="hint" id="source-h">The first two groups issue and renew by themselves. By hand, you upload each new version.</p>
+				<p class="hint" id="source-h">All but “By hand” issue and renew by themselves. By hand, you upload each new version.</p>
 			</div>
-			<fieldset>
+			<fieldset class="proof">
 				<legend>Proof that you own the domains</legend>
+				if len(v.issuersThat(true)) > 0 {
+					<p class="hint">Only for public CAs. Your own CAs need no proof, so this is not used with them.</p>
+				}
 				<label class="box"><input type="radio" name="challenge_type" value="dns-01" checked?={ !v.has("challenge_type", "http-01") }/> DNS record (dns-01)</label>
 				<p class="hint">Needs a <a href="/web/dns-zones">DNS zone</a> that contains the names. The only way for names with *.</p>
 				<label class="box"><input type="radio" name="challenge_type" value="http-01" checked?={ v.has("challenge_type", "http-01") }/> File on the web server (http-01)</label>

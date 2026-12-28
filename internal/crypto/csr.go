@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -21,55 +22,49 @@ func GenerateCSR(cert *domain.Certificate, keyType string) (csrPEM, keyPEM []byt
 	if len(cert.Domains) == 0 {
 		return nil, nil, fmt.Errorf("at least one domain is required")
 	}
-	keyType = strings.ToLower(strings.TrimSpace(keyType))
-	if keyType == "" {
-		keyType = "ec256"
-	}
-
-	var priv any
-	switch keyType {
-	case "ec256":
-		k, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if e != nil {
-			return nil, nil, e
-		}
-		priv = k
-		keyPEM, err = marshalECPrivateKey(k)
-	case "ec384":
-		k, e := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-		if e != nil {
-			return nil, nil, e
-		}
-		priv = k
-		keyPEM, err = marshalECPrivateKey(k)
-	case "rsa2048":
-		k, e := rsa.GenerateKey(rand.Reader, 2048)
-		if e != nil {
-			return nil, nil, e
-		}
-		priv = k
-		keyPEM = marshalRSAPrivateKey(k)
-	default:
-		return nil, nil, fmt.Errorf("unsupported key type %q", keyType)
-	}
+	priv, keyPEM, err := GenerateKey(keyType)
 	if err != nil {
 		return nil, nil, err
 	}
+	csrPEM, err = createCSR(cert.Domains, priv)
+	return csrPEM, keyPEM, err
+}
 
+// CSRForKey builds a PEM CSR for the given names with an existing PEM private key.
+func CSRForKey(names []string, keyPEM []byte) ([]byte, error) {
+	if len(names) == 0 {
+		return nil, fmt.Errorf("at least one name is required")
+	}
+	key, err := ParsePrivateKey(keyPEM)
+	if err != nil {
+		return nil, err
+	}
+	return createCSR(names, key)
+}
+
+// maxCommonName is the most characters that X.520 permits.
+const maxCommonName = 64
+
+// CommonName returns the first name if it can be a certificate's common name, or "".
+func CommonName(names []string) string {
+	if len(names[0]) > maxCommonName {
+		return ""
+	}
+	return names[0]
+}
+
+func createCSR(names []string, key crypto.Signer) ([]byte, error) {
 	tpl := &x509.CertificateRequest{
-		Subject: pkix.Name{
-			CommonName: cert.Domains[0],
-		},
-		DNSNames:    slices.DeleteFunc(slices.Clone(cert.Domains), func(d string) bool { return net.ParseIP(d) != nil }),
-		IPAddresses: parseIPs(cert.Domains),
+		Subject:     pkix.Name{CommonName: CommonName(names)},
+		DNSNames:    slices.DeleteFunc(slices.Clone(names), func(d string) bool { return net.ParseIP(d) != nil }),
+		IPAddresses: parseIPs(names),
 	}
 
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, tpl, priv)
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, tpl, key)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	csrPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
-	return csrPEM, keyPEM, nil
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}), nil
 }
 
 func parseIPs(domains []string) []net.IP {
@@ -80,4 +75,30 @@ func parseIPs(domains []string) []net.IP {
 		}
 	}
 	return ips
+}
+
+// GenerateKey makes a private key of the type ec256, which is also the default, ec384 or rsa2048.
+func GenerateKey(keyType string) (key crypto.Signer, keyPEM []byte, err error) {
+	switch strings.ToLower(strings.TrimSpace(keyType)) {
+	case "", "ec256":
+		return ecKey(elliptic.P256())
+	case "ec384":
+		return ecKey(elliptic.P384())
+	case "rsa2048":
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return nil, nil, err
+		}
+		return k, marshalRSAPrivateKey(k), nil
+	}
+	return nil, nil, fmt.Errorf("unsupported key type %q", keyType)
+}
+
+func ecKey(curve elliptic.Curve) (crypto.Signer, []byte, error) {
+	k, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyPEM, err := marshalECPrivateKey(k)
+	return k, keyPEM, err
 }

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -11,28 +12,46 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 )
 
+// pfxIterations is far more than the 2048 of the library, but .NET refuses files with more than 300,000 for one key
+// or 600,000 in total, and each file has three.
+const pfxIterations = 100_000
+
+// EncodePFX builds a password-protected PKCS#12 file of the key, the certificate and its chain. The legacy
+// encoding is for old Windows and Java versions and protects the content only weakly.
+func EncodePFX(certPEM, chainPEM, keyPEM []byte, password string, legacy bool) ([]byte, error) {
+	encoder := pkcs12.Modern
+	if legacy {
+		encoder = pkcs12.LegacyDES
+	}
+	return encodePFX(encoder.WithIterations(pfxIterations), certPEM, chainPEM, keyPEM, password)
+}
+
 // PEMToPFXBase64 builds a password-protected PKCS#12 bundle as base64 text.
 func PEMToPFXBase64(certPEM, chainPEM, keyPEM []byte, password string) (string, error) {
-	cert, err := parseCertPEM(certPEM)
+	pfxBytes, err := encodePFX(pkcs12.Legacy, certPEM, chainPEM, keyPEM, password)
 	if err != nil {
 		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(pfxBytes), nil
+}
+
+func encodePFX(encoder *pkcs12.Encoder, certPEM, chainPEM, keyPEM []byte, password string) ([]byte, error) {
+	cert, err := parseCertPEM(certPEM)
+	if err != nil {
+		return nil, err
 	}
 	var chain []*x509.Certificate
 	if len(chainPEM) > 0 {
 		chain, err = parseCertsPEM(chainPEM)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	key, err := parseAnyPrivateKey(keyPEM)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	pfxBytes, err := pkcs12.Legacy.Encode(key, cert, chain, password)
-	if err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(pfxBytes), nil
+	return encoder.Encode(key, cert, chain, password)
 }
 
 func parseCertPEM(b []byte) (*x509.Certificate, error) {
@@ -79,7 +98,7 @@ func parseAnyPrivateKey(b []byte) (any, error) {
 			return nil, err
 		}
 		switch kk := k.(type) {
-		case *rsa.PrivateKey, *ecdsa.PrivateKey:
+		case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey:
 			return kk, nil
 		default:
 			return nil, fmt.Errorf("unsupported private key type %T", k)

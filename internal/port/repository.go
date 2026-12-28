@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,11 +18,17 @@ var (
 	ErrExists = errors.New("already exists")
 	// ErrInUse means other objects still depend on the one being deleted or changed.
 	ErrInUse = errors.New("still in use")
+	// ErrNeedsForce is an [ErrInUse] that force overrides.
+	ErrNeedsForce = fmt.Errorf("%w", ErrInUse)
 	// ErrChanged means an object was changed or deleted after it was read, so an update based on the
 	// old state was refused.
 	ErrChanged = errors.New("changed by someone else in the meantime; read it again and retry")
 	// ErrBadReference means an object refers to one that the tenant does not have.
 	ErrBadReference = errors.New("refers to an object that does not exist")
+	// ErrRevoked means the certificate was revoked, and nobody has asked for a new one since.
+	ErrRevoked = errors.New("the certificate is revoked")
+	// ErrCompromisedKey means others may have the private key.
+	ErrCompromisedKey = errors.New("others may have this private key; make a new one")
 	// ErrInvalidCredential means the key is malformed, unknown, expired or revoked.
 	ErrInvalidCredential = errors.New("invalid API key")
 )
@@ -39,6 +46,8 @@ type Stores interface {
 // the ID, times and revision. Update methods return [ErrChanged] unless the object still has the
 // revision given.
 type TenantStore interface {
+	// TenantID says which tenant the store is for.
+	TenantID() domain.TenantID
 	CertificateRepository
 	JobQueue
 	ACMEAccountRepository
@@ -47,8 +56,22 @@ type TenantStore interface {
 	CredentialRepository
 	InventoryRepository
 	DeliveryRepository
+	CARepository
 	// HTTP01Tokens returns the token store to give to this tenant's issuers.
 	HTTP01Tokens() HTTP01TokenStore
+}
+
+// RevocationRequest names a certificate's version, or a certificate that a built-in CA signed.
+type RevocationRequest struct {
+	CertificateID uuid.UUID
+	VersionID     *uuid.UUID                // nil for the newest
+	Issued        *domain.IssuedCertificate // in place of the two above
+	Reason        domain.RevocationReason
+	At            time.Time
+	RequestedBy   string // for the jobs that repeat it
+	// Check may refuse, before anything has changed. sameKey is whether the newest version is revoked too. It must
+	// not use the store. It is not called for Issued.
+	Check func(version, newest *domain.CertificateVersion, sameKey bool) error
 }
 
 // CertificateRepository persists certificates and their versions.
@@ -61,11 +84,15 @@ type CertificateRepository interface {
 	// DeleteCertificate also deletes versions, keys, deliveries and waiting jobs. It returns
 	// [ErrJobRunning] while a job is working on the certificate.
 	DeleteCertificate(ctx context.Context, id uuid.UUID) error
+	// SetStatus returns [ErrRevoked] instead of ending the status revoked.
 	SetStatus(ctx context.Context, id uuid.UUID, status domain.CertificateStatus) error
 	CertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
 	// CertificateOverviews returns all certificates by name, or only the one with the given ID.
 	CertificateOverviews(ctx context.Context, id *uuid.UUID) ([]domain.CertificateOverview, error)
 
+	// InsertCertificateVersion also sets the status issued. It returns [ErrRevoked] if the certificate is revoked,
+	// unless v says to reopen it, or if a built-in CA revoked the new one already, [ErrCompromisedKey] for a key
+	// that KeyCompromised reports, and [ErrChanged] if the certificate's names are not the ordered ones any more.
 	InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error
 	// ListVersions returns the newest first.
 	ListVersions(ctx context.Context, certificateID uuid.UUID) ([]domain.CertificateVersion, error)
@@ -73,6 +100,25 @@ type CertificateRepository interface {
 	GetLatestVersion(ctx context.Context, certificateID uuid.UUID) (*domain.CertificateVersion, error)
 	// GetVersionKey decrypts a version's private key. It returns nil if there is none.
 	GetVersionKey(ctx context.Context, certificateID, versionID uuid.UUID) ([]byte, error)
+	// StartRevocation decides in one step what to revoke, before any CA is told: it marks the versions as pending,
+	// records the key after key_compromise, and gives certificates whose newest version is concerned the status
+	// revoked, without their waiting jobs. Versions that are stored before are in the result, and later ones are
+	// refused by InsertCertificateVersion. It also queues a [domain.JobCertRevoke] for each version to revoke, for the
+	// case that whoever asked cannot tell the CA; MarkVersionRevoked deletes it. It returns [ErrNotFound], or [ErrNotSupported] if no CA can be told.
+	StartRevocation(ctx context.Context, r RevocationRequest) (*domain.Revocation, error)
+	// PendingRevocation returns a version whose CA has not confirmed that it is revoked, or nil if there is none.
+	PendingRevocation(ctx context.Context, versionID uuid.UUID) (*domain.CertificateVersion, error)
+	// MarkVersionRevoked is for versions whose CA was told to revoke them. [CARepository.RevokeIssued] does it too.
+	// A certificate whose newest version this is gets the status revoked, and its waiting jobs are deleted. After
+	// key_compromise the key counts as exposed for all certificates. The time and reason of a version that was
+	// marked before stay.
+	MarkVersionRevoked(ctx context.Context, fingerprint string, reason domain.RevocationReason, at time.Time) error
+	// KeyCompromised reports whether a certificate with the key was revoked for key_compromise.
+	KeyCompromised(ctx context.Context, publicKeyHash string) (bool, error)
+	// RecordKeyRead remembers that the key of a version was given out.
+	RecordKeyRead(ctx context.Context, certificateID, versionID uuid.UUID, at time.Time) error
+	// Collections returns that of each certificate with a version, or only of the one with the given ID.
+	Collections(ctx context.Context, id *uuid.UUID) (map[uuid.UUID]domain.Collection, error)
 	// SetVersionRenewAfter stores the CA's advice, or nil for none, and when to ask again.
 	SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at, checkAgainAt *time.Time) error
 
@@ -103,7 +149,8 @@ type InventoryRepository interface {
 	GetIssuer(ctx context.Context, id uuid.UUID) (*domain.Issuer, error)
 	CreateIssuer(ctx context.Context, i *domain.Issuer) error
 	UpdateIssuer(ctx context.Context, i *domain.Issuer) error
-	DeleteIssuer(ctx context.Context, id uuid.UUID) error
+	// DeleteIssuer returns [ErrNeedsForce], unless forced, if versions from an internal CA could not be revoked any more.
+	DeleteIssuer(ctx context.Context, id uuid.UUID, force bool) error
 
 	ListDestinations(ctx context.Context) ([]domain.Destination, error)
 	GetDestination(ctx context.Context, id uuid.UUID) (*domain.Destination, error)
@@ -140,7 +187,7 @@ type DeliveryRepository interface {
 	// ListLoginJobs returns the unfinished jobs that wait for a login to work again.
 	ListLoginJobs(ctx context.Context) ([]domain.Job, error)
 	// LoginRefused completes a reserved attempt.
-	LoginRefused(ctx context.Context, id uuid.UUID, reason string) error
+	LoginRefused(ctx context.Context, id uuid.UUID, reason string, at time.Time) error
 	// LoginEnded removes an attempt that was not refused. If it was accepted, refused and unanswered attempts with
 	// credentials that share a part with it go too, others at the role are forgiven, and
 	// its destinations' jobs that wait to log in run at once.

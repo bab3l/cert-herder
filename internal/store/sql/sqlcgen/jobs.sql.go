@@ -98,6 +98,21 @@ func (q *Queries) DeleteFinishedJobs(ctx context.Context, finishedAt int64) (int
 	return result.RowsAffected()
 }
 
+const deleteQueuedCertificateJobs = `-- name: DeleteQueuedCertificateJobs :exec
+DELETE FROM jobs WHERE tenant_id = ?1 AND subject_id = ?2 AND target_id = '' AND state = 'queued'
+`
+
+type DeleteQueuedCertificateJobsParams struct {
+	TenantID  string
+	SubjectID string
+}
+
+// Leaves deliveries, which have a target.
+func (q *Queries) DeleteQueuedCertificateJobs(ctx context.Context, arg DeleteQueuedCertificateJobsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteQueuedCertificateJobs, arg.TenantID, arg.SubjectID)
+	return err
+}
+
 const deleteQueuedJobs = `-- name: DeleteQueuedJobs :exec
 DELETE FROM jobs WHERE tenant_id = ?1 AND subject_id = ?2 AND state = 'queued'
 `
@@ -109,6 +124,21 @@ type DeleteQueuedJobsParams struct {
 
 func (q *Queries) DeleteQueuedJobs(ctx context.Context, arg DeleteQueuedJobsParams) error {
 	_, err := q.db.ExecContext(ctx, deleteQueuedJobs, arg.TenantID, arg.SubjectID)
+	return err
+}
+
+const deleteQueuedRevocationJobs = `-- name: DeleteQueuedRevocationJobs :exec
+DELETE FROM jobs WHERE jobs.tenant_id = ?1 AND kind = 'cert.revoke' AND state = 'queued'
+  AND subject_id IN (SELECT v.id FROM certificate_versions v WHERE v.tenant_id = ?1 AND v.fingerprint = ?2)
+`
+
+type DeleteQueuedRevocationJobsParams struct {
+	TenantID    string
+	Fingerprint string
+}
+
+func (q *Queries) DeleteQueuedRevocationJobs(ctx context.Context, arg DeleteQueuedRevocationJobsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteQueuedRevocationJobs, arg.TenantID, arg.Fingerprint)
 	return err
 }
 

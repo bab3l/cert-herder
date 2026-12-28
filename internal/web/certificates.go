@@ -58,6 +58,7 @@ type current struct {
 }
 
 type certificateView struct {
+	also, stillValid []version // after a revocation
 	page
 	certificate
 	choices
@@ -68,6 +69,7 @@ type certificateView struct {
 	deliveries         []delivery
 	older              []delivery // of earlier versions and former destinations
 	mayWrite, mayReadK bool
+	maySign            bool
 	active             bool // something is about to change, so look again soon
 	now                time.Time
 }
@@ -90,6 +92,7 @@ func certificatePage(c *call) error {
 	}
 	v := certificateView{
 		page: c.page(cert.Name, "/"), certificate: *cert, mayWrite: c.mayWrite(), mayReadK: c.may(apiauth.PrivateKeysRead), now: c.now,
+		maySign: c.may(apiauth.CSRSign),
 	}
 	if v.choices, err = c.choices(); err != nil {
 		return err
@@ -105,6 +108,7 @@ func certificatePage(c *call) error {
 		}
 		v.current = describe(full)
 	}
+	v.also, v.stillValid = c.revocationResult(v.versions)
 	jobs, err := get[[]job](c, base+"/jobs")
 	if err != nil {
 		return err
@@ -211,6 +215,21 @@ func (v *certificateView) issuerName() string {
 		return v.CustomACMEURL
 	}
 	return providerName(v.ACMEProvider)
+}
+
+// internalIssuer reports whether the issuer is a CA of our own, which needs no proof of ownership.
+func internalIssuer(o object) bool {
+	return domain.IssuerType(o.text("type")).ProviderKind() == domain.ProviderKindInternal
+}
+
+func (ch choices) issuersThat(internal bool) []object {
+	var out []object
+	for _, i := range ch.issuers {
+		if internalIssuer(i) == internal {
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 type certificateForm struct {
@@ -360,6 +379,14 @@ func (c *call) certificateInput(old *certificate) (map[string]any, error) {
 	source := c.PostFormValue("source")
 	if id, ok := strings.CutPrefix(source, sourceIssuer); ok {
 		in["issuer_id"] = orNil(id)
+		delete(in, "provider_kind") // the API picks it from the issuer's type
+		issuers, err := get[[]object](c, "/issuers")
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(issuers, func(i object) bool { return i.text("id") == id && internalIssuer(i) }) {
+			delete(in, "challenge_type") // the form cannot hide it everywhere, and our own CAs need no proof
+		}
 	} else if p, ok := strings.CutPrefix(source, sourceACME); ok {
 		in["acme_provider"] = p
 		if old != nil && p == old.ACMEProvider {
@@ -466,7 +493,13 @@ func issueCertificate(c *call) error {
 		return err
 	}
 	action := "/renew"
-	if len(versions) == 0 {
+	switch {
+	case cert.revokedStatus(): // renewing is refused
+		if c.PostFormValue("confirm") == "" {
+			return c.issueAgain(http.StatusBadRequest, cert, "Tick the box to confirm.")
+		}
+		action = "/issue"
+	case len(versions) == 0:
 		action = "/issue"
 	}
 	if err := c.api(http.MethodPost, "/certificates/"+cert.ID+action, nil, nil); err != nil {
@@ -566,6 +599,8 @@ func downloadVersion(c *call) error {
 	return c.attachment(name+"-fullchain.pem", []byte(strings.TrimRight(v.CertificatePEM, "\n")+"\n"+v.ChainPEM))
 }
 
+var noPrivateKey = apierr.New(http.StatusNotFound, "no_private_key", "cert-herder does not have the private key of this version.")
+
 func keyQuestion(cert *certificate, v *version) confirmation {
 	return confirmation{
 		Title:  "Download the private key of " + cert.Name + "?",
@@ -584,7 +619,7 @@ func privateKeyPage(c *call) error {
 		return err
 	}
 	if !v.HasPrivateKey {
-		return apierr.New(http.StatusNotFound, "no_private_key", "cert-herder does not have the private key of this version.")
+		return noPrivateKey
 	}
 	return c.confirm(http.StatusOK, "/", keyQuestion(cert, v))
 }
@@ -597,7 +632,7 @@ func downloadPrivateKey(c *call) error {
 	}
 	if c.PostFormValue("confirm") == "" {
 		q := keyQuestion(cert, v)
-		q.Error = "Tick the box to confirm the download."
+		q.Error = confirmDownload
 		return c.confirm(http.StatusBadRequest, "/", q)
 	}
 	var key []byte

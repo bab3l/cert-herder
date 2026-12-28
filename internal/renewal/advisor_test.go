@@ -241,3 +241,28 @@ func (f adviceFunc) RenewalWindow(_ context.Context, _ string, leaf, _ []byte) (
 	f(string(leaf))
 	return nil, nil
 }
+
+func TestAdvisor_internalCertificates(t *testing.T) {
+	f := newAdvisorFixture(t)
+	const tenant = domain.DefaultTenant
+	issuer := &domain.Issuer{Name: "ca", Type: domain.IssuerBuiltin, Config: []byte(`{}`)}
+	f.must(f.st.Tenant(tenant).CreateIssuer(t.Context(), issuer))
+	internal := func(kind domain.ProviderKind) func(*domain.Certificate, *domain.CertificateVersion) {
+		return func(c *domain.Certificate, v *domain.CertificateVersion) {
+			c.ProviderKind, c.ACMEProvider, c.CustomACMEURL, c.IssuerID = domain.ProviderKindInternal, "", "", &issuer.ID
+			v.ProviderKind, v.ACMEProvider, v.CustomACMEURL = kind, "", ""
+		}
+	}
+	f.add(tenant, "ours", "", internal(domain.ProviderKindInternal))
+	f.add(tenant, "imported", "", internal(domain.ProviderKindManual))
+	f.add(tenant, "moved-to-acme", "", func(_ *domain.Certificate, v *domain.CertificateVersion) {
+		v.ProviderKind, v.ACMEProvider, v.CustomACMEURL = domain.ProviderKindInternal, "", ""
+	})
+	f.add(tenant, "moved-from-acme", "https://then.test", func(c *domain.Certificate, _ *domain.CertificateVersion) {
+		c.ProviderKind, c.IssuerID = domain.ProviderKindInternal, &issuer.ID
+	})
+	f.adv.round(t.Context())
+	if len(f.ca.asked) != 1 || f.ca.asked["https://then.test moved-from-acme"] == nil {
+		t.Errorf("asked %v", f.ca.asked)
+	}
+}

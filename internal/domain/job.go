@@ -7,8 +7,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// JobKind says what a job does. The subject is a certificate, except for
-// [JobDestinationLogin], and the target the destination of a delivery.
+// JobKind says what a job does. The subject is a certificate, except for [JobDestinationLogin] and
+// [JobCertRevoke], and the target the destination of a delivery.
 type JobKind string
 
 const (
@@ -16,6 +16,8 @@ const (
 	JobCertRenew JobKind = "cert.renew"
 	// JobCertRenewDue is queued by the scheduler, and does nothing if renewal is no longer due.
 	JobCertRenewDue JobKind = "cert.renew_due"
+	// JobCertRevoke tells the CA about a revocation until it confirms. Its subject is the version.
+	JobCertRevoke JobKind = "cert.revoke"
 	// JobDeliver brings one destination up to date with the certificate's current version.
 	JobDeliver JobKind = "delivery.deliver"
 	// JobDeliveryCheck looks whether a destination still holds what was delivered.

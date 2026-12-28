@@ -51,23 +51,34 @@ type certificateDTO struct {
 	// DeliveryPaths says where the certificate goes, by destination ID.
 	DeliveryPaths map[string]string `json:"delivery_paths,omitempty"`
 	// DeliveryState sums up where the current version is; empty without destinations.
-	DeliveryState string      `json:"delivery_state,omitempty"`
-	LatestVersion *versionDTO `json:"latest_version,omitempty"`
+	DeliveryState string `json:"delivery_state,omitempty"`
+	// CollectedAt and UncollectedSince are those of domain.Collection.
+	CollectedAt      *string     `json:"collected_at,omitempty"`
+	UncollectedSince *string     `json:"uncollected_since,omitempty"`
+	LatestVersion    *versionDTO `json:"latest_version,omitempty"`
 }
 
 type versionDTO struct {
-	ID             string  `json:"id"`
-	Sequence       int64   `json:"sequence"`
-	NotBefore      string  `json:"not_before"`
-	NotAfter       string  `json:"not_after"`
-	Fingerprint    string  `json:"fingerprint,omitempty"`
-	Serial         string  `json:"serial,omitempty"`
-	RenewAfter     *string `json:"renew_after,omitempty"`
-	HasPrivateKey  bool    `json:"has_private_key"`
-	HasChain       bool    `json:"has_chain"`
-	CreatedAt      string  `json:"created_at"`
-	CertificatePEM string  `json:"certificate_pem,omitempty"`
-	ChainPEM       string  `json:"chain_pem,omitempty"`
+	ID            string  `json:"id"`
+	Sequence      int64   `json:"sequence"`
+	NotBefore     string  `json:"not_before"`
+	NotAfter      string  `json:"not_after"`
+	Fingerprint   string  `json:"fingerprint,omitempty"`
+	Serial        string  `json:"serial,omitempty"`
+	RenewAfter    *string `json:"renew_after,omitempty"`
+	HasPrivateKey bool    `json:"has_private_key"`
+	HasChain      bool    `json:"has_chain"`
+	CreatedAt     string  `json:"created_at"`
+	// RevokedAt and RevocationReason are only for versions that were revoked through cert-herder.
+	RevokedAt *string `json:"revoked_at,omitempty"`
+	// RevocationPending is set while the CA has not confirmed a revocation that was asked for here.
+	RevocationPending bool   `json:"revocation_pending,omitempty"`
+	RevocationReason  string `json:"revocation_reason,omitempty"`
+	// ProviderKind and IssuerID say who signed it, as the certificate may have another issuer by now.
+	ProviderKind   string     `json:"provider_kind"`
+	IssuerID       *uuid.UUID `json:"issuer_id,omitempty"`
+	CertificatePEM string     `json:"certificate_pem,omitempty"`
+	ChainPEM       string     `json:"chain_pem,omitempty"`
 }
 
 func toInput(c domain.Certificate) certificateInput {
@@ -114,7 +125,8 @@ func toVersionDTO(v domain.CertificateVersion) versionDTO {
 	return versionDTO{
 		ID: v.ID.String(), Sequence: v.Sequence, NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter), Fingerprint: v.Fingerprint,
 		Serial: v.Serial, RenewAfter: formatTimePtr(v.RenewAfter), HasPrivateKey: v.HasPrivateKey, HasChain: len(v.ChainPEM) > 0,
-		CreatedAt: formatTime(v.CreatedAt),
+		CreatedAt: formatTime(v.CreatedAt), RevokedAt: formatTimePtr(v.RevokedAt), RevocationReason: string(v.RevocationReason), RevocationPending: v.RevocationPending,
+		ProviderKind: string(v.ProviderKind), IssuerID: v.IssuerID,
 	}
 }
 
@@ -159,12 +171,35 @@ func (c *call) pathCertificate() (*domain.Certificate, error) {
 	return c.certificate(id)
 }
 
-// checkKind refuses an issuer that would never be used.
-func (in *certificateInput) checkKind() error {
+// checkKind picks the kind from the issuer if it is not given, and refuses an issuer that would never be used.
+func (in *certificateInput) checkKind(c *call) error {
+	if in.ProviderKind == "" && in.IssuerID != nil {
+		issuer, err := c.store.GetIssuer(c.Context(), *in.IssuerID)
+		if err != nil {
+			return err
+		}
+		if issuer == nil {
+			return port.ErrBadReference
+		}
+		in.ProviderKind = string(issuer.Type.ProviderKind())
+	}
 	if in.ProviderKind == string(domain.ProviderKindManual) && in.IssuerID != nil {
 		return domain.InvalidError("a certificate with an issuer_id cannot have the provider_kind manual")
 	}
 	return nil
+}
+
+// dropACME clears the settings that only ACME certificates have, as far as they are still those of cert.
+func (in *certificateInput) dropACME(cert *domain.Certificate) {
+	if in.ChallengeType == string(cert.ChallengeType) {
+		in.ChallengeType = ""
+	}
+	if in.ACMEProvider == string(cert.ACMEProvider) {
+		in.ACMEProvider = ""
+	}
+	if in.CustomACMEURL == cert.CustomACMEURL {
+		in.CustomACMEURL = ""
+	}
 }
 
 // apply checks the input and copies it to the certificate, which is new if it has no ID.
@@ -279,9 +314,14 @@ func (h *Handlers) listCertificates(c *call) error {
 	if err != nil {
 		return err
 	}
+	collections, err := c.store.Collections(c.Context(), nil)
+	if err != nil {
+		return err
+	}
 	return c.json(http.StatusOK, mapSlice(list, func(cert domain.Certificate) certificateDTO {
 		dto := toDTO(cert)
 		dto.DeliveryState = states[cert.ID]
+		dto.setCollection(collections[cert.ID])
 		return dto
 	}))
 }
@@ -291,7 +331,7 @@ func (h *Handlers) createCertificate(c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
-	if err := in.checkKind(); err != nil {
+	if err := in.checkKind(c); err != nil {
 		return err
 	}
 	cert := domain.Certificate{Status: domain.StatusDraft}
@@ -324,6 +364,11 @@ func (h *Handlers) getCertificate(c *call) error {
 		return err
 	}
 	dto.DeliveryState = states[cert.ID]
+	collections, err := c.store.Collections(c.Context(), &cert.ID)
+	if err != nil {
+		return err
+	}
+	dto.setCollection(collections[cert.ID])
 	v, err := c.store.GetLatestVersion(c.Context(), cert.ID)
 	if err != nil {
 		return err
@@ -355,15 +400,13 @@ func (h *Handlers) patchCertificate(c *call) error {
 	if !issuerGiven {
 		in.IssuerID = clonePtr(cert.IssuerID)
 	}
-	switch {
-	case in.ProviderKind != "":
-		if err := in.checkKind(); err != nil {
-			return err
-		}
-	case issuerGiven && in.IssuerID != nil:
-		in.ProviderKind = string(domain.ProviderKindACME)
-	default:
+	if in.ProviderKind == "" && (!issuerGiven || in.IssuerID == nil) {
 		in.ProviderKind = string(cert.ProviderKind)
+	} else if err := in.checkKind(c); err != nil {
+		return err
+	}
+	if in.ProviderKind == string(domain.ProviderKindInternal) && cert.ProviderKind != domain.ProviderKindInternal {
+		in.dropACME(cert)
 	}
 	if in.Metadata == nil {
 		in.Metadata = cert.Metadata
@@ -459,27 +502,6 @@ func (h *Handlers) getVersion(c *call) error {
 	dto := toVersionDTO(*v)
 	dto.CertificatePEM, dto.ChainPEM = string(v.LeafPEM), string(v.ChainPEM)
 	return c.json(http.StatusOK, dto)
-}
-
-func (h *Handlers) getPrivateKey(c *call) error {
-	v, err := c.pathVersion()
-	if err != nil {
-		return err
-	}
-	key, err := c.store.GetVersionKey(c.Context(), v.CertificateID, v.ID)
-	if err != nil {
-		return err
-	}
-	if key == nil {
-		return apierr.New(http.StatusNotFound, "no_private_key", "this version has no private key")
-	}
-	// No key leaves without a record of it.
-	if err := h.audit(c, domain.AuditKeyRead, resourceCertificate, v.CertificateID.String(), map[string]string{"version_id": v.ID.String()}); err != nil {
-		return err
-	}
-	// The current version can change between two requests. This says to which one the key belongs.
-	c.w.Header().Set("X-Certificate-Version", v.ID.String())
-	return c.pem(key)
 }
 
 type jobDTO struct {

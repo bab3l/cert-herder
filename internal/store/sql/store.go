@@ -78,6 +78,8 @@ func (s *Store) Tenant(id domain.TenantID) port.TenantStore {
 	return &tenantStore{Store: s, id: id, tenant: string(id)}
 }
 
+func (t *tenantStore) TenantID() domain.TenantID { return t.id }
+
 // convert turns generated rows into domain values.
 func convert[R, D any](rows []R, err error, f func(R) (D, error)) ([]D, error) {
 	if err != nil {

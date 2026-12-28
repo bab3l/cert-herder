@@ -17,6 +17,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/audit"
+	"github.com/cert-herder/cert-herder/internal/ca"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
@@ -40,6 +41,7 @@ type Handlers struct {
 	DevMode bool
 	// Import stores certificates that were not issued here.
 	Import *importer.Service
+	CA     *ca.Service
 }
 
 // call is one authorized request. All data access goes through store, which is limited to the
@@ -83,6 +85,8 @@ func (h *Handlers) Routes() chi.Router {
 		{"GET", cert + "/versions", apiauth.CertificatesRead, h.listVersions},
 		{"GET", version, apiauth.CertificatesRead, h.getVersion},
 		{"GET", version + "/private-key", apiauth.PrivateKeysRead, h.getPrivateKey},
+		{"GET", version + "/bundle.pem", apiauth.CertificatesRead, h.getBundle},
+		{"POST", version + "/pfx", apiauth.PrivateKeysRead, h.getPFX},
 		{"GET", "/jobs/{id}", apiauth.CertificatesRead, h.getJob},
 
 		{"GET", "/credentials", apiauth.CredentialsManage, h.listCredentials},
@@ -101,6 +105,7 @@ func (h *Handlers) Routes() chi.Router {
 	routes = append(routes, zones.routes(h, "/dns-zones")...)
 	routes = append(routes, destinations.routes(h, "/destinations")...)
 	routes = append(routes, h.tenantZoneRoutes()...)
+	routes = append(routes, h.caRoutes()...)
 
 	r := chi.NewRouter()
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { apierr.Write(w, apierr.ErrNotFound) })
@@ -130,6 +135,7 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 	var known *apierr.Error
 	var invalid domain.InvalidError
 	var tooLarge *http.MaxBytesError
+	var ca port.CAError
 	switch {
 	case errors.As(err, &known):
 		return known
@@ -149,8 +155,17 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 		return apierr.New(http.StatusConflict, "in_use", err.Error())
 	case errors.Is(err, port.ErrJobRunning), errors.Is(err, acmesvc.ErrInProgress):
 		return apierr.New(http.StatusConflict, "in_progress", err.Error())
-	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver):
+	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver),
+		errors.Is(err, port.ErrNotSupported):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
+	case errors.Is(err, port.ErrNoTrustedCA):
+		return apierr.New(http.StatusConflict, "no_trusted_ca", port.ErrNoTrustedCA.Error())
+	case errors.As(err, &ca):
+		slog.WarnContext(r.Context(), "a CA failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		if ca.Unavailable {
+			return apierr.New(http.StatusServiceUnavailable, "ca_unavailable", ca.Text)
+		}
+		return apierr.New(http.StatusBadGateway, "ca_failed", ca.Text)
 	}
 	slog.ErrorContext(r.Context(), "API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	return apierr.ErrInternal
@@ -167,7 +182,15 @@ func (c *call) id(param string) (uuid.UUID, error) {
 
 // decode reads the JSON body over v, so fields that are not sent keep their value.
 func (c *call) decode(v any) error {
-	dec := json.NewDecoder(c.Body)
+	return decodeJSON(c.Body, v, "")
+}
+
+// decodeJSON is [call.decode] for any JSON. field is what the JSON belongs to, for messages.
+func decodeJSON(r io.Reader, v any, field string) error {
+	if field != "" {
+		field += "."
+	}
+	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	err := dec.Decode(v)
 	if err == nil {
@@ -184,9 +207,9 @@ func (c *call) decode(v any) error {
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		return apierr.New(http.StatusRequestTimeout, "timeout", "the request body took too long to arrive")
 	case errors.As(err, &wrongType) && wrongType.Field != "":
-		msg = wrongType.Field + " has the wrong type"
+		msg = field + wrongType.Field + " has the wrong type"
 	case err != nil && strings.HasPrefix(err.Error(), "json: unknown field "):
-		msg = strings.TrimPrefix(err.Error(), "json: ")
+		msg = strings.Replace(strings.TrimPrefix(err.Error(), "json: "), `"`, `"`+field, 1)
 	}
 	return apierr.New(http.StatusBadRequest, "invalid", msg)
 }

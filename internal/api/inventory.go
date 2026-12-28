@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +31,8 @@ type resource[T, In any] struct {
 	create func(port.TenantStore, context.Context, *T) error
 	update func(port.TenantStore, context.Context, *T) error
 	remove func(port.TenantStore, context.Context, uuid.UUID) error
+	// destroy, if set, is remove for ?force=true.
+	destroy func(port.TenantStore, context.Context, uuid.UUID) error
 	// input returns the object's current settings, over which an update is decoded.
 	input func(*T) (In, error)
 	// apply validates the settings and copies them to the object.
@@ -230,7 +235,19 @@ func (rs *resource[T, In]) handleDelete(h *Handlers, c *call) error {
 		return err
 	}
 	id, _, _, _ := rs.meta(v)
-	if err := rs.remove(c.store, c.Context(), id); err != nil {
+	remove := rs.remove
+	if rs.destroy != nil {
+		force, err := c.force()
+		if err != nil {
+			return err
+		}
+		if force {
+			remove = rs.destroy
+		}
+	}
+	if err := remove(c.store, c.Context(), id); errors.Is(err, port.ErrNeedsForce) {
+		return forceHint(err)
+	} else if err != nil {
 		return err
 	}
 	rs.log(h, c, "delete", v)
@@ -325,39 +342,37 @@ func (in secretsInput) merge(old domain.Secrets) domain.Secrets {
 }
 
 type issuerInput struct {
-	Name     string                  `json:"name"`
-	Type     domain.IssuerType       `json:"type"`
-	Config   domain.ACMEIssuerConfig `json:"config"`
-	Secrets  secretsInput            `json:"secrets,omitempty"`
-	Revision int64                   `json:"revision"`
-}
-
-func issuerSettings(i *domain.Issuer) (issuerInput, error) {
-	in := issuerInput{Name: i.Name, Type: i.Type, Revision: i.Revision}
-	if len(i.Config) == 0 {
-		return in, nil
-	}
-	return in, json.Unmarshal(i.Config, &in.Config)
+	Name     string            `json:"name"`
+	Type     domain.IssuerType `json:"type"`
+	Config   json.RawMessage   `json:"config"` // see issuerTypes
+	Secrets  secretsInput      `json:"secrets,omitempty"`
+	Revision int64             `json:"revision"`
 }
 
 var issuers = &resource[domain.Issuer, issuerInput]{
 	kind: "issuer",
 	list: port.TenantStore.ListIssuers, get: port.TenantStore.GetIssuer,
-	create: port.TenantStore.CreateIssuer, update: port.TenantStore.UpdateIssuer, remove: port.TenantStore.DeleteIssuer,
-	input: issuerSettings,
+	create: port.TenantStore.CreateIssuer, update: port.TenantStore.UpdateIssuer,
+	remove: func(st port.TenantStore, ctx context.Context, id uuid.UUID) error {
+		return st.DeleteIssuer(ctx, id, false)
+	},
+	destroy: func(st port.TenantStore, ctx context.Context, id uuid.UUID) error {
+		return st.DeleteIssuer(ctx, id, true)
+	},
+	input: func(i *domain.Issuer) (issuerInput, error) {
+		// Cloned, because decoding a patch over it would otherwise overwrite the stored configuration.
+		return issuerInput{Name: i.Name, Type: i.Type, Config: bytes.Clone(i.Config), Revision: i.Revision}, nil
+	},
 	apply: func(in issuerInput, i *domain.Issuer, dev bool) error {
-		old, err := issuerSettings(i)
-		if err != nil {
-			return err
-		}
 		if i.ID != uuid.Nil && in.Type != i.Type {
 			return domain.InvalidError("type cannot be changed")
 		}
-		if in.Config.DirectoryURL != old.Config.DirectoryURL {
-			i.Secrets = nil // they belong to the other CA
+		apply := issuerTypes[in.Type]
+		if apply == nil {
+			return domain.InvalidError("type must be one of " + strings.Join(issuerTypeNames(), ", "))
 		}
-		i.Name, i.Type, i.Secrets = in.Name, in.Type, in.Secrets.merge(i.Secrets)
-		return i.ValidateACME(in.Config, dev)
+		i.Name, i.Type = in.Name, in.Type
+		return apply(i, in.Config, in.Secrets, dev)
 	},
 	revisions: func(in issuerInput, i *domain.Issuer) (int64, int64) { return in.Revision, i.Revision },
 	meta: func(i *domain.Issuer) (uuid.UUID, string, time.Time, time.Time) {

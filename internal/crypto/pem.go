@@ -1,10 +1,13 @@
 package crypto
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 )
 
@@ -42,4 +45,39 @@ func parseRSAPrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
 	default:
 		return nil, fmt.Errorf("unexpected PEM type %s", block.Type)
 	}
+}
+
+// ParsePrivateKey reads an RSA, ECDSA or Ed25519 key in any of the usual PEM forms. Errors do not quote it.
+func ParsePrivateKey(pemBytes []byte) (crypto.Signer, error) {
+	block, rest := pem.Decode(pemBytes)
+	if block != nil && block.Type == "EC PARAMETERS" { // which openssl ecparam writes first
+		block, _ = pem.Decode(rest)
+	}
+	if block == nil {
+		return nil, errors.New("the private key is not PEM")
+	}
+	var key any
+	var err error
+	switch block.Type {
+	case "RSA PRIVATE KEY":
+		key, err = x509.ParsePKCS1PrivateKey(block.Bytes)
+	case "EC PRIVATE KEY":
+		key, err = x509.ParseECPrivateKey(block.Bytes)
+	case "PRIVATE KEY":
+		key, err = x509.ParsePKCS8PrivateKey(block.Bytes)
+	default:
+		return nil, errors.New("the PEM block is not an unencrypted private key")
+	}
+	if err != nil {
+		return nil, errors.New("the private key cannot be read")
+	}
+	switch key := key.(type) {
+	case *rsa.PrivateKey:
+		return key, nil
+	case *ecdsa.PrivateKey:
+		return key, nil
+	case ed25519.PrivateKey:
+		return key, nil
+	}
+	return nil, errors.New("the private key must be RSA, ECDSA or Ed25519")
 }

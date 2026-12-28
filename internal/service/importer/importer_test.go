@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -699,5 +700,29 @@ func TestUpload_files(t *testing.T) {
 	}
 	if _, err := f.upload(c, Upload{Files: files([]byte("nothing"))}); invalid(err) == "" {
 		t.Errorf("a file without a certificate: %v", err)
+	}
+}
+
+func TestRevoked(t *testing.T) {
+	f := newFixture(t)
+	a := certtest.Server(t, nil, "a.test", certtest.Valid(-20, 60))
+	f.run(Request{Files: files(a.PEM(), a.KeyPEM(t))})
+	c := f.certs()[0]
+	fingerprint, _ := domain.LeafIdentity(a.PEM())
+	if err := f.caller.Store.MarkVersionRevoked(t.Context(), fingerprint, domain.RevokedKeyCompromise, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// An import finds the certificate by its names. That alone does not end the revocation, but an upload does.
+	next := certtest.Server(t, nil, "a.test", certtest.WithKey(a.Key), certtest.Valid(-10, 80))
+	item := f.only(f.run(Request{Files: files(next.PEM(), next.KeyPEM(t))}))
+	f.want(item, Skipped, ReasonAmbiguous)
+	if !strings.Contains(item.Message, "is revoked") || f.certs()[0].Status != domain.StatusRevoked {
+		t.Errorf("%+v", item)
+	}
+	if _, err := f.upload(&c, Upload{Certificate: next.PEM(), PrivateKey: next.KeyPEM(t), KeyExposed: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.certs()[0]; c.Status != domain.StatusIssued || !c.KeyExposed {
+		t.Errorf("%s, exposed %v", c.Status, c.KeyExposed)
 	}
 }

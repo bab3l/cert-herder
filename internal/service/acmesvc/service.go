@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,14 +30,20 @@ type Order struct {
 	KeyType string
 	// Key is the PEM private key to use again, or nil for a new one.
 	Key []byte
+	// Usage is what the certificate must be good for.
+	Usage domain.Usage
+	// Lifetime is what the profile asks for, or 0 to let the CA decide. ACME CAs always decide.
+	Lifetime time.Duration
 }
 
-// Service runs ACME issuance and writes results to the store.
+// Service obtains certificates from ACME CAs and our own ones, and writes results to the store.
 type Service struct {
 	Store port.Stores
 	// Issuer returns the issuer for one order. The certificate says which tenant it is for; CA accounts and
 	// DNS zones are never shared between tenants.
 	Issuer func(context.Context, Order) (port.Issuer, error)
+	// Signer returns the CA of an internal issuer. store is that of the issuer's tenant.
+	Signer func(ctx context.Context, store port.TenantStore, i *domain.Issuer) (port.Signer, error)
 	// Stored, if set, is called after a new version is stored.
 	Stored port.VersionStored
 	Wake   func() // optional; tells a local worker that a job was queued
@@ -78,7 +85,7 @@ func (s *Service) RenewACME(ctx context.Context, tenant domain.TenantID, id uuid
 // out of date by the time it reaches a certificate, so the decision is repeated under the lock.
 func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, defaultLead time.Duration) error {
 	err := s.runObtain(ctx, tenant, id, true, func(cert *domain.Certificate, latest *domain.CertificateVersion) (decision, error) {
-		if !cert.RenewalEnabled || cert.ProviderKind != domain.ProviderKindACME || latest == nil {
+		if !cert.RenewalEnabled || !cert.ProviderKind.Automatic() || latest == nil || latest.NeedsCSR() {
 			return notDue, nil
 		}
 		profile, err := referred(ctx, cert.ProfileID, s.Store.Tenant(tenant).GetProfile)
@@ -87,6 +94,7 @@ func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id
 		}
 		c := domain.RenewalCandidate{
 			CertificateID:      id,
+			ProviderKind:       cert.ProviderKind,
 			IssuerID:           cert.IssuerID,
 			ACMEProvider:       cert.ACMEProvider,
 			NotBefore:          latest.NotBefore,
@@ -95,6 +103,7 @@ func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id
 			SunsetAt:           cert.SunsetAt,
 			RenewalLeadSeconds: cert.RenewalLeadSeconds,
 			NextAttemptAt:      cert.RenewalNextAttemptAt,
+			VersionKind:        latest.ProviderKind,
 			VersionProvider:    latest.ACMEProvider,
 			VersionCreatedAt:   latest.CreatedAt,
 		}
@@ -106,7 +115,7 @@ func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id
 		}
 		return notDue, nil
 	})
-	if errors.Is(err, ErrInProgress) {
+	if errors.Is(err, ErrInProgress) || errors.Is(err, errRevoked) {
 		return nil
 	}
 	return err
@@ -181,7 +190,10 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 			err = errors.Join(err, fmt.Errorf("release issuance lock: %w", ferr))
 		}
 	}()
-	if cert.ProviderKind != domain.ProviderKindACME {
+	if cert.Status == domain.StatusRevoked {
+		return errRevoked
+	}
+	if !cert.ProviderKind.Automatic() {
 		return ErrNotACME
 	}
 	latest, err := repo.GetLatestVersion(ctx, id)
@@ -211,14 +223,28 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 		return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
 	}
 	attempted = true
-	order := Order{Certificate: cert, Issuer: issuer}
+	order := Order{Certificate: cert, Issuer: issuer, Usage: domain.UsageServer}
 	if profile != nil {
-		order.KeyType = profile.KeyType
+		order.KeyType, order.Usage = profile.KeyType, profile.Usage
+		if profile.LifetimeSeconds != nil {
+			order.Lifetime = time.Duration(*profile.LifetimeSeconds) * time.Second
+		}
+	}
+	if cert.ProviderKind == domain.ProviderKindACME {
+		order.Usage = domain.UsageServer // ACME CAs may leave out client authentication
 	}
 	if !renew {
 		return s.obtainSafely(ctx, repo, order, nil)
 	}
 	if profile != nil && profile.ReuseKey && !cert.KeyExposed && latest != nil {
+		// The key may have been revoked with another certificate.
+		compromised, err := repo.KeyCompromised(ctx, latest.PublicKeyHash)
+		if err != nil {
+			return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
+		}
+		if compromised {
+			return s.obtainSafely(ctx, repo, order, latest)
+		}
 		if order.Key, err = repo.GetVersionKey(ctx, id, latest.ID); err != nil {
 			return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
 		}
@@ -271,7 +297,7 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	id := cert.ID
 	prev := cert.Status
 	if err := repo.SetStatus(ctx, id, domain.StatusRenewing); err != nil {
-		return err
+		return orRevoked(err)
 	}
 
 	_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
@@ -296,7 +322,10 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	}
 	var leaf *x509.Certificate
 	if err == nil {
-		leaf, err = checkIssued(issued, cert.Domains, s.now())
+		leaf, err = checkIssued(issued, cert.Domains, order.Usage, s.now())
+	}
+	if err == nil && cert.ProviderKind == domain.ProviderKindInternal {
+		err = checkLifetime(leaf, order.Lifetime, s.now())
 	}
 	if err != nil {
 		_ = s.recordFailure(ctx, repo, cert, err)
@@ -305,6 +334,7 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 
 	iss := &domain.CertificateVersion{
 		CertificateID: id,
+		OrderedNames:  cert.Domains,
 		NotBefore:     leaf.NotBefore.UTC(),
 		NotAfter:      leaf.NotAfter.UTC(),
 		LeafPEM:       issued.CertificatePEM,
@@ -312,18 +342,23 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		PrivateKeyPEM: issued.PrivateKeyPEM,
 		NewKey:        order.Key == nil,
 		ProviderKind:  cert.ProviderKind,
+		IssuerID:      cert.IssuerID,
 		ACMEProvider:  cert.ACMEProvider,
 		CustomACMEURL: cert.CustomACMEURL,
 		ChallengeType: cert.ChallengeType,
 		CreatedAt:     s.now(),
 	}
-	if cert.IssuerID != nil {
+	if cert.IssuerID != nil && cert.ProviderKind == domain.ProviderKindACME {
 		// The issuer may be changed later, but its CA must still be asked when to renew this version.
 		iss.ACMEProvider, iss.CustomACMEURL = domain.ACMECustom, issued.DirectoryURL
 	}
 	if err := repo.InsertCertificateVersion(ctx, iss); err != nil {
-		_ = repo.SetStatus(ctx, id, domain.StatusFailed)
-		return err
+		if errors.Is(err, port.ErrRevoked) {
+			slog.WarnContext(ctx, "discarded a new certificate, because the certificate was revoked while the CA signed it",
+				"tenant_id", cert.TenantID, "certificate_id", id, "serial", iss.Serial)
+		}
+		_ = s.recordFailure(ctx, repo, cert, err)
+		return orRevoked(err)
 	}
 	s.announce(ctx, cert)
 
@@ -346,30 +381,78 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	return nil
 }
 
+func orRevoked(err error) error {
+	if errors.Is(err, port.ErrRevoked) {
+		return errRevoked
+	}
+	return err
+}
+
 // clockSkew is how far our clock may be behind the CA's.
 const clockSkew = time.Hour
 
-// checkIssued returns the leaf of what the CA sent if it can serve all the names now with its private key.
+// checkIssued returns the leaf of what the CA sent if it can be used for all the names now with its private key.
 // If not, it must not replace a version that can.
-func checkIssued(issued *port.IssuedCertificate, names []string, now time.Time) (*x509.Certificate, error) {
+func checkIssued(issued *port.IssuedCertificate, names []string, usage domain.Usage, now time.Time) (*x509.Certificate, error) {
 	pair, err := tls.X509KeyPair(issued.CertificatePEM, issued.PrivateKeyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("the CA's answer is not usable: %w", err)
 	}
-	leaf := pair.Leaf
+	return pair.Leaf, checkLeaf(pair.Leaf, names, usage, now)
+}
+
+func checkLeaf(leaf *x509.Certificate, names []string, usage domain.Usage, now time.Time) error {
 	for _, name := range names {
 		// Certificates from older versions can have names in Unicode, which are ordered in this form.
 		ascii, err := idna.ToASCII(name)
 		if err != nil {
-			return nil, fmt.Errorf("name %q: %w", name, err)
+			return fmt.Errorf("name %q: %w", name, err)
 		}
 		if err := leaf.VerifyHostname(ascii); err != nil {
-			return nil, fmt.Errorf("the CA's certificate lacks a name that was ordered: %w", err)
+			return fmt.Errorf("the CA's certificate lacks a name that was ordered: %w", err)
 		}
 	}
+	if leaf.IsCA {
+		return errors.New("the CA's certificate is for a CA, which was not ordered")
+	}
+	if err := checkUsage(leaf, usage); err != nil {
+		return err
+	}
 	if leaf.NotBefore.After(now.Add(clockSkew)) || !leaf.NotAfter.After(now) {
-		return nil, fmt.Errorf("the CA's certificate is valid from %s to %s, but it is now %s; check the clock",
+		return fmt.Errorf("the CA's certificate is valid from %s to %s, but it is now %s; check the clock",
 			leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339), now.Format(time.RFC3339))
 	}
-	return leaf, nil
+	return nil
+}
+
+// lifetimeSlack allows for a CA whose clock is ahead of ours.
+const lifetimeSlack = 10 * time.Minute
+
+// checkLifetime refuses a certificate from our own CA that is valid for longer than was ordered; 0 orders nothing.
+func checkLifetime(leaf *x509.Certificate, ordered time.Duration, now time.Time) error {
+	if ordered > 0 && leaf.NotAfter.After(now.Add(ordered+lifetimeSlack)) {
+		return domain.InvalidError(fmt.Sprintf("the CA's certificate is valid until %s, longer than the %s that the profile asks for; "+
+			"check the CA's settings and its clock", leaf.NotAfter.UTC().Format(time.RFC3339), ordered))
+	}
+	return nil
+}
+
+// checkUsage reports an extended key usage that is missing. A CA may permit more than was ordered.
+func checkUsage(leaf *x509.Certificate, usage domain.Usage) error {
+	if len(leaf.ExtKeyUsage)+len(leaf.UnknownExtKeyUsage) == 0 {
+		return nil // good for everything
+	}
+	for _, u := range []struct {
+		wanted bool
+		usage  x509.ExtKeyUsage
+		name   string
+	}{
+		{usage != domain.UsageClient, x509.ExtKeyUsageServerAuth, "server"},
+		{usage != domain.UsageServer, x509.ExtKeyUsageClientAuth, "client"},
+	} {
+		if u.wanted && !slices.Contains(leaf.ExtKeyUsage, u.usage) && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
+			return fmt.Errorf("the CA's certificate is not for use by a TLS %s, which was ordered", u.name)
+		}
+	}
+	return nil
 }

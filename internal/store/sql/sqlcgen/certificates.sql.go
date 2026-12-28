@@ -425,10 +425,10 @@ func (q *Queries) ListDestinationsOfCertificate(ctx context.Context, arg ListDes
 }
 
 const listRenewalCandidates = `-- name: ListRenewalCandidates :many
-SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.custom_acme_url, c.issuer_id, c.sunset_at, c.renewal_lead_seconds,
+SELECT c.tenant_id, c.id, c.status, c.provider_kind, c.acme_provider, c.custom_acme_url, c.issuer_id, c.sunset_at, c.renewal_lead_seconds,
        c.renewal_started_at, c.renewal_next_attempt_at, p.renewal_lead_seconds AS profile_lead_seconds,
        v.id AS version_id, v.not_before, v.not_after, v.renew_after, v.renew_check_at,
-       v.acme_provider AS version_provider, v.custom_acme_url AS version_url, v.created_at AS version_created_at
+       v.provider_kind AS version_kind, v.acme_provider AS version_provider, v.custom_acme_url AS version_url, v.created_at AS version_created_at
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
 INNER JOIN (
@@ -437,8 +437,9 @@ INNER JOIN (
     GROUP BY tenant_id, certificate_id
 ) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_sequence = v.sequence
 LEFT JOIN profiles p ON p.tenant_id = c.tenant_id AND p.id = c.profile_id
-WHERE c.provider_kind = 'acme'
+WHERE c.provider_kind IN ('acme', 'internal')
   AND c.renewal_enabled = 1
+  AND NOT (v.provider_kind = 'internal' AND v.private_key_pem = '')
   AND c.status <> 'revoked'
 `
 
@@ -446,6 +447,7 @@ type ListRenewalCandidatesRow struct {
 	TenantID             string
 	ID                   string
 	Status               string
+	ProviderKind         string
 	AcmeProvider         sql.NullString
 	CustomAcmeUrl        sql.NullString
 	IssuerID             sql.NullString
@@ -459,6 +461,7 @@ type ListRenewalCandidatesRow struct {
 	NotAfter             string
 	RenewAfter           sql.NullInt64
 	RenewCheckAt         sql.NullInt64
+	VersionKind          string
 	VersionProvider      sql.NullString
 	VersionUrl           sql.NullString
 	VersionCreatedAt     string
@@ -466,6 +469,7 @@ type ListRenewalCandidatesRow struct {
 
 // Covers every tenant. 'renewing' is included so that work abandoned by a crash is retried once its lock is
 // stale. Whether renewal is due is decided in Go.
+// What an internal CA signed for a CSR is left out, because renewing it needs another CSR.
 func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandidatesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listRenewalCandidates)
 	if err != nil {
@@ -479,6 +483,7 @@ func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandi
 			&i.TenantID,
 			&i.ID,
 			&i.Status,
+			&i.ProviderKind,
 			&i.AcmeProvider,
 			&i.CustomAcmeUrl,
 			&i.IssuerID,
@@ -492,6 +497,7 @@ func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandi
 			&i.NotAfter,
 			&i.RenewAfter,
 			&i.RenewCheckAt,
+			&i.VersionKind,
 			&i.VersionProvider,
 			&i.VersionUrl,
 			&i.VersionCreatedAt,
@@ -543,6 +549,22 @@ func (q *Queries) MarkCertificateIssued(ctx context.Context, arg MarkCertificate
 	return err
 }
 
+const reopenCertificate = `-- name: ReopenCertificate :exec
+UPDATE certificates SET status = 'pending_validation', updated_at = ?1
+WHERE tenant_id = ?2 AND id = ?3 AND status = 'revoked'
+`
+
+type ReopenCertificateParams struct {
+	UpdatedAt string
+	TenantID  string
+	ID        string
+}
+
+func (q *Queries) ReopenCertificate(ctx context.Context, arg ReopenCertificateParams) error {
+	_, err := q.db.ExecContext(ctx, reopenCertificate, arg.UpdatedAt, arg.TenantID, arg.ID)
+	return err
+}
+
 const repairAbandonedRenewals = `-- name: RepairAbandonedRenewals :execrows
 UPDATE certificates SET
     status = CASE
@@ -573,7 +595,7 @@ func (q *Queries) RepairAbandonedRenewals(ctx context.Context, arg RepairAbandon
 
 const setCertificateStatus = `-- name: SetCertificateStatus :execrows
 UPDATE certificates SET status = ?1, updated_at = ?2
-WHERE tenant_id = ?3 AND id = ?4
+WHERE tenant_id = ?3 AND id = ?4 AND (status <> 'revoked' OR ?1 = 'revoked')
 `
 
 type SetCertificateStatusParams struct {
@@ -583,6 +605,7 @@ type SetCertificateStatusParams struct {
 	ID        string
 }
 
+// Never ends the status 'revoked'.
 func (q *Queries) SetCertificateStatus(ctx context.Context, arg SetCertificateStatusParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setCertificateStatus,
 		arg.Status,
@@ -594,6 +617,22 @@ func (q *Queries) SetCertificateStatus(ctx context.Context, arg SetCertificateSt
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setKeyExposed = `-- name: SetKeyExposed :exec
+UPDATE certificates SET key_exposed = 1, revision = revision + 1
+WHERE tenant_id = ?1 AND id = ?2 AND key_exposed = 0
+`
+
+type SetKeyExposedParams struct {
+	TenantID string
+	ID       string
+}
+
+// Raises the revision, like ClearKeyExposed.
+func (q *Queries) SetKeyExposed(ctx context.Context, arg SetKeyExposedParams) error {
+	_, err := q.db.ExecContext(ctx, setKeyExposed, arg.TenantID, arg.ID)
+	return err
 }
 
 const tenantCertificateStats = `-- name: TenantCertificateStats :many

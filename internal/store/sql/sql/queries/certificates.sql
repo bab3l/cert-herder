@@ -47,8 +47,18 @@ SELECT COUNT(*) FROM certificates WHERE name_conflict <> '';
 DELETE FROM certificates WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: SetCertificateStatus :execrows
+-- Never ends the status 'revoked'.
 UPDATE certificates SET status = sqlc.arg(status), updated_at = sqlc.arg(updated_at)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND (status <> 'revoked' OR sqlc.arg(status) = 'revoked');
+
+-- name: ReopenCertificate :exec
+UPDATE certificates SET status = 'pending_validation', updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND status = 'revoked';
+
+-- name: SetKeyExposed :exec
+-- Raises the revision, like ClearKeyExposed.
+UPDATE certificates SET key_exposed = 1, revision = revision + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND key_exposed = 0;
 
 -- name: MarkCertificateIssued :exec
 UPDATE certificates SET status = 'issued', updated_at = sqlc.arg(updated_at)
@@ -122,10 +132,11 @@ GROUP BY provider_kind, status, acme_provider, challenge_type;
 -- name: ListRenewalCandidates :many
 -- Covers every tenant. 'renewing' is included so that work abandoned by a crash is retried once its lock is
 -- stale. Whether renewal is due is decided in Go.
-SELECT c.tenant_id, c.id, c.status, c.acme_provider, c.custom_acme_url, c.issuer_id, c.sunset_at, c.renewal_lead_seconds,
+-- What an internal CA signed for a CSR is left out, because renewing it needs another CSR.
+SELECT c.tenant_id, c.id, c.status, c.provider_kind, c.acme_provider, c.custom_acme_url, c.issuer_id, c.sunset_at, c.renewal_lead_seconds,
        c.renewal_started_at, c.renewal_next_attempt_at, p.renewal_lead_seconds AS profile_lead_seconds,
        v.id AS version_id, v.not_before, v.not_after, v.renew_after, v.renew_check_at,
-       v.acme_provider AS version_provider, v.custom_acme_url AS version_url, v.created_at AS version_created_at
+       v.provider_kind AS version_kind, v.acme_provider AS version_provider, v.custom_acme_url AS version_url, v.created_at AS version_created_at
 FROM certificates c
 INNER JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
 INNER JOIN (
@@ -134,6 +145,7 @@ INNER JOIN (
     GROUP BY tenant_id, certificate_id
 ) latest ON latest.tenant_id = v.tenant_id AND latest.certificate_id = v.certificate_id AND latest.max_sequence = v.sequence
 LEFT JOIN profiles p ON p.tenant_id = c.tenant_id AND p.id = c.profile_id
-WHERE c.provider_kind = 'acme'
+WHERE c.provider_kind IN ('acme', 'internal')
   AND c.renewal_enabled = 1
+  AND NOT (v.provider_kind = 'internal' AND v.private_key_pem = '')
   AND c.status <> 'revoked';

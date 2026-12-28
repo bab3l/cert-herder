@@ -19,7 +19,7 @@ const jobRetention = 30 * 24 * time.Hour
 // tickTimeout ends a search for work that hangs, as when the network to the database fails silently.
 const tickTimeout = 5 * time.Minute
 
-// Scheduler periodically queues a job for each ACME certificate, of any tenant, in its renewal window.
+// Scheduler periodically queues a job for each automatically issued certificate, of any tenant, in its renewal window.
 type Scheduler struct {
 	Repo   port.SystemRepository
 	Store  port.Stores

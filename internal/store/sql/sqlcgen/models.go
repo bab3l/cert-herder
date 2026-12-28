@@ -34,6 +34,50 @@ type BootstrappedKey struct {
 	KeyID    string
 }
 
+type CaAuthority struct {
+	TenantID         string
+	ID               string
+	IssuerID         string
+	Root             int64
+	RootID           sql.NullString
+	State            string
+	PublicKeyHash    string
+	Subject          string
+	Imported         int64
+	PrivateKey       string
+	CsrPem           string
+	CertificatePem   string
+	ChainPem         string
+	NotBefore        int64
+	NotAfter         int64
+	CreatedAt        int64
+	ActivatedAt      sql.NullInt64
+	RetiredAt        sql.NullInt64
+	RevokedAt        sql.NullInt64
+	RevocationReason string
+	KeyExportedAt    sql.NullInt64
+	CrlID            string
+	CrlNumber        int64
+	CrlDer           string
+	CrlNextUpdate    sql.NullInt64
+	CrlDueAt         int64
+}
+
+type CaIssued struct {
+	TenantID         string
+	AuthorityID      string
+	Serial           string
+	Fingerprint      string
+	PublicKeyHash    string
+	CertificateID    string
+	NamesJson        string
+	NotBefore        int64
+	NotAfter         int64
+	CreatedAt        int64
+	RevokedAt        sql.NullInt64
+	RevocationReason string
+}
+
 type Certificate struct {
 	TenantID             string
 	ID                   string
@@ -70,24 +114,37 @@ type CertificateDestination struct {
 }
 
 type CertificateVersion struct {
+	TenantID          string
+	ID                string
+	CertificateID     string
+	Sequence          int64
+	NotBefore         string
+	NotAfter          string
+	LeafPem           string
+	ChainPem          string
+	PrivateKeyPem     string
+	ProviderKind      string
+	AcmeProvider      sql.NullString
+	CustomAcmeUrl     sql.NullString
+	ChallengeType     sql.NullString
+	Fingerprint       string
+	Serial            string
+	RenewAfter        sql.NullInt64
+	CreatedAt         string
+	RenewCheckAt      sql.NullInt64
+	KeyReadAt         sql.NullInt64
+	DeliveredAt       sql.NullInt64
+	PublicKeyHash     string
+	RevokedAt         sql.NullInt64
+	RevocationReason  string
+	RevocationPending int64
+	IssuerID          sql.NullString
+}
+
+type CompromisedKey struct {
 	TenantID      string
-	ID            string
-	CertificateID string
-	Sequence      int64
-	NotBefore     string
-	NotAfter      string
-	LeafPem       string
-	ChainPem      string
-	PrivateKeyPem string
-	ProviderKind  string
-	AcmeProvider  sql.NullString
-	CustomAcmeUrl sql.NullString
-	ChallengeType sql.NullString
-	Fingerprint   string
-	Serial        string
-	RenewAfter    sql.NullInt64
-	CreatedAt     string
-	RenewCheckAt  sql.NullInt64
+	PublicKeyHash string
+	CreatedAt     int64
 }
 
 type Consumer struct {

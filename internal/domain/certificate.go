@@ -17,6 +17,7 @@ const (
 	SourceACME     CertificateSource = "acme"
 	SourceManual   CertificateSource = "manual"
 	SourceImported CertificateSource = "imported"
+	SourceInternal CertificateSource = "internal"
 )
 
 // Certificate is a managed certificate: what to issue, for whom and where to deliver it. The issued
@@ -83,8 +84,17 @@ func (c *Certificate) ValidateUpdate(old *Certificate, dev bool) error {
 }
 
 func (c *Certificate) validate(dev, anyProvider bool) error {
-	if c.ProviderKind != ProviderKindACME && c.ProviderKind != ProviderKindManual {
-		return invalidf("provider_kind must be acme or manual")
+	switch c.ProviderKind {
+	case ProviderKindACME, ProviderKindManual:
+	case ProviderKindInternal:
+		if c.IssuerID == nil {
+			return invalidf("a certificate with the provider_kind internal needs an issuer_id")
+		}
+		if c.ChallengeType != "" || c.ACMEProvider != "" || c.CustomACMEURL != "" {
+			return invalidf("challenge_type, acme_provider and custom_acme_url are not for the provider_kind internal")
+		}
+	default:
+		return invalidf("provider_kind must be acme, internal or manual")
 	}
 	switch c.ChallengeType {
 	case "", ChallengeDNS01, ChallengeHTTP01:
@@ -126,10 +136,17 @@ type CertificateVersion struct {
 	// NewKey is only for storing a version whose private key was made for it, and so is not exposed. The
 	// certificate's KeyExposed is cleared together with storing it.
 	NewKey bool
+	// Reopen is only for storing a version although the certificate is revoked, which only a person may decide.
+	Reopen bool
+	// OrderedNames is only for storing a version that was ordered for these names of the certificate.
+	OrderedNames []string
 	// Fingerprint is the lower-case hex SHA-256 of the leaf's DER bytes, and Serial its lower-case hex
 	// serial number. The store fills them in.
 	Fingerprint string
 	Serial      string
+	// PublicKeyHash is the lower-case hex SHA-256 of the public key, or empty if the certificate cannot be read.
+	// The store fills it in.
+	PublicKeyHash string
 	// Sequence numbers the versions of one certificate from 1. The store assigns it.
 	Sequence int64
 	// RenewAfter is when the CA suggests renewing (ARI), if it does.
@@ -141,6 +158,20 @@ type CertificateVersion struct {
 	CustomACMEURL string
 	ChallengeType ChallengeType
 	CreatedAt     time.Time
+	// RevokedAt is set only if it was revoked here.
+	RevokedAt *time.Time
+	// RevocationPending is set if a revocation was decided that the CA has not confirmed.
+	RevocationPending bool
+	// RevocationReason is what somebody asked for, also while that is pending.
+	RevocationReason RevocationReason
+	// IssuerID is the issuer that signed it. The certificate may have another one by now, and this one may be
+	// deleted. It is nil if there was none, and for ACME versions from before cert-herder stored it.
+	IssuerID *uuid.UUID
+}
+
+// NeedsCSR reports whether the version was signed for a CSR that somebody sent, so that only they can renew it.
+func (v *CertificateVersion) NeedsCSR() bool {
+	return v.ProviderKind == ProviderKindInternal && !v.HasPrivateKey
 }
 
 // CSRBundle is generated for manual submission to an external CA.

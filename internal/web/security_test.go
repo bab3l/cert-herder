@@ -27,11 +27,21 @@ func TestRoutes_permissions(t *testing.T) {
 	want := map[string]string{
 		"GET /": "aov", "GET " + cert: "aov", "GET " + cert + "/versions/{version_id}/download": "aovc",
 		"GET /web/certificates/new": "ao", "POST /web/certificates": "ao", "GET /web/certificates/import": "ao", "POST /web/certificates/import": "ao",
-		"POST " + cert: "ao", "GET " + cert + "/edit": "ao", "POST " + cert + "/issue": "ao", "POST " + cert + "/deliver": "ao", "POST " + cert + "/csr": "ao",
+		"POST " + cert: "ao", "GET " + cert + "/edit": "ao", "GET " + cert + "/issue": "ao", "POST " + cert + "/issue": "ao", "POST " + cert + "/deliver": "ao", "POST " + cert + "/csr": "ao",
 		"GET " + cert + "/upload": "ao", "POST " + cert + "/upload": "ao", "GET " + cert + "/delete": "ao", "POST " + cert + "/delete": "ao",
 		"GET " + cert + "/versions/{version_id}/private-key": "ac", "POST " + cert + "/versions/{version_id}/private-key": "ac",
+		"GET " + cert + "/versions/{version_id}/bundle": "ac", "POST " + cert + "/versions/{version_id}/bundle": "ac",
+		"GET " + cert + "/versions/{version_id}/pfx": "ac", "POST " + cert + "/versions/{version_id}/pfx": "ac",
 		"GET /web/api-keys": "a", "POST /web/api-keys": "a", "GET /web/api-keys/{id}/revoke": "a", "POST /web/api-keys/{id}/revoke": "a", "GET /web/audit": "a",
-		"POST /web/destinations/{id}/retry": "a",
+		"POST /web/destinations/{id}/retry":             "a",
+		"GET " + cert + "/versions/{version_id}/revoke": "ao", "POST " + cert + "/versions/{version_id}/revoke": "ao",
+		"GET " + cert + "/sign-csr": "aoc", "POST " + cert + "/sign-csr": "aoc",
+		"GET /web/issuers/{id}/trust-bundle": "aov", "GET /web/issuers/{id}/authorities/new": "a", "POST /web/issuers/{id}/authorities": "a",
+	}
+	const one = "/web/issuers/{id}/authorities/{authority_id}/"
+	want["GET "+one+"csr"] = "a"
+	for _, action := range []string{"certificate", "export-root-key", "activate", "revoke", "delete-root-key", "delete"} {
+		want["GET "+one+action], want["POST "+one+action] = "a", "a"
 	}
 	for _, kind := range []string{"issuers", "profiles", "dns-zones", "destinations"} {
 		base := "/web/" + kind
@@ -52,7 +62,7 @@ func TestRoutes_permissions(t *testing.T) {
 		for role, letter := range map[domain.Role]string{domain.RoleOperator: "o", domain.RoleViewer: "v", domain.RoleConsumer: "c"} {
 			s.as(role)
 			// An ID that does not exist, so that nothing changes.
-			path := strings.NewReplacer("{id}", uuid.NewString(), "{version_id}", uuid.NewString()).Replace(rt.path)
+			path := strings.NewReplacer("{id}", uuid.NewString(), "{version_id}", uuid.NewString(), "{authority_id}", uuid.NewString()).Replace(rt.path)
 			if w := s.send(httptest.NewRequest(rt.method, path, nil)); (w.Code == http.StatusForbidden) == strings.Contains(allowed, letter) {
 				t.Errorf("%s as %s: status %d", name, role, w.Code)
 			}
@@ -75,12 +85,30 @@ func TestRoutes_permissions(t *testing.T) {
 	s.lacks(s.get("/web/issuers/"+f.issuer), "Save", "/delete")
 }
 
+func TestRoutes_withoutLogin(t *testing.T) {
+	s := newSite(t)
+	f := s.fill()
+	for _, rt := range s.h.routes() {
+		var r *http.Request
+		if rt.method == http.MethodPost {
+			r = formRequest(f.path(rt.path), url.Values{"confirm": {"yes"}, "password": {pfxPassword}, "password_again": {pfxPassword}})
+		} else {
+			r = httptest.NewRequest(rt.method, f.path(rt.path), nil)
+		}
+		w := s.with(nil, r)
+		if w.Code != http.StatusSeeOther || !strings.HasPrefix(w.Header().Get("Location"), "/web/login") {
+			t.Errorf("%s %s without a login: status %d to %q", rt.method, rt.path, w.Code, w.Header().Get("Location"))
+		}
+		s.lacks(w.Body.String(), "PRIVATE KEY")
+	}
+}
+
 func TestPages_haveNoSecretsAndNoInlineCode(t *testing.T) {
 	s := newSite(t)
 	f := s.fill()
 	pages := s.pages(f)
 	// Forms that were refused are pages too.
-	pages["issuer again"] = s.post(400, "/web/issuers", "name", "x y", "config.directory_url", "https://ca.test", "secrets.eab_hmac", "typed-secret").Body.String()
+	pages["issuer again"] = s.post(400, "/web/issuers", "type", "acme", "name", "x y", "config.directory_url", "https://ca.test", "secrets.eab_hmac", "typed-secret").Body.String()
 	s.contains(pages["issuer again"], "https://ca.test", "x y", "Enter the secret again")
 	pages["destination again"] = s.save(400, "/web/destinations/"+f.destination, "name", "x y", "secret", "typed-secret").Body.String()
 	pages["import again"] = s.post(400, "/web/certificates/import", "name", "x y", "pem", "typed-secret", "password", "typed-secret").Body.String()
@@ -205,7 +233,7 @@ func TestMount_headersAndOtherSites(t *testing.T) {
 		if rt.method != http.MethodPost {
 			continue
 		}
-		path := "http://internal:8080" + strings.NewReplacer("{id}", uuid.NewString(), "{version_id}", uuid.NewString()).Replace(rt.path)
+		path := "http://internal:8080" + strings.NewReplacer("{id}", uuid.NewString(), "{version_id}", uuid.NewString(), "{authority_id}", uuid.NewString()).Replace(rt.path)
 		for name, headers := range map[string]map[string]string{
 			"fetch metadata": {"Sec-Fetch-Site": "cross-site"}, "sibling": {"Sec-Fetch-Site": "same-site"}, "origin": {"Origin": "https://evil.test"},
 		} {

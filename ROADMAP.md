@@ -8,8 +8,8 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 
 Working: SQLite/PostgreSQL store with isolated tenants, JSON API with scoped credentials, web interface,
 basic/LDAP login, audit log, OpenTelemetry. Public certificates through ACME with DNS-01 (Route 53) or HTTP-01,
-configured issuers and profiles, and renewal when the CA advises. Delivery to Vault KV with retries,
-drift checks and download by consumers. Import of PEM and PFX files through the API and
+configured issuers and profiles, and renewal when the CA advises. Internal server and client certificates from a
+built-in CA or Vault PKI, with revocation. Delivery to Vault KV with retries, drift checks and download by consumers. Import of PEM and PFX files through the API and
 `cert-herder-cli`, and upload of certificates made from a CSR.
 
 Written and tested as packages, but **not connected to the running service**: the older Azure DNS, Azure
@@ -56,11 +56,11 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 ### Phase 3: Internal CAs and client certificates
 
-- [ ] Built-in CA: generate or import, sign, CRL, trust bundle, rotation
-- [ ] Vault PKI issuer
-- [ ] Client profiles for monitoring checks (Icinga, Datadog, New Relic); PEM and PFX download
-- [ ] Warning when a renewed certificate has not been collected
-- [ ] CSR signing endpoint
+- [x] Built-in CA: generate or import, sign, CRL, trust bundle, rotation
+- [x] Vault PKI issuer
+- [x] Client profiles for monitoring checks (Icinga, Datadog, New Relic); PEM and PFX download
+- [x] Warning when a renewed certificate has not been collected
+- [x] CSR signing endpoint
 
 ### Phase 4: Go library and Terraform provider
 

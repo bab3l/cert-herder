@@ -28,6 +28,7 @@ import (
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 	"github.com/cert-herder/cert-herder/internal/store/sqltest"
 	"github.com/cert-herder/cert-herder/internal/vaultclient"
+	"github.com/cert-herder/cert-herder/internal/vaultlogin"
 )
 
 // fakeVault follows the rules of storage.VaultKV. All destinations share it.
@@ -52,6 +53,8 @@ type fakeVault struct {
 	loginTime time.Duration
 	// lost means that logins are carried out, but their answers do not arrive in time.
 	lost bool
+	// answers says how long the answer to a login is on its way.
+	answers func(login) time.Duration
 	// takes says how long a server needs for an answer.
 	takes func(login) time.Duration
 	// healthy is what the server says about itself.
@@ -119,10 +122,10 @@ func (c *fakeClient) logIn() error {
 	if c.roles == nil {
 		c.roles = map[string]*role{}
 	}
-	r := c.roles[c.login.roleID]
+	r := c.roles[c.login.RoleID]
 	if r == nil {
 		r = &role{}
-		c.roles[c.login.roleID] = r
+		c.roles[c.login.RoleID] = r
 	}
 	if time.Since(r.last) >= 15*time.Minute {
 		r.refused = 0
@@ -141,7 +144,12 @@ func (c *fakeClient) logIn() error {
 		c.loggedIn = false
 		err = fmt.Errorf("vault request: %w", context.DeadlineExceeded)
 	}
+	var late time.Duration
+	if c.answers != nil {
+		late = c.answers(c.login)
+	}
 	c.mu.Unlock()
+	time.Sleep(late)
 	if errors.Is(err, context.DeadlineExceeded) {
 		time.Sleep(30 * time.Second)
 	}
@@ -720,7 +728,7 @@ func TestLoginWorksAgain(t *testing.T) {
 		f.wait(time.Second)
 		f.want(c, domain.DeliveryPending, "vault login failed")
 		f.vault.set(func() { f.vault.refuseAll(false) })
-		f.wait(firstLoginRetry)
+		f.wait(vaultlogin.FirstRetry)
 		f.svc.Wake()
 		f.wait(3 * time.Second)
 		f.want(c, domain.DeliveryDelivered, "")
@@ -1044,7 +1052,7 @@ func TestDestinationsShareARole(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.slowly(30 * time.Minute)
 		const url = "https://vault.test"
-		f.vault.refuse = func(l login) bool { return l.secret != "good" }
+		f.vault.refuse = func(l login) bool { return l.Secret != "good" }
 		dests := []*domain.Destination{appRole(url, "r", "bad"), appRole(url+"/", "r", "bad"), appRole(url, "r", "bad"), appRole(url, "r", "worse")}
 		var certs []*domain.Certificate
 		for _, d := range dests {
@@ -1089,11 +1097,35 @@ func TestDestinationsShareARole(t *testing.T) {
 	})
 }
 
+// Vault still counts what it refused after a login that worked, also if the answer to that one came later.
+func TestRefusedBeforeTheAnswerToAGoodLogin(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.refuse = func(l login) bool { return l.Secret != "good" }
+		f.vault.answers = func(l login) time.Duration {
+			if l.Secret == "good" {
+				return 5 * time.Second
+			}
+			return 0
+		}
+		good := f.at(appRole("https://vault.test", "r", "good"))
+		f.wait(time.Second)
+		for i := range 8 {
+			f.at(appRole("https://vault.test", "r", fmt.Sprint("bad", i)))
+			f.wait(time.Second)
+		}
+		f.wait(5 * time.Minute)
+		f.want(good, domain.DeliveryDelivered, "")
+		if n := len(f.vault.logins); n < 2 || f.vault.locked {
+			t.Errorf("%d refused, locked %v: %v", n, f.vault.locked, f.vault.logins)
+		}
+	})
+}
+
 // However often someone enters a wrong secret, the role is not locked.
 func TestManyWrongSecrets(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.slowly(2 * time.Minute)
-		f.vault.refuse = func(l login) bool { return l.secret != "good" }
+		f.vault.refuse = func(l login) bool { return l.Secret != "good" }
 		d := appRole("https://vault.test", "r", "0")
 		c := f.at(d)
 		for i := range 8 {
@@ -1110,7 +1142,7 @@ func TestManyWrongSecrets(t *testing.T) {
 		f.change(d)
 		f.wait(loginRetry + time.Minute)
 		f.want(c, domain.DeliveryDelivered, "")
-		if f.vault.locked || len(f.vault.logins) != maxRefusals {
+		if f.vault.locked || len(f.vault.logins) != vaultlogin.MaxRefusals {
 			t.Errorf("%d attempts, locked %v", len(f.vault.logins), f.vault.locked)
 		}
 	})
@@ -1121,7 +1153,7 @@ func TestSlowServerLeavesRoomForOthers(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.slowly(2 * time.Minute)
 		f.vault.slow = func(l login) time.Duration {
-			if l.address == "https://slow.test" {
+			if l.Address == "https://slow.test" {
 				return 20 * time.Second
 			}
 			return 0
@@ -1236,7 +1268,7 @@ func TestSealedServer(t *testing.T) {
 func TestCorrectedSecretGoesFirst(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.slowly(30 * time.Minute)
-		f.vault.refuse = func(l login) bool { return !strings.HasPrefix(l.secret, "good") }
+		f.vault.refuse = func(l login) bool { return !strings.HasPrefix(l.Secret, "good") }
 		var dests []*domain.Destination
 		var certs []*domain.Certificate
 		for i := range 7 {
@@ -1329,7 +1361,7 @@ func TestRepairedRoleBesideWrongSecrets(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.slowly(30 * time.Minute)
 		good := ""
-		f.vault.refuse = func(l login) bool { return l.secret != good }
+		f.vault.refuse = func(l login) bool { return l.Secret != good }
 		var certs []*domain.Certificate
 		for i := range 7 {
 			certs = append(certs, f.at(appRole("https://vault.test", "r", fmt.Sprint(i))))
@@ -1413,7 +1445,7 @@ func TestRefusedLoginsWithoutAnswer(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.slowly(2 * time.Minute)
 		f.vault.healthy, f.vault.lost = true, true
-		f.vault.refuse = func(l login) bool { return l.secret != "good" }
+		f.vault.refuse = func(l login) bool { return l.Secret != "good" }
 		d := appRole("https://vault.test", "r", "wrong")
 		c := f.at(d)
 		f.at(appRole("https://vault.test", "r", "wrong too"))

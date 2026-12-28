@@ -38,8 +38,9 @@ type certificate struct {
 	Revision           int64             `json:"revision"`
 }
 
-func (c *certificate) manual() bool { return c.ProviderKind == "manual" }
-func (c *certificate) path() string { return "/web/certificates/" + c.ID }
+func (c *certificate) manual() bool   { return c.ProviderKind == "manual" }
+func (c *certificate) internal() bool { return c.ProviderKind == "internal" }
+func (c *certificate) path() string   { return "/web/certificates/" + c.ID }
 
 type version struct {
 	ID             string    `json:"id"`
@@ -53,6 +54,11 @@ type version struct {
 	CreatedAt      time.Time `json:"created_at"`
 	CertificatePEM string    `json:"certificate_pem"`
 	ChainPEM       string    `json:"chain_pem"`
+	// RevokedAt is set for a revoked version.
+	RevokedAt         *time.Time `json:"revoked_at"`
+	RevocationReason  string     `json:"revocation_reason"`
+	ProviderKind      string     `json:"provider_kind"`
+	RevocationPending bool       `json:"revocation_pending"` // the CA has not confirmed it, so programs still accept it
 }
 
 type job struct {
@@ -127,6 +133,9 @@ func (c *call) api(method, path string, in, out any) error {
 	a := &answer{header: http.Header{}}
 	c.h.API.ServeHTTP(a, r)
 	if a.status >= http.StatusBadRequest {
+		if answer, ok := out.(*revokeAnswer); ok { // a revocation that was decided comes with its lists
+			_ = json.Unmarshal(a.body.Bytes(), answer)
+		}
 		var e struct{ Error *apierr.Error }
 		if err := json.Unmarshal(a.body.Bytes(), &e); err != nil || e.Error == nil {
 			return fmt.Errorf("API answered %s %s with status %d", method, path, a.status)

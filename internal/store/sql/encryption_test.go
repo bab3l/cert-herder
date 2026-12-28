@@ -72,6 +72,7 @@ func (f *keyFixture) write(t *testing.T, s testStore) {
 		s.SaveACMEAccountKeyEnc(ctx, "https://ca.test/"+f.id.String(), "", key),
 		s.CreateIssuer(ctx, &domain.Issuer{ID: f.id, Name: f.id.String(), Type: domain.IssuerACME, Config: []byte("{}"), Secrets: secrets}),
 		s.CreateDestination(ctx, &domain.Destination{ID: f.id, Name: f.id.String(), Type: domain.DestinationVaultKV, Config: []byte("{}"), Secrets: secrets}),
+		s.CreateAuthorities(ctx, []*domain.Authority{{ID: f.id, IssuerID: f.id, State: domain.AuthorityReady, PublicKeyHash: f.id.String(), SubjectKey: f.id.String(), CRLID: f.id.String(), PrivateKeyPEM: key}}, nil),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -92,11 +93,12 @@ func (f *keyFixture) read(t *testing.T, s testStore) {
 	_, acct, err4 := s.GetACMEAccountKeyEnc(ctx, "https://ca.test/"+f.id.String(), "")
 	issuer, err5 := s.GetIssuer(ctx, f.id)
 	dest, err6 := s.GetDestination(ctx, f.id)
-	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
+	caKey, err7 := s.GetAuthorityKey(ctx, f.id)
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
 		t.Fatal(err)
 	}
 	for name, got := range map[string][]byte{"version": versionKey, "csr": csrKey, "manual": man, "account": acct,
-		"issuer": []byte(issuer.Secrets["s"]), "destination": []byte(dest.Secrets["s"])} {
+		"issuer": []byte(issuer.Secrets["s"]), "destination": []byte(dest.Secrets["s"]), "ca": caKey} {
 		if string(got) != testKeyMarker {
 			t.Errorf("%s key: got %q", name, got)
 		}

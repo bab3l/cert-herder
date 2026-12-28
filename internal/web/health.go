@@ -12,13 +12,16 @@ import (
 
 // Kinds of issues, which are also the values of the overview's filter.
 const (
-	issueFailed   = "failed"
-	issueExpired  = "expired"
-	issueDelivery = "delivery"
-	issueExpiring = "expiring"
-	issueExposed  = "exposed"
-	issueWaiting  = "waiting"
-	issueEnded    = "ended" // on purpose, so it needs no attention
+	issueFailed      = "failed"
+	issueExpired     = "expired"
+	issueDelivery    = "delivery"
+	issueExpiring    = "expiring"
+	issueExposed     = "exposed"
+	issueUncollected = "uncollected"
+	issueWaiting     = "waiting"
+	issueEnded       = "ended"   // on purpose, so it needs no attention
+	issueRevoked     = "revoked" // on purpose too
+	issueUnconfirmed = "unconfirmed"
 )
 
 // issue is something about a certificate that a person may have to act on.
@@ -63,8 +66,14 @@ func (h health) label() string {
 		return "Expires soon"
 	case issueExposed:
 		return "Key exposed"
+	case issueUncollected:
+		return "Not collected"
 	case issueEnded:
 		return "Ended"
+	case issueUnconfirmed:
+		return "Revocation not finished"
+	case issueRevoked:
+		return "Revoked"
 	default:
 		if h.JobState != "" {
 			return "In progress"
@@ -89,7 +98,9 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 		h.issues = append(h.issues, issue{kind, l, text, sentence(detail)})
 	}
 	issued := o.VersionID != uuid.Nil
-	retired := o.SunsetAt != nil && !now.Before(*o.SunsetAt)
+	revoked := o.Status == domain.StatusRevoked
+	// A retired or revoked certificate is expected to lapse.
+	retired := revoked || o.SunsetAt != nil && !now.Before(*o.SunsetAt)
 	works := h.planRenewal(now, lead)
 
 	if o.Failing() && !retired {
@@ -116,7 +127,13 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 			add(issueExpiring, l, "Expires %s. %s", distance(o.NotAfter, now), h.renewal)
 		}
 	}
-	if issued && retired && !now.Before(o.NotAfter) {
+	if until := o.RevocationPendingUntil; until != nil && now.Before(*until) {
+		add(issueUnconfirmed, bad, "A revocation was asked for, but the CA has not confirmed it, so programs still accept a version that should be "+
+			"revoked, until %s. This is retried automatically, and you can repeat the revocation by hand.", formatTime(*until))
+	} else if revoked {
+		add(issueRevoked, bad, "The current version was revoked, and it is not renewed. Issue it again to get a new one.")
+	}
+	if issued && retired && !revoked && !now.Before(o.NotAfter) {
 		add(issueEnded, neutral, "Expired %s. %s", distance(o.NotAfter, now), h.renewal)
 	}
 	for _, d := range o.Undelivered {
@@ -131,6 +148,9 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 		default:
 			add(issueWaiting, neutral, "Waiting to be delivered to %s.", name)
 		}
+	}
+	if o.UncollectedSince != nil && !retired && !h.delivering() {
+		h.uncollected(now)
 	}
 	if o.KeyExposed && issued && !retired {
 		add(issueExposed, warning, "Others may have the private key. Replace the certificate with one that has a new key.")
@@ -151,13 +171,44 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 	return h
 }
 
+// delivering reports whether the current version is on its way to a destination, so that it is too early to say
+// that nobody has it.
+func (h *health) delivering() bool {
+	return slices.ContainsFunc(h.Undelivered, func(d domain.Undelivered) bool { return d.State == domain.DeliveryPending && d.LastError == "" })
+}
+
+// uncollected warns that whatever uses the certificate still has an old version.
+func (h *health) uncollected(now time.Time) {
+	i := issue{kind: issueUncollected, level: warning}
+	i.text = "Nobody has collected the renewed certificate since " + formatTime(*h.UncollectedSince) +
+		": its key was not downloaded, and it was not delivered."
+	switch old := h.CollectedExpiresAt; {
+	case old == nil:
+	case old.After(now):
+		i.text += " The old one, which is probably still in use, works until " + formatTime(*old) + " (" + distance(*old, now) + ")."
+		if old.Sub(now) < 7*24*time.Hour {
+			i.level = bad
+		}
+	default:
+		i.text += " The old one expired " + distance(*old, now) + ", so whatever still uses it no longer works."
+		i.level = bad
+	}
+	h.issues = append(h.issues, i)
+}
+
 // planRenewal sets h.renewal, and reports whether the certificate will be replaced in time without anyone
 // doing something.
 func (h *health) planRenewal(now time.Time, lead time.Duration) bool {
 	at, why := domain.RenewalTime(h.RenewalCandidate, now, lead)
 	switch {
-	case h.ProviderKind != domain.ProviderKindACME:
+	case h.Status == domain.StatusRevoked:
+		h.renewal = "It was revoked, so it is not renewed."
+		return false
+	case !h.ProviderKind.Automatic():
 		h.renewal = "It is not renewed automatically, because you request it from the CA yourself. Upload a new version."
+		return false
+	case h.VersionKind == domain.ProviderKindInternal && h.VersionKeyless:
+		h.renewal = "It is not renewed automatically, because it was signed for a CSR. Sign a new request in time."
 		return false
 	case !h.RenewalEnabled:
 		h.renewal = "Automatic renewal is turned off."

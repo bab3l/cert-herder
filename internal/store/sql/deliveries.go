@@ -41,6 +41,11 @@ func (t *tenantStore) SaveDelivery(ctx context.Context, d *domain.Delivery) erro
 		}); err != nil {
 			return writeError(err)
 		}
+		if d.DeliveredAt != nil {
+			if err := q.SetVersionDelivered(ctx, sqlcgen.SetVersionDeliveredParams{DeliveredAt: nullMillis(d.DeliveredAt), TenantID: t.tenant, ID: version}); err != nil {
+				return err
+			}
+		}
 		if err := q.SupersedeDeliveries(ctx, sqlcgen.SupersedeDeliveriesParams{
 			UpdatedAt: now, TenantID: t.tenant, DestinationID: destination, CertificateID: certificate,
 		}); err != nil {
@@ -126,6 +131,9 @@ func (s *Store) DeleteDeliveryChecks(ctx context.Context, before time.Time) erro
 // loginRetention is how long refused logins can be shown.
 const loginRetention = 24 * time.Hour
 
+// loginClocks is how far the clocks of replicas may differ without a refusal being forgotten too early.
+const loginClocks = 10 * time.Second
+
 func loginAttemptFromRow(r sqlcgen.Job) (domain.LoginAttempt, error) {
 	var p reader
 	return domain.LoginAttempt{
@@ -170,9 +178,9 @@ func (t *tenantStore) ListLoginJobs(ctx context.Context) ([]domain.Job, error) {
 	return convert(rows, err, jobFromRow)
 }
 
-func (t *tenantStore) LoginRefused(ctx context.Context, id uuid.UUID, reason string) error {
+func (t *tenantStore) LoginRefused(ctx context.Context, id uuid.UUID, reason string, at time.Time) error {
 	return t.q.SetLoginRefusal(ctx, sqlcgen.SetLoginRefusalParams{
-		LastError: reason, UpdatedAt: time.Now().UnixMilli(), TenantID: t.tenant, ID: id.String(),
+		LastError: reason, UpdatedAt: at.UnixMilli(), TenantID: t.tenant, ID: id.String(),
 	})
 }
 
@@ -186,7 +194,9 @@ func (t *tenantStore) LoginEnded(ctx context.Context, a *domain.LoginAttempt, ac
 		if err != nil {
 			return err
 		}
-		uses, unanswered := strings.Split(a.Credential, ","), a.At.Add(-domain.LoginTimeLimit).UnixMilli()
+		uses := strings.Split(a.Credential, ",")
+		// The server forgot what it had refused before this login. When exactly it accepted that is not known.
+		refused, unanswered := a.At.Add(-loginClocks).UnixMilli(), a.At.Add(-domain.LoginTimeLimit).UnixMilli()
 		for _, u := range uses { // all of them have the login that works
 			id, revision, _ := strings.Cut(u, ":")
 			if err := q.WakeLoginJob(ctx, sqlcgen.WakeLoginJobParams{RunAt: a.At.UnixMilli(), TenantID: t.tenant, DestinationID: id, Revision: revision}); err != nil {
@@ -198,10 +208,16 @@ func (t *tenantStore) LoginEnded(ctx context.Context, a *domain.LoginAttempt, ac
 			if r.SubjectID != role || (r.LastError == "" && r.FinishedAt > unanswered) || !same {
 				continue
 			}
+			if r.LastError != "" && r.UpdatedAt > refused {
+				if err := q.DetachLoginAttempt(ctx, sqlcgen.DetachLoginAttemptParams{TenantID: t.tenant, ID: r.ID}); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := q.DeleteLoginAttempt(ctx, sqlcgen.DeleteLoginAttemptParams{TenantID: t.tenant, ID: r.ID}); err != nil {
 				return err
 			}
 		}
-		return q.ForgiveLogins(ctx, sqlcgen.ForgiveLoginsParams{TenantID: t.tenant, RoleID: role, UnansweredBefore: unanswered})
+		return q.ForgiveLogins(ctx, sqlcgen.ForgiveLoginsParams{TenantID: t.tenant, RoleID: role, RefusedBefore: refused, UnansweredBefore: unanswered})
 	})
 }

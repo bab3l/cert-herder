@@ -27,7 +27,7 @@ func (q *Queries) CountVersionsByFingerprint(ctx context.Context, arg CountVersi
 }
 
 const listVersionsByFingerprint = `-- name: ListVersionsByFingerprint :many
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason, revocation_pending, issuer_id FROM certificate_versions
 WHERE tenant_id = ?1 AND fingerprint = ?2
 ORDER BY created_at, id
 `
@@ -65,6 +65,13 @@ func (q *Queries) ListVersionsByFingerprint(ctx context.Context, arg ListVersion
 			&i.RenewAfter,
 			&i.CreatedAt,
 			&i.RenewCheckAt,
+			&i.KeyReadAt,
+			&i.DeliveredAt,
+			&i.PublicKeyHash,
+			&i.RevokedAt,
+			&i.RevocationReason,
+			&i.RevocationPending,
+			&i.IssuerID,
 		); err != nil {
 			return nil, err
 		}
@@ -83,7 +90,8 @@ const lockTenant = `-- name: LockTenant :execrows
 UPDATE tenants SET name = name WHERE id = ?1
 `
 
-// Makes other imports of the tenant wait until this transaction ends.
+// Makes other imports, new versions and revocations of the tenant wait until this transaction ends. Must come
+// before the lock of a certificate.
 func (q *Queries) LockTenant(ctx context.Context, id string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, lockTenant, id)
 	if err != nil {

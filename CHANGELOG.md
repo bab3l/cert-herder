@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0 (not released yet)
+
+- **Built-in CA** (issuer type `builtin`): made here for home use, signed by an offline root, or imported; with
+  name limits, rotation, revocation and CRLs. See [docs/internal-ca.md](docs/internal-ca.md)
+- **Vault PKI** (issuer type `vault_pki`) for HashiCorp Vault and OpenBao. See [docs/vault.md](docs/vault.md)
+- **Client certificates** for monitoring checks in Icinga, Datadog and New Relic, with a script that collects renewed
+  ones. See [docs/monitoring-checks.md](docs/monitoring-checks.md)
+- Downloads as PFX, and as one PEM file with the key
+- A warning, metrics and an alert for certificates that were renewed but not collected
+- Signing of certificate requests (CSRs) made elsewhere, and trust bundles
+- Web pages for all of this: setting up and replacing CAs, exporting the root's key, revoking, and signing CSRs
+- The API shows when and why a version was revoked, and answers 502 or 503 when a CA fails or cannot be reached
+- Metrics and alerts for CAs that expire and CRLs that are not renewed
+- A revocation that the CA has not confirmed is shown, tried again until it is, and has a metric and an alert
+- An issuer from Vault PKI cannot be deleted while certificates from it are valid, unless forced
+- Imports no longer replace a certificate that was revoked
+- Profiles must ask for a lifetime of at least one hour. Older ones with less keep working until they are changed
+- Fix: an IP address with a zone, such as `fe80::1%eth0`, was accepted as a name
+- Fix: Vault could lock a role out if wrong secrets for it were tried while a login with the right one was answered
+  slowly
+
+Upgrading migrates the database (009 and 010). Make a backup first: going back is refused once there are CAs.
+
 ## 0.1.0 (2026-12-28)
 
 First release. It issues, imports, renews and delivers TLS certificates for one organisation.

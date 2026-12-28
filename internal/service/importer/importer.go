@@ -20,6 +20,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/certimport"
+	chcrypto "github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
@@ -360,6 +361,9 @@ func decide(ctx context.Context, req Request, inv *inventory, c certimport.Certi
 		return create(p, req, certs, domains)
 	case 1:
 		target := *older[0].target
+		if target.Status == domain.StatusRevoked {
+			return skip(ReasonAmbiguous, "certificate "+target.Name+" is revoked; to use it again, upload this one as a version of it")
+		}
 		target.Status = domain.StatusIssued
 		if target.KeyExposed, err = exposed(ctx, inv.store, &c, req.KeyExposed, &target); err != nil {
 			return nil, err
@@ -463,8 +467,12 @@ func isTrue(b *bool) bool { return b != nil && *b }
 
 // exposed says whether others may have the key of c, which is about to become the newest version of cert.
 // Without a word from the caller, the key of the current version stays as it is marked. Any other key that
-// was used before counts as exposed, because the mark for it was lost when another key took its place.
+// was used before counts as exposed, because the mark for it was lost when another key took its place. So does a
+// key that was revoked for key_compromise, whatever the caller says.
 func exposed(ctx context.Context, store port.TenantStore, c *certimport.Certificate, said *bool, cert *domain.Certificate) (bool, error) {
+	if compromised, err := store.KeyCompromised(ctx, chcrypto.CertificateKeyHash(c.CertificatePEM())); compromised || err != nil {
+		return compromised, err
+	}
 	if said != nil && (c.HasKey || !*said) {
 		return *said, nil
 	}

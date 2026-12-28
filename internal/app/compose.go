@@ -10,14 +10,17 @@ import (
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/clock"
 	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/instrument"
 	"github.com/cert-herder/cert-herder/internal/jobs"
 	"github.com/cert-herder/cert-herder/internal/metrics"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/provider/acme"
+	"github.com/cert-herder/cert-herder/internal/provider/vaultpki"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
 	"github.com/cert-herder/cert-herder/internal/service/delivery"
+	"github.com/cert-herder/cert-herder/internal/service/revocation"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
@@ -28,6 +31,7 @@ type AppData interface {
 	port.TenantRepository
 	port.SystemRepository
 	port.JobRunner
+	port.CRLSource
 	// HTTP01Answer finds the answer to an HTTP-01 challenge of any tenant.
 	HTTP01Answer(ctx context.Context, token string) (string, bool)
 }
@@ -46,12 +50,17 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 	clk := clock.Real{}
 	deliveries := delivery.New(st, alog, clk, cfg.DevMode)
 	deliveries.Interval = deliveryInterval
+	issuers := newIssuers(cfg.ACME, st)
+	issuers.signers[domain.IssuerVaultPKI] = vaultpki.New(clk.Now, deliveries.DestinationChanged, cfg.DevMode).Signer
+	cas := newCA(cfg, st)
+	issuers.signers[domain.IssuerBuiltin] = cas.Signer
 	acmeSvc := &acmesvc.Service{
-		Store: st, Issuer: instrument.Issuers(newIssuers(cfg.ACME, st).build), Stored: deliveries.VersionStored, Audit: alog, Clock: clk,
+		Store: st, Issuer: instrument.Issuers(issuers.build), Signer: issuers.signer, Stored: deliveries.VersionStored, Audit: alog, Clock: clk,
 		StaleAfter: policy.StaleAfter,
 	}
 	handlers := acmeSvc.JobHandlers(policy.DefaultLead)
 	maps.Copy(handlers, deliveries.JobHandlers())
+	maps.Copy(handlers, (&revocation.Service{CA: cas, Signer: issuers.signer, Store: st, Audit: alog}).JobHandlers())
 	worker := jobs.NewWorker(st, handlers)
 	worker.Held = deliveries.Held
 	acmeSvc.Wake, deliveries.Wake = worker.Wake, worker.Wake
@@ -62,6 +71,7 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 		var wg sync.WaitGroup
 		wg.Go(func() { worker.Run(ctx) })
 		wg.Go(func() { deliveries.Run(ctx) })
+		wg.Go(func() { cas.Run(ctx) })
 		wg.Go(func() {
 			(&renewal.Scheduler{
 				Repo:   st,
