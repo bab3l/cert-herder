@@ -25,8 +25,19 @@ const (
 	AuditCSRGenerate     AuditAction = "manual.csr_generate"
 	AuditLoginSuccess    AuditAction = "auth.login_success"
 	AuditLoginFailure    AuditAction = "auth.login_failure"
+	AuditCertRevoke      AuditAction = "certificate.revoke"
+	AuditCSRSign         AuditAction = "certificate.csr_sign"
 	AuditJobRequest      AuditAction = "job.request"
 	AuditTenantCreate    AuditAction = "tenant.create"
+
+	// For CAs of built-in issuers.
+	AuditCACreate        AuditAction = "ca.create"
+	AuditCACertificate   AuditAction = "ca.certificate_upload"
+	AuditCAActivate      AuditAction = "ca.activate"
+	AuditCARevoke        AuditAction = "ca.revoke"
+	AuditCADelete        AuditAction = "ca.delete"
+	AuditCARootKeyExport AuditAction = "ca.root_key_export"
+	AuditCARootKeyDelete AuditAction = "ca.root_key_delete"
 
 	AuditCredentialCreate   AuditAction = "credential.create"       // #nosec G101 -- an event name
 	AuditCredentialRevoke   AuditAction = "credential.revoke"       // #nosec G101 -- an event name

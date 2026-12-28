@@ -18,6 +18,8 @@ type applyIssuer func(i *domain.Issuer, config json.RawMessage, secrets secretsI
 var issuerTypes = map[domain.IssuerType]applyIssuer{
 	domain.IssuerACME: issuerConfig((*domain.Issuer).ValidateACME,
 		func(old, now domain.ACMEIssuerConfig) bool { return old.DirectoryURL == now.DirectoryURL }),
+	domain.IssuerBuiltin: issuerConfig((*domain.Issuer).ValidateBuiltin,
+		func(_, _ domain.BuiltinIssuerConfig) bool { return true }),
 	domain.IssuerVaultPKI: issuerConfig((*domain.Issuer).ValidateVaultPKI, sameVaultLogin),
 }
 

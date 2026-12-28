@@ -1,0 +1,120 @@
+package acmesvc
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cert-herder/cert-herder/internal/auth"
+	"github.com/cert-herder/cert-herder/internal/crypto"
+	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/cert-herder/cert-herder/internal/provider/signing"
+)
+
+// errNeedsCSR refuses to renew what only the holder of the private key can.
+const errNeedsCSR = domain.InvalidError("the newest version was signed for a CSR, so its private key is not here: send a new CSR, or issue the certificate to have a new key made here")
+
+// SignCSR stores a new version for the public key in the CSR, without a private key. Everything else that the
+// CSR asks for is ignored: names, usage and lifetime are those of the certificate and its profile.
+func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.UUID, csrPEM []byte) (v *domain.CertificateVersion, err error) {
+	csr, err := crypto.ParseCSR(csrPEM)
+	if err != nil {
+		return nil, err
+	}
+	// Once signed, the certificate must be stored, even if the caller has gone.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.staleAfter()/2)
+	defer cancel()
+	repo := s.Store.Tenant(tenant)
+	started := s.now()
+	claimed, err := repo.ClaimRenewal(ctx, id, started, started.Add(-s.staleAfter()))
+	if err != nil {
+		return nil, err
+	}
+	cert, err := repo.GetCertificate(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cert == nil {
+		return nil, ErrNotFound
+	}
+	if !claimed {
+		return nil, ErrInProgress
+	}
+	defer func() {
+		failures, next := cert.RenewalFailures, cert.RenewalNextAttemptAt
+		if err == nil {
+			failures, next = 0, nil
+		}
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+		defer cancel()
+		if ferr := repo.FinishRenewal(fctx, id, started, failures, next); ferr != nil {
+			err = errors.Join(err, fmt.Errorf("release issuance lock: %w", ferr))
+		}
+	}()
+	if cert.ProviderKind != domain.ProviderKindInternal {
+		return nil, domain.InvalidError("only an internal CA signs a CSR here, and this certificate has none as its issuer")
+	}
+	profile, issuer, err := permitted(ctx, repo, cert)
+	if err != nil {
+		return nil, err
+	}
+	latest, err := repo.GetLatestVersion(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	newKey := latest == nil || !crypto.CertificateHasKey(latest.LeafPEM, csr.PublicKey)
+	if !newKey && cert.KeyExposed {
+		return nil, domain.InvalidError("others may have this private key; make a new one")
+	}
+	r := port.SignRequest{CSR: csrPEM, CertificateID: id, Usage: domain.UsageServer}
+	if profile != nil {
+		r.Usage = profile.Usage
+		if profile.LifetimeSeconds != nil {
+			r.Lifetime = time.Duration(*profile.LifetimeSeconds) * time.Second
+		}
+	}
+	if r.Names, err = signing.Names(cert); err != nil {
+		return nil, err
+	}
+	signer, err := s.Signer(ctx, repo, issuer)
+	if err != nil {
+		return nil, err
+	}
+	signed, err := signer.Sign(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := pem.Decode(signed.CertificatePEM)
+	if b == nil {
+		return nil, errors.New("the CA's answer is not a certificate")
+	}
+	leaf, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("the CA's answer is not usable: %w", err)
+	}
+	if !crypto.SameKey(leaf.PublicKey, csr.PublicKey) {
+		return nil, errors.New("the CA's certificate is for another key than the CSR")
+	}
+	if err := checkLeaf(leaf, cert.Domains, r.Usage, s.now()); err != nil {
+		return nil, err
+	}
+	v = &domain.CertificateVersion{
+		CertificateID: id, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
+		NewKey: newKey, ProviderKind: cert.ProviderKind, CreatedAt: s.now(),
+	}
+	if err := repo.InsertCertificateVersion(ctx, v); err != nil {
+		return nil, err
+	}
+	s.announce(ctx, cert)
+	_ = s.Audit.Log(ctx, tenant, domain.AuditEvent{
+		Actor: auth.Actor(ctx), Action: domain.AuditCSRSign, ResourceType: "certificate", ResourceID: id.String(),
+		Details: map[string]string{"version_id": v.ID.String(), "serial": v.Serial, "not_after": v.NotAfter.Format(time.RFC3339)},
+	})
+	return v, nil
+}

@@ -42,6 +42,8 @@ type Service struct {
 	// Issuer returns the issuer for one order. The certificate says which tenant it is for; CA accounts and
 	// DNS zones are never shared between tenants.
 	Issuer func(context.Context, Order) (port.Issuer, error)
+	// Signer returns the CA of an internal issuer. store is that of the issuer's tenant.
+	Signer func(ctx context.Context, store port.TenantStore, i *domain.Issuer) (port.Signer, error)
 	// Stored, if set, is called after a new version is stored.
 	Stored port.VersionStored
 	Wake   func() // optional; tells a local worker that a job was queued
@@ -83,7 +85,7 @@ func (s *Service) RenewACME(ctx context.Context, tenant domain.TenantID, id uuid
 // out of date by the time it reaches a certificate, so the decision is repeated under the lock.
 func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, defaultLead time.Duration) error {
 	err := s.runObtain(ctx, tenant, id, true, func(cert *domain.Certificate, latest *domain.CertificateVersion) (decision, error) {
-		if !cert.RenewalEnabled || !cert.ProviderKind.Automatic() || latest == nil {
+		if !cert.RenewalEnabled || !cert.ProviderKind.Automatic() || latest == nil || latest.NeedsCSR() {
 			return notDue, nil
 		}
 		profile, err := referred(ctx, cert.ProfileID, s.Store.Tenant(tenant).GetProfile)
@@ -369,28 +371,31 @@ func checkIssued(issued *port.IssuedCertificate, names []string, usage domain.Us
 	if err != nil {
 		return nil, fmt.Errorf("the CA's answer is not usable: %w", err)
 	}
-	leaf := pair.Leaf
+	return pair.Leaf, checkLeaf(pair.Leaf, names, usage, now)
+}
+
+func checkLeaf(leaf *x509.Certificate, names []string, usage domain.Usage, now time.Time) error {
 	for _, name := range names {
 		// Certificates from older versions can have names in Unicode, which are ordered in this form.
 		ascii, err := idna.ToASCII(name)
 		if err != nil {
-			return nil, fmt.Errorf("name %q: %w", name, err)
+			return fmt.Errorf("name %q: %w", name, err)
 		}
 		if err := leaf.VerifyHostname(ascii); err != nil {
-			return nil, fmt.Errorf("the CA's certificate lacks a name that was ordered: %w", err)
+			return fmt.Errorf("the CA's certificate lacks a name that was ordered: %w", err)
 		}
 	}
 	if leaf.IsCA {
-		return nil, errors.New("the CA's certificate is for a CA, which was not ordered")
+		return errors.New("the CA's certificate is for a CA, which was not ordered")
 	}
 	if err := checkUsage(leaf, usage); err != nil {
-		return nil, err
+		return err
 	}
 	if leaf.NotBefore.After(now.Add(clockSkew)) || !leaf.NotAfter.After(now) {
-		return nil, fmt.Errorf("the CA's certificate is valid from %s to %s, but it is now %s; check the clock",
+		return fmt.Errorf("the CA's certificate is valid from %s to %s, but it is now %s; check the clock",
 			leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339), now.Format(time.RFC3339))
 	}
-	return leaf, nil
+	return nil
 }
 
 // checkUsage reports an extended key usage that is missing. A CA may permit more than was ordered.

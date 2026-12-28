@@ -153,6 +153,11 @@ type CertificateVersion struct {
 	CreatedAt     time.Time
 }
 
+// NeedsCSR reports whether the version was signed for a CSR that somebody sent, so that only they can renew it.
+func (v *CertificateVersion) NeedsCSR() bool {
+	return v.ProviderKind == ProviderKindInternal && !v.HasPrivateKey
+}
+
 // CSRBundle is generated for manual submission to an external CA.
 type CSRBundle struct {
 	PEM []byte

@@ -1,0 +1,63 @@
+-- +goose Up
+-- CA certificates of issuers with the type builtin. A root is one whose key was made here to sign the others.
+-- private_key is encrypted, and empty for a root whose key was deleted. chain_pem goes from the certificate's
+-- issuer up to and including the root. crl_id is the name in the public address of the CRL, and crl_due_at
+-- when to sign the next one. public_key_hash keeps two rows from publishing CRLs for the same key.
+CREATE TABLE ca_authorities (
+    tenant_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    issuer_id TEXT NOT NULL,
+    root INTEGER NOT NULL,
+    root_id TEXT,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'ready', 'active', 'retired')),
+    public_key_hash TEXT NOT NULL,
+    private_key TEXT NOT NULL,
+    csr_pem TEXT NOT NULL,
+    certificate_pem TEXT NOT NULL,
+    chain_pem TEXT NOT NULL,
+    not_before BIGINT NOT NULL,
+    not_after BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    activated_at BIGINT,
+    retired_at BIGINT,
+    revoked_at BIGINT,
+    revocation_reason TEXT NOT NULL DEFAULT '',
+    key_exported_at BIGINT,
+    crl_id TEXT NOT NULL UNIQUE,
+    crl_number BIGINT NOT NULL DEFAULT 0,
+    crl_der TEXT NOT NULL DEFAULT '',
+    crl_next_update BIGINT,
+    crl_due_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, public_key_hash),
+    FOREIGN KEY (tenant_id, issuer_id) REFERENCES issuers (tenant_id, id),
+    FOREIGN KEY (tenant_id, root_id) REFERENCES ca_authorities (tenant_id, id)
+);
+CREATE UNIQUE INDEX idx_ca_authorities_active ON ca_authorities (tenant_id, issuer_id) WHERE state = 'active';
+
+-- Every certificate that a CA here has signed, including those whose certificate was deleted since. So
+-- certificate_id has no foreign key; it is empty for the certificate of a CA.
+CREATE TABLE ca_issued (
+    tenant_id TEXT NOT NULL,
+    authority_id TEXT NOT NULL,
+    serial TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    certificate_id TEXT NOT NULL,
+    names_json TEXT NOT NULL,
+    not_before BIGINT NOT NULL,
+    not_after BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    revoked_at BIGINT,
+    revocation_reason TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (tenant_id, authority_id, serial),
+    FOREIGN KEY (tenant_id, authority_id) REFERENCES ca_authorities (tenant_id, id)
+);
+CREATE INDEX idx_ca_issued_serial ON ca_issued (tenant_id, serial);
+
+-- +goose Down
+-- Refuses to run while there are CAs, because their keys would be lost.
+CREATE TABLE migration_009_would_delete_cas (n INTEGER NOT NULL CHECK (n = 0));
+INSERT INTO migration_009_would_delete_cas SELECT COUNT(*) FROM ca_authorities;
+DROP TABLE migration_009_would_delete_cas;
+DROP TABLE ca_issued;
+DROP TABLE ca_authorities;

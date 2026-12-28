@@ -69,6 +69,19 @@ func referred[T any](ctx context.Context, id *uuid.UUID, get func(context.Contex
 // Enqueue queues an issue or renewal requested by the caller. If one is already waiting, such as
 // for a retry, it runs now instead. It returns [ErrInProgress] if one has started.
 func (s *Service) Enqueue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, kind domain.JobKind) (*domain.Job, error) {
+	return s.enqueue(ctx, tenant, id, kind, s.now(), func(q port.JobQueue, j *domain.Job) error { return q.EnqueueJob(ctx, j) })
+}
+
+// RenewLater queues a renewal for a later time, unless the certificate has an unfinished job.
+func (s *Service) RenewLater(ctx context.Context, tenant domain.TenantID, id uuid.UUID, at time.Time) error {
+	_, err := s.enqueue(ctx, tenant, id, domain.JobCertRenew, at, func(q port.JobQueue, j *domain.Job) error {
+		_, err := q.EnqueueJobIfNone(ctx, j)
+		return err
+	})
+	return err
+}
+
+func (s *Service) enqueue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, kind domain.JobKind, at time.Time, store func(port.JobQueue, *domain.Job) error) (*domain.Job, error) {
 	if s == nil || s.Store == nil {
 		return nil, errors.New("acme service not configured")
 	}
@@ -87,12 +100,15 @@ func (s *Service) Enqueue(ctx context.Context, tenant domain.TenantID, id uuid.U
 	if err != nil {
 		return nil, err
 	}
+	if kind == domain.JobCertRenew && latest != nil && latest.NeedsCSR() {
+		return nil, errNeedsCSR
+	}
 	j := &domain.Job{
-		Kind: kind, SubjectID: id, MaxAttempts: maxAttempts, RunAt: s.now(),
+		Kind: kind, SubjectID: id, MaxAttempts: maxAttempts, RunAt: at,
 		RequestedBy: auth.Actor(ctx), TraceParent: jobs.TraceParent(ctx),
 		Baseline: versionID(latest),
 	}
-	if err := repo.EnqueueJob(ctx, j); err != nil {
+	if err := store(repo, j); err != nil {
 		if errors.Is(err, port.ErrJobRunning) {
 			return nil, ErrInProgress
 		}

@@ -12,7 +12,6 @@ type CertificateOverview struct {
 	RenewalCandidate
 	Name           string
 	Domains        []string
-	ProviderKind   ProviderKind
 	KeyExposed     bool
 	RenewalEnabled bool
 	Failures       int // to issue, since it last worked

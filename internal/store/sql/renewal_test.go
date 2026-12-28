@@ -89,13 +89,18 @@ func checkRenewalCandidates(t *testing.T, s testStore) {
 	if exposed() {
 		t.Error("still marked after a version with a new key")
 	}
-	must(s.InsertCertificateVersion(ctx, &domain.CertificateVersion{
-		CertificateID: cert.ID, NotBefore: now, NotAfter: now.Add(time.Hour), ProviderKind: domain.ProviderKindInternal,
-	}))
 	current, err := s.GetCertificate(ctx, cert.ID)
 	must(err)
 	current.ProviderKind = domain.ProviderKindInternal
 	must(s.UpdateCertificate(ctx, current))
+	internal := domain.CertificateVersion{CertificateID: cert.ID, NotBefore: now, NotAfter: now.Add(time.Hour), ProviderKind: domain.ProviderKindInternal}
+	forCSR, withKey := internal, internal
+	withKey.PrivateKeyPEM = []byte("key")
+	must(s.InsertCertificateVersion(ctx, &forCSR))
+	if got := candidate(); got != nil {
+		t.Errorf("signed for a CSR: got %+v", got)
+	}
+	must(s.InsertCertificateVersion(ctx, &withKey))
 	if got := candidate(); got == nil || got.ProviderKind != domain.ProviderKindInternal || got.VersionKind != domain.ProviderKindInternal {
 		t.Errorf("internal: got %+v", got)
 	}

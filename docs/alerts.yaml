@@ -23,6 +23,12 @@ groups:
       - alert: DeliveriesNotDone
         expr: max by (state) (cert_herder_deliveries{state=~"failed|retrying|drifted"}) > 0
         for: 1h
+      - alert: CAExpiresSoon # add another CA and activate it
+        expr: min by (authority_id) (cert_herder_ca_expiry_timestamp_seconds{role="issuing", state="active"}) - time() < 90 * 86400
+        for: 1h
+      - alert: CRLNotRenewed # it should have been days ago; once expired, strict programs refuse all certificates
+        expr: max by (authority_id) (cert_herder_ca_crl_expiry_timestamp_seconds) - time() < 5 * 86400
+        for: 1h
       - alert: NoNumbers # the service is down, or cannot read its database
         expr: absent(cert_herder_acme_in_renewal_window)
         for: 10m

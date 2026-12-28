@@ -30,8 +30,10 @@ type RenewalCandidate struct {
 	RenewCheckAt *time.Time
 	// VersionKind is manual for a version that was imported or uploaded. VersionProvider and VersionURL say
 	// which ACME CA a version was ordered from, and are empty for others.
-	VersionKind      ProviderKind
-	VersionProvider  ACMEProviderName
+	VersionKind     ProviderKind
+	VersionProvider ACMEProviderName
+	// VersionKeyless is only set in a [CertificateOverview]. See [CertificateVersion.NeedsCSR].
+	VersionKeyless   bool
 	VersionURL       string
 	VersionCreatedAt time.Time
 }

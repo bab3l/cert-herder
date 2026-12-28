@@ -34,6 +34,47 @@ type BootstrappedKey struct {
 	KeyID    string
 }
 
+type CaAuthority struct {
+	TenantID         string
+	ID               string
+	IssuerID         string
+	Root             int64
+	RootID           sql.NullString
+	State            string
+	PublicKeyHash    string
+	PrivateKey       string
+	CsrPem           string
+	CertificatePem   string
+	ChainPem         string
+	NotBefore        int64
+	NotAfter         int64
+	CreatedAt        int64
+	ActivatedAt      sql.NullInt64
+	RetiredAt        sql.NullInt64
+	RevokedAt        sql.NullInt64
+	RevocationReason string
+	KeyExportedAt    sql.NullInt64
+	CrlID            string
+	CrlNumber        int64
+	CrlDer           string
+	CrlNextUpdate    sql.NullInt64
+	CrlDueAt         int64
+}
+
+type CaIssued struct {
+	TenantID         string
+	AuthorityID      string
+	Serial           string
+	Fingerprint      string
+	CertificateID    string
+	NamesJson        string
+	NotBefore        int64
+	NotAfter         int64
+	CreatedAt        int64
+	RevokedAt        sql.NullInt64
+	RevocationReason string
+}
+
 type Certificate struct {
 	TenantID             string
 	ID                   string

@@ -439,6 +439,7 @@ INNER JOIN (
 LEFT JOIN profiles p ON p.tenant_id = c.tenant_id AND p.id = c.profile_id
 WHERE c.provider_kind IN ('acme', 'internal')
   AND c.renewal_enabled = 1
+  AND NOT (v.provider_kind = 'internal' AND v.private_key_pem = '')
   AND c.status <> 'revoked'
 `
 
@@ -468,6 +469,7 @@ type ListRenewalCandidatesRow struct {
 
 // Covers every tenant. 'renewing' is included so that work abandoned by a crash is retried once its lock is
 // stale. Whether renewal is due is decided in Go.
+// What an internal CA signed for a CSR is left out, because renewing it needs another CSR.
 func (q *Queries) ListRenewalCandidates(ctx context.Context) ([]ListRenewalCandidatesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listRenewalCandidates)
 	if err != nil {

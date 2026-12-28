@@ -16,7 +16,7 @@ info:
     Request bodies are limited to 1 MiB, and unknown fields are rejected. `PATCH` changes only the fields sent;
     `null` clears an optional one. Lists and `metadata` are replaced as a whole.
 
-    Operational endpoints (`/health`, `/metrics`, ACME http-01 challenge) are unauthenticated.
+    Operational endpoints (`/health`, `/metrics`, `/crl/…`, ACME http-01 challenge) are unauthenticated.
   version: 1.0.0
   license:
     name: MPL-2.0
@@ -38,6 +38,8 @@ tags:
   - name: Configuration
     description: |
       Consumers, profiles, issuers, DNS zones and destinations. An object still in use cannot be deleted.
+  - name: Built-in CA
+    description: The CAs of issuers with the type `builtin`, and what they signed. See docs/internal-ca.md
   - name: Credentials
     description: API keys
   - name: Tenants
@@ -93,6 +95,28 @@ paths:
               schema:
                 type: string
 
+
+  /crl/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: As in the certificates, ending in `.crl`
+        schema:
+          type: string
+    get:
+      tags: [Built-in CA]
+      summary: Download a CRL
+      operationId: getCRL
+      security: []
+      responses:
+        "200":
+          description: The current CRL in DER
+          content:
+            application/pkix-crl:
+              schema: {type: string, format: binary}
+        "404":
+          description: No such CRL
 
   /api/v1/stats:
     get:
@@ -858,6 +882,107 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
 
+  /api/v1/certificates/{id}/versions/{version_id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version_id
+        in: path
+        required: true
+        description: A version's ID, or `current` for the newest
+        schema:
+          type: string
+    post:
+      tags: [Certificates]
+      summary: Revoke a version
+      operationId: revokeVersion
+      description: |
+        For certificates from an internal CA. Without `replace`, revoking the newest version gives the certificate the status
+        `revoked`, and it is not renewed any more until somebody issues it again.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [reason], properties: {reason: {$ref: "#/components/schemas/RevocationReason"}, replace: {type: boolean, default: false, description: Renew the certificate at once. Only for the newest version}}}
+      responses:
+        "202":
+          description: Revoked, and a renewal is queued
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Job"}
+        "204":
+          description: Revoked
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/sign-csr:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Certificates]
+      summary: Have an internal CA sign a CSR
+      operationId: signCSR
+      description: |
+        Stores a version without a private key. Of the CSR only the public key is used: names, usage and lifetime are those of
+        the certificate and its profile. Such a version is not renewed automatically. Consumers can do this for their own
+        certificates.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [csr], properties: {csr: {type: string, description: PEM}}}
+      responses:
+        "201":
+          description: Created, with `certificate_pem` and `chain_pem`
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CertificateVersion"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
   /api/v1/jobs/{id}:
     parameters:
       - name: id
@@ -1340,6 +1465,526 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/authorities:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Built-in CA]
+      summary: List the CAs of a built-in issuer
+      operationId: listAuthorities
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/Authority"}}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    post:
+      tags: [Built-in CA]
+      summary: Add a CA
+      operationId: createAuthority
+      description: |
+        `generate` makes an issuing CA, and a root for it unless `same_root_as` names a CA whose root signs this one too.
+        `csr` makes a key and a CSR for an offline root to sign. `import` stores an issuing CA that exists already.
+        Unless `activate` is true, the CA does not sign yet, but is in the trust bundle. See docs/internal-ca.md.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AuthorityInput"}
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Authority"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/authorities/{authority_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: authority_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Built-in CA]
+      summary: Get a CA
+      operationId: getAuthority
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Authority"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags: [Built-in CA]
+      summary: Delete a CA and its key
+      operationId: deleteAuthority
+      description: |
+        Also deletes the records of what it signed, and its root if that signed no other CA here. Refused while the CA is
+        active, has certificates that have not expired, or has a root whose key would be lost, unless `force` is true.
+      parameters:
+        - name: force
+          in: query
+          description: Destroy it although it is still of use
+          schema: {type: boolean, default: false}
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/authorities/{authority_id}/certificate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: authority_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Built-in CA]
+      summary: Store the certificate for a CSR
+      operationId: completeAuthority
+      description: |
+        For a CA that is `pending`. It becomes `ready`.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [certificate_pem], properties: {certificate_pem: {type: string, description: "The CA's certificate, then the others up to and including the root"}}}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Authority"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/authorities/{authority_id}/activate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: authority_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Built-in CA]
+      summary: Make a CA the one that signs
+      operationId: activateAuthority
+      description: |
+        The CA that signed until now is retired: it signs only CRLs.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Authority"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/authorities/{authority_id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: authority_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Built-in CA]
+      summary: Revoke a CA
+      operationId: revokeAuthority
+      description: |
+        Retires it for good and takes it out of the trust bundle. If its root was made here and still has its key, the root's
+        CRL says so. An offline root must revoke it itself.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [reason], properties: {reason: {$ref: "#/components/schemas/RevocationReason"}}}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Authority"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/authorities/{authority_id}/root-key:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: authority_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Built-in CA]
+      summary: Export the root and its key
+      operationId: exportRootKey
+      description: |
+        Possible once, for a root that was made here, and recorded in the audit log. No other CA key can be exported.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [password], properties: {password: {type: string, format: password, minLength: 12, maxLength: 128}}}
+      responses:
+        "200":
+          description: PKCS#12 file (AES-256, SHA-256)
+          content:
+            application/x-pkcs12:
+              schema: {type: string, format: binary}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+    delete:
+      tags: [Built-in CA]
+      summary: Delete the root's key
+      operationId: deleteRootKey
+      description: |
+        The root's last CRL is signed before, and is valid as long as the root. Refused if the key was never exported,
+        unless `force` is true.
+      parameters:
+        - name: force
+          in: query
+          description: Destroy it although it is still of use
+          schema: {type: boolean, default: false}
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/trust-bundle:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Built-in CA]
+      summary: Download the CA certificates to trust
+      operationId: getTrustBundle
+      description: |
+        For issuers of the types `builtin` and `vault_pki`. Consumers can read it for the issuers that they may use.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: PEM
+          content:
+            text/plain:
+              schema: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/issued:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Built-in CA]
+      summary: List certificates that the CAs signed
+      operationId: listIssued
+      description: |
+        Those that have not expired, newest first, including those whose certificate was deleted here.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/IssuedCertificate"}}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Built-in CA]
+      summary: Revoke a certificate by its serial number
+      operationId: revokeSerial
+      description: |
+        Also works after the certificate was deleted here. The new CRL is published at once.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [serial, reason], properties: {serial: {type: string, description: "Hexadecimal, with or without colons"}, reason: {$ref: "#/components/schemas/RevocationReason"}}}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IssuedCertificate"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/issuers/{id}/renew-certificates:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Built-in CA]
+      summary: Renew the certificates that the active CA has not signed
+      operationId: renewCertificates
+      description: |
+        To finish a rotation early. Certificates that already have an unfinished job keep it.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, properties: {over_seconds: {type: integer, minimum: 0, maximum: 2592000, default: 3600, description: Spread the renewals over this time}}}
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: {type: object, required: [renewing, manual], properties: {renewing: {type: integer}, manual: {type: array, description: "Certificates that are not renewed automatically", items: {type: string, format: uuid}}}}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "408":
+          $ref: "#/components/responses/Timeout"
+        "413":
+          $ref: "#/components/responses/TooLarge"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -2411,11 +3056,12 @@ components:
       type: object
       properties:
         name: {$ref: "#/components/schemas/ObjectName"}
-        type: {type: string, enum: [acme, vault_pki]}
+        type: {type: string, enum: [acme, builtin, vault_pki]}
         config:
           anyOf:
             - {$ref: "#/components/schemas/ACMEIssuerConfig"}
             - {$ref: "#/components/schemas/VaultPKIConfig"}
+            - {$ref: "#/components/schemas/BuiltinIssuerConfig"}
         secrets: {type: object, writeOnly: true, description: Those not sent are kept. An empty string or null removes one, properties: {eab_hmac: {type: string, nullable: true}, token: {type: string, nullable: true}, secret_id: {type: string, nullable: true}}}
         revision: {$ref: "#/components/schemas/Revision"}
 
@@ -2431,11 +3077,12 @@ components:
       properties:
         id: {type: string, format: uuid}
         name: {$ref: "#/components/schemas/ObjectName"}
-        type: {type: string, enum: [acme, vault_pki]}
+        type: {type: string, enum: [acme, builtin, vault_pki]}
         config:
           anyOf:
             - {$ref: "#/components/schemas/ACMEIssuerConfig"}
             - {$ref: "#/components/schemas/VaultPKIConfig"}
+            - {$ref: "#/components/schemas/BuiltinIssuerConfig"}
         secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
         revision: {$ref: "#/components/schemas/Revision"}
         created_at: {type: string, format: date-time}
@@ -2459,6 +3106,88 @@ components:
         role: {type: string, description: "Role that signs. Set use_csr_common_name and use_csr_sans to false on it"}
         auth: {$ref: "#/components/schemas/VaultAuth"}
         ca_pem: {type: string, description: "CA certificates to trust for this server"}
+
+    BuiltinIssuerConfig:
+      type: object
+      properties:
+        crl_base_url: {type: string, format: uri, description: "Start of the CRLs' addresses, if not CERT_HERDER_PUBLIC_URL. Plain HTTP is normal here"}
+
+    RevocationReason:
+      type: string
+      enum: [unspecified, key_compromise, affiliation_changed, superseded, cessation_of_operation, privilege_withdrawn]
+
+    AuthorityInput:
+      type: object
+      required: [method]
+      properties:
+        method: {type: string, enum: [generate, csr, import]}
+        subject:
+          type: object
+          description: For generate and csr
+          required: [common_name]
+          properties:
+            common_name: {type: string, maxLength: 64}
+            organization: {type: string, maxLength: 64}
+            country: {type: string, pattern: "^[A-Z]{2}$"}
+        key_type: {type: string, enum: [ec256, ec384], default: ec384, description: For generate and csr}
+        lifetime_seconds: {type: integer, minimum: 86400, maximum: 946080000, description: "For generate. Defaults to 5 years"}
+        root_lifetime_seconds: {type: integer, minimum: 86400, maximum: 946080000, description: "For generate with a new root. Defaults to 20 years"}
+        same_root_as: {type: string, format: uuid, description: "For generate: a CA of this issuer whose root also signs the new one"}
+        permitted_dns_names: {type: array, items: {type: string}, description: "For generate: the CA can sign only for these domains and names below them, and for no IP addresses"}
+        client_only: {type: boolean, default: false, description: "For generate: the CA can sign only client certificates"}
+        certificate_pem: {type: string, description: "For import: the CA's certificate, then the others up to and including the root"}
+        private_key_pem: {type: string, writeOnly: true, description: For import}
+        activate: {type: boolean, default: false, description: For generate and import}
+
+    Authority:
+      type: object
+      required: [id, state, client_only, certificates_issued, certificates_unexpired, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        state: {type: string, enum: [pending, ready, active, retired], description: "pending waits for a certificate; ready is in the trust bundle; active signs; retired signs only CRLs"}
+        subject: {type: string}
+        issuer: {type: string}
+        not_before: {type: string, format: date-time}
+        not_after: {type: string, format: date-time}
+        permitted_dns_names: {type: array, items: {type: string}}
+        client_only: {type: boolean}
+        csr_pem: {type: string, description: While pending}
+        certificate_pem: {type: string}
+        chain_pem: {type: string, description: From its issuer up to and including the root}
+        crl_url: {type: string, format: uri}
+        crl_number: {type: integer, format: int64}
+        crl_next_update: {type: string, format: date-time}
+        certificates_issued: {type: integer}
+        certificates_unexpired: {type: integer}
+        warning: {type: string, description: What somebody should do about this CA}
+        root:
+          type: object
+          description: Only if the root was made here
+          required: [id, not_after, has_key]
+          properties:
+            id: {type: string, format: uuid}
+            not_after: {type: string, format: date-time}
+            has_key: {type: boolean}
+            key_exported_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        activated_at: {type: string, format: date-time}
+        retired_at: {type: string, format: date-time}
+        revoked_at: {type: string, format: date-time}
+        revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
+
+    IssuedCertificate:
+      type: object
+      required: [authority_id, serial, fingerprint, names, not_before, not_after]
+      properties:
+        authority_id: {type: string, format: uuid}
+        serial: {type: string}
+        fingerprint: {type: string}
+        certificate_id: {type: string, format: uuid, description: The certificate may have been deleted}
+        names: {type: array, items: {type: string}}
+        not_before: {type: string, format: date-time}
+        not_after: {type: string, format: date-time}
+        revoked_at: {type: string, format: date-time}
+        revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
 
     DNSZonePatch:
       type: object

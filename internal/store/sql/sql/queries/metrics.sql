@@ -9,7 +9,7 @@ SELECT CAST(CASE WHEN v.not_after <= sqlc.arg(now) THEN 'expired'
                  WHEN v.not_after <= sqlc.arg(in_30d) THEN '14-30d'
                  WHEN v.not_after <= sqlc.arg(in_90d) THEN '30-90d'
                  ELSE '90d+' END AS TEXT) AS expires_in,
-       CAST(CASE WHEN c.provider_kind IN ('acme', 'internal') AND c.renewal_enabled = 1 AND (COALESCE(c.sunset_at, '') = '' OR c.sunset_at > sqlc.arg(now))
+       CAST(CASE WHEN c.provider_kind IN ('acme', 'internal') AND c.renewal_enabled = 1 AND NOT (v.provider_kind = 'internal' AND v.private_key_pem = '') AND (COALESCE(c.sunset_at, '') = '' OR c.sunset_at > sqlc.arg(now))
                  THEN 1 ELSE 0 END AS BIGINT) AS automatic,
        CAST(MIN(v.not_after) AS TEXT) AS first_not_after,
        COUNT(*) AS total
