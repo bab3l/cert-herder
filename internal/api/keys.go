@@ -130,9 +130,9 @@ func (r *pfxRequest) check() error {
 		return domain.InvalidError("password must have " + strconv.Itoa(minPasswordLength) + " to " + strconv.Itoa(maxPasswordLength) +
 			" characters: it is all that protects the private key in the file, and short passwords are quickly guessed")
 	}
-	// PKCS#12 writes passwords in UCS-2.
-	if strings.ContainsFunc(r.Password, func(c rune) bool { return c == 0 || c > 0xffff || c == utf8.RuneError }) {
-		return domain.InvalidError("password has a character that PFX files do not support")
+	if !domain.PFXPassword(r.Password) {
+		return domain.InvalidError("password may have only unaccented letters, digits, spaces and punctuation (ASCII): " +
+			"Java cannot open PFX files with other characters")
 	}
 	return nil
 }

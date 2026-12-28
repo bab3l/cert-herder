@@ -70,6 +70,12 @@ func NormalizeNames(names []string) ([]string, error) {
 	return out, nil
 }
 
+// PFXPassword reports whether every program can open a PFX file with this password: Java's keytool cannot if it
+// has other than printable ASCII characters.
+func PFXPassword(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' })
+}
+
 // checkURL allows plain HTTP only in development, because secrets are sent to these addresses.
 func checkURL(field, raw string, dev bool) error {
 	u, err := url.Parse(raw)

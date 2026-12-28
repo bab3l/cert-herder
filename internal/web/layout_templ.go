@@ -882,7 +882,7 @@ func pfxFields(format string) templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = passwordFields(256, "12 to 256 characters. It is all that protects the key in the file, and it is not stored: keep it somewhere safe.").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = passwordFields(256, "12 to 256 ASCII characters (no accented letters). It is all that protects the key in the file, and it is not stored: keep it somewhere safe.").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

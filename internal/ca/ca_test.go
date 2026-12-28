@@ -527,6 +527,8 @@ func TestRootKey(t *testing.T) {
 	}
 	_, err := export("short", nil)
 	f.invalid(err, "password")
+	_, err = export("pässword is not ASCII", nil)
+	f.invalid(err, "ASCII")
 	if err := f.svc.DeleteRootKey(t.Context(), f.store, a, false); !errors.Is(err, port.ErrInUse) {
 		t.Errorf("deleted without an export: %v", err)
 	}

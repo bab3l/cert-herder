@@ -54,7 +54,8 @@ PFX, for Windows, Java and browsers:
       curl -fsS -H @api-key.header -H 'Content-Type: application/json' --data-binary @- -o client.pfx \
         "$CERT_HERDER_URL/api/v1/certificates/$ID/versions/current/pfx"
 
-The password needs 12 to 256 characters, because it is all that protects the key in the file. The default
+The password needs 12 to 256 ASCII characters, because it is all that protects the key in the file, and
+Java cannot open a file whose password has others. The default
 format, `modern` (AES-256, SHA-256), is read by OpenSSL 1.1.1, Java 12 and Windows Server 2019 and later.
 `"format": "legacy"` (3DES, SHA-1) is **weak**: use it only for software that cannot read `modern`, and
 protect the file by other means.

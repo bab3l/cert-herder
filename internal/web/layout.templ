@@ -167,7 +167,7 @@ templ passwordFields(longest int, hint string) {
 }
 
 templ pfxFields(format string) {
-	@passwordFields(256, "12 to 256 characters. It is all that protects the key in the file, and it is not stored: keep it somewhere safe.")
+	@passwordFields(256, "12 to 256 ASCII characters (no accented letters). It is all that protects the key in the file, and it is not stored: keep it somewhere safe.")
 	<div class="field">
 		<label for="format">Format</label>
 		<select id="format" name="format" aria-describedby="format-h">
