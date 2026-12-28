@@ -134,21 +134,43 @@ func (q *Queries) DeliverySummaries(ctx context.Context, arg DeliverySummariesPa
 	return items, nil
 }
 
+const detachLoginAttempt = `-- name: DetachLoginAttempt :exec
+UPDATE jobs SET baseline = '' WHERE tenant_id = ?1 AND id = ?2 AND kind = 'delivery.login_attempt'
+`
+
+type DetachLoginAttemptParams struct {
+	TenantID string
+	ID       string
+}
+
+// The attempt still counts for the role, but says nothing about its credential any more.
+func (q *Queries) DetachLoginAttempt(ctx context.Context, arg DetachLoginAttemptParams) error {
+	_, err := q.db.ExecContext(ctx, detachLoginAttempt, arg.TenantID, arg.ID)
+	return err
+}
+
 const forgiveLogins = `-- name: ForgiveLogins :exec
 UPDATE jobs SET state = 'succeeded'
 WHERE tenant_id = ?1 AND subject_id = ?2 AND kind = 'delivery.login_attempt'
-  AND (last_error <> '' OR finished_at <= ?3)
+  AND ((last_error <> '' AND updated_at <= ?3) OR (last_error = '' AND finished_at <= ?4))
 `
 
 type ForgiveLoginsParams struct {
 	TenantID         string
 	RoleID           string
+	RefusedBefore    int64
 	UnansweredBefore int64
 }
 
-// An attempt without a refusal may still be in progress, unless it is old.
+// For after a login that worked. Refusals recorded since it began may have come after it at the server, which
+// then still counts them. An attempt without a refusal may still be in progress, unless it is old.
 func (q *Queries) ForgiveLogins(ctx context.Context, arg ForgiveLoginsParams) error {
-	_, err := q.db.ExecContext(ctx, forgiveLogins, arg.TenantID, arg.RoleID, arg.UnansweredBefore)
+	_, err := q.db.ExecContext(ctx, forgiveLogins,
+		arg.TenantID,
+		arg.RoleID,
+		arg.RefusedBefore,
+		arg.UnansweredBefore,
+	)
 	return err
 }
 

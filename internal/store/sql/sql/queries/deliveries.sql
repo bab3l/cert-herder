@@ -85,10 +85,11 @@ UPDATE jobs SET last_error = sqlc.arg(last_error), updated_at = sqlc.arg(updated
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'delivery.login_attempt';
 
 -- name: ForgiveLogins :exec
--- An attempt without a refusal may still be in progress, unless it is old.
+-- For after a login that worked. Refusals recorded since it began may have come after it at the server, which
+-- then still counts them. An attempt without a refusal may still be in progress, unless it is old.
 UPDATE jobs SET state = 'succeeded'
 WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(role_id) AND kind = 'delivery.login_attempt'
-  AND (last_error <> '' OR finished_at <= sqlc.arg(unanswered_before));
+  AND ((last_error <> '' AND updated_at <= sqlc.arg(refused_before)) OR (last_error = '' AND finished_at <= sqlc.arg(unanswered_before)));
 
 -- name: WakeLoginJob :exec
 -- Runs the job that waits to try a destination's login again, unless the destination has changed since.
@@ -98,6 +99,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(destination_id) 
 
 -- name: ListLoginJobs :many
 SELECT * FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND kind = 'delivery.login' AND state IN ('queued', 'running');
+
+-- name: DetachLoginAttempt :exec
+-- The attempt still counts for the role, but says nothing about its credential any more.
+UPDATE jobs SET baseline = '' WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'delivery.login_attempt';
 
 -- name: DeleteLoginAttempt :exec
 DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'delivery.login_attempt';
