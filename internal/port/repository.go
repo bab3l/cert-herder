@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +18,8 @@ var (
 	ErrExists = errors.New("already exists")
 	// ErrInUse means other objects still depend on the one being deleted or changed.
 	ErrInUse = errors.New("still in use")
+	// ErrNeedsForce is an [ErrInUse] that force overrides.
+	ErrNeedsForce = fmt.Errorf("%w", ErrInUse)
 	// ErrChanged means an object was changed or deleted after it was read, so an update based on the
 	// old state was refused.
 	ErrChanged = errors.New("changed by someone else in the meantime; read it again and retry")
@@ -65,6 +68,7 @@ type RevocationRequest struct {
 	Issued        *domain.IssuedCertificate // in place of the two above
 	Reason        domain.RevocationReason
 	At            time.Time
+	RequestedBy   string // for the jobs that repeat it
 	// Check may refuse, before anything has changed. sameKey is whether the newest version is revoked too. It must
 	// not use the store. It is not called for Issued.
 	Check func(version, newest *domain.CertificateVersion, sameKey bool) error
@@ -99,8 +103,11 @@ type CertificateRepository interface {
 	// StartRevocation decides in one step what to revoke, before any CA is told: it marks the versions as pending,
 	// records the key after key_compromise, and gives certificates whose newest version is concerned the status
 	// revoked, without their waiting jobs. Versions that are stored before are in the result, and later ones are
-	// refused by InsertCertificateVersion. It returns [ErrNotFound], or [ErrNotSupported] if no CA can be told.
+	// refused by InsertCertificateVersion. It also queues a [domain.JobCertRevoke] for each version to revoke, for the
+	// case that whoever asked cannot tell the CA; MarkVersionRevoked deletes it. It returns [ErrNotFound], or [ErrNotSupported] if no CA can be told.
 	StartRevocation(ctx context.Context, r RevocationRequest) (*domain.Revocation, error)
+	// PendingRevocation returns a version whose CA has not confirmed that it is revoked, or nil if there is none.
+	PendingRevocation(ctx context.Context, versionID uuid.UUID) (*domain.CertificateVersion, error)
 	// MarkVersionRevoked is for versions whose CA was told to revoke them. [CARepository.RevokeIssued] does it too.
 	// A certificate whose newest version this is gets the status revoked, and its waiting jobs are deleted. After
 	// key_compromise the key counts as exposed for all certificates. The time and reason of a version that was
@@ -142,7 +149,8 @@ type InventoryRepository interface {
 	GetIssuer(ctx context.Context, id uuid.UUID) (*domain.Issuer, error)
 	CreateIssuer(ctx context.Context, i *domain.Issuer) error
 	UpdateIssuer(ctx context.Context, i *domain.Issuer) error
-	DeleteIssuer(ctx context.Context, id uuid.UUID) error
+	// DeleteIssuer returns [ErrNeedsForce], unless forced, if versions from an internal CA could not be revoked any more.
+	DeleteIssuer(ctx context.Context, id uuid.UUID, force bool) error
 
 	ListDestinations(ctx context.Context) ([]domain.Destination, error)
 	GetDestination(ctx context.Context, id uuid.UUID) (*domain.Destination, error)

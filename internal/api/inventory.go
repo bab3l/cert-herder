@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -30,6 +31,8 @@ type resource[T, In any] struct {
 	create func(port.TenantStore, context.Context, *T) error
 	update func(port.TenantStore, context.Context, *T) error
 	remove func(port.TenantStore, context.Context, uuid.UUID) error
+	// destroy, if set, is remove for ?force=true.
+	destroy func(port.TenantStore, context.Context, uuid.UUID) error
 	// input returns the object's current settings, over which an update is decoded.
 	input func(*T) (In, error)
 	// apply validates the settings and copies them to the object.
@@ -232,7 +235,19 @@ func (rs *resource[T, In]) handleDelete(h *Handlers, c *call) error {
 		return err
 	}
 	id, _, _, _ := rs.meta(v)
-	if err := rs.remove(c.store, c.Context(), id); err != nil {
+	remove := rs.remove
+	if rs.destroy != nil {
+		force, err := c.force()
+		if err != nil {
+			return err
+		}
+		if force {
+			remove = rs.destroy
+		}
+	}
+	if err := remove(c.store, c.Context(), id); errors.Is(err, port.ErrNeedsForce) {
+		return forceHint(err)
+	} else if err != nil {
 		return err
 	}
 	rs.log(h, c, "delete", v)
@@ -337,7 +352,13 @@ type issuerInput struct {
 var issuers = &resource[domain.Issuer, issuerInput]{
 	kind: "issuer",
 	list: port.TenantStore.ListIssuers, get: port.TenantStore.GetIssuer,
-	create: port.TenantStore.CreateIssuer, update: port.TenantStore.UpdateIssuer, remove: port.TenantStore.DeleteIssuer,
+	create: port.TenantStore.CreateIssuer, update: port.TenantStore.UpdateIssuer,
+	remove: func(st port.TenantStore, ctx context.Context, id uuid.UUID) error {
+		return st.DeleteIssuer(ctx, id, false)
+	},
+	destroy: func(st port.TenantStore, ctx context.Context, id uuid.UUID) error {
+		return st.DeleteIssuer(ctx, id, true)
+	},
 	input: func(i *domain.Issuer) (issuerInput, error) {
 		// Cloned, because decoding a patch over it would otherwise overwrite the stored configuration.
 		return issuerInput{Name: i.Name, Type: i.Type, Config: bytes.Clone(i.Config), Revision: i.Revision}, nil

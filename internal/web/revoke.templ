@@ -43,7 +43,8 @@ templ revocationDoneView(v revocationView) {
 			<p>
 				The decision is recorded: cert-herder treats these certificates as revoked and does not use the key again if it was reported stolen.
 				The CA has not confirmed all of it, so <strong>programs still accept what is listed as not confirmed</strong>.
-				Nothing was ordered to replace it. Repeating the revocation is safe; do it once the CA can be reached.
+				This is retried automatically until it succeeds, at least once an hour. You can also repeat it by hand; that is safe.
+				Nothing was ordered to replace it, and nothing will be by itself: to have a replacement, repeat the revocation, or issue the certificate again.
 			</p>
 		}
 		for i, a := range v.list {

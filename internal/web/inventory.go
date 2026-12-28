@@ -3,12 +3,14 @@ package web
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
@@ -549,8 +551,17 @@ func (k *kind) remove(c *call) error {
 	if err != nil {
 		return err
 	}
-	if err := c.api(http.MethodDelete, k.call(item), nil, nil); err != nil {
-		e, q := c.explain(err), k.deletion(item)
+	if err := c.api(http.MethodDelete, k.call(item)+forceQuery(c), nil, nil); err != nil {
+		q := k.deletion(item)
+		var known *apierr.Error
+		if errors.As(err, &known) {
+			if text, _, ok := strings.Cut(known.Message, ". Repeat with ?force=true"); ok {
+				_, lost, _ := strings.Cut(text, ": ")
+				q.Text, q.Force, q.Error = append(q.Text, sentence(lost)), "Delete it anyway", "It is still of use. Read what would be lost, and tick the box."
+				return c.confirm(known.Status, k.base(), q)
+			}
+		}
+		e := c.explain(err)
 		q.Error = e.Message
 		return c.confirm(e.Status, k.base(), q)
 	}

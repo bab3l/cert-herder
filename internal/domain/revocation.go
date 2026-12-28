@@ -1,6 +1,10 @@
 package domain
 
-import "github.com/google/uuid"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // RevocationReason says why a certificate is no longer to be trusted, as in RFC 5280.
 type RevocationReason string
@@ -41,13 +45,18 @@ type Revocation struct {
 	Issued []IssuedCertificate
 }
 
+// RevocationRetryDelay is how long to wait before asking a CA again to confirm a revocation, after the given number
+// of times in the background.
+func RevocationRetryDelay(attempts int) time.Duration {
+	return min(time.Minute<<min(attempts, 6), time.Hour)
+}
+
 // AffectedCertificate has versions that are not to be trusted any more. None in its lists has expired or was
 // revoked before.
 type AffectedCertificate struct {
-	ID       uuid.UUID
-	Name     string
-	IssuerID *uuid.UUID
-	Revoke   []CertificateVersion
+	ID     uuid.UUID
+	Name   string
+	Revoke []CertificateVersion
 	// StillValid are versions with a compromised key that no CA can be told about, and for a certificate that was
 	// asked for also those that are not concerned.
 	StillValid []CertificateVersion

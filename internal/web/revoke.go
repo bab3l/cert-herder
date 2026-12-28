@@ -34,12 +34,12 @@ func reasonText(r string) string {
 
 // revocable reports whether to offer revoking a version. Whether it can be is decided again by the API.
 func (v *certificateView) revocable(of version) bool {
-	return v.mayWrite && v.internal() && of.RevokedAt == nil && of.NotAfter.After(v.now)
+	return v.mayWrite && of.ProviderKind == "internal" && of.RevokedAt == nil && of.NotAfter.After(v.now)
 }
 
 // compromisable reports whether to offer to revoke a revoked version again, for a key that turned out to be stolen.
 func (v *certificateView) compromisable(of version) bool {
-	return v.mayWrite && v.internal() && of.RevokedAt != nil && of.RevocationReason != keyCompromise && of.NotAfter.After(v.now)
+	return v.mayWrite && of.ProviderKind == "internal" && of.RevokedAt != nil && of.RevocationReason != keyCompromise && of.NotAfter.After(v.now)
 }
 
 const keyCompromise = string(domain.RevokedKeyCompromise)
@@ -76,7 +76,7 @@ func (c *call) revocation(status int, message string) error {
 	case v.RevocationPending:
 		q.Title = "Repeat the revocation of version " + strconv.FormatInt(v.Sequence, 10) + " of " + cert.Name + "?"
 		q.Text = []string{
-			"The CA has not confirmed the revocation yet, so programs still accept this version. Repeating it is safe.",
+			"The CA has not confirmed the revocation yet, so programs still accept this version. It is retried automatically. Repeating it by hand is safe.",
 			"Choose the same reason as before. If the private key was stolen, " + stolen + ".",
 		}
 	default:

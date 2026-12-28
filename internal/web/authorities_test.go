@@ -423,24 +423,38 @@ func TestRevoke_notConfirmed(t *testing.T) {
 	s := newSite(t)
 	vault := s.vaultIssuer("vault")
 	cert := s.idIn(s.post(http.StatusSeeOther, "/web/certificates", "name", "api", "domains", "a.test", "source", "issuer:"+vault))
-	leaf := certtest.Server(t, certtest.CA(t, nil, "Vault CA"), "a.test")
+	leaf, issuer := certtest.Server(t, certtest.CA(t, nil, "Vault CA"), "a.test"), uuid.MustParse(vault)
 	v := &domain.CertificateVersion{
 		CertificateID: uuid.MustParse(cert), NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, LeafPEM: leaf.PEM(), PrivateKeyPEM: leaf.KeyPEM(t),
-		ProviderKind: domain.ProviderKindInternal,
+		ProviderKind: domain.ProviderKindInternal, IssuerID: &issuer,
 	}
 	s.must(s.data.InsertCertificateVersion(t.Context(), v))
 	path := "/web/certificates/" + cert
 	revoke := path + "/versions/" + v.ID.String() + "/revoke"
 	body := s.post(http.StatusServiceUnavailable, revoke, "confirm", "yes", "reason", "superseded").Body.String()
-	s.contains(body, "The revocation is not finished", "Vault cannot be reached", "programs still accept", "Repeating the revocation is safe",
+	s.contains(body, "The revocation is not finished", "Vault cannot be reached", "programs still accept", "retried automatically", "nothing will be by itself",
 		revoke+"?reason=superseded")
 	s.lacks(body, "connection refused", vaultToken, "still_valid")
 	after := s.get(path)
-	s.contains(after, "Revocation not finished", "Revocation not confirmed", "Repeat the revocation", "do not install these files")
+	s.contains(after, "Revocation not finished", "Revocation not confirmed", "retried automatically", "Repeat the revocation", "do not install these files")
 	s.lacks(after, "This version is revoked", "Revoke this version")
-	s.contains(s.get(revoke+"?reason=superseded"), "Repeating it is safe", `value="superseded" selected`)
+	s.contains(s.get(revoke+"?reason=superseded"), "retried automatically", `value="superseded" selected`)
 	s.contains(s.get("/"), "Revocation not finished", "programs still accept a version")
 	s.contains(s.get("/?state=unconfirmed"), path)
+
+	// It can be repeated after the certificate got another issuer, unless the old one was deleted.
+	s.save(http.StatusSeeOther, path, "name", "api", "domains", "a.test", "source", "issuer:"+s.vaultIssuer("other"))
+	s.contains(s.get(path), "Repeat the revocation")
+	remove := "/web/issuers/" + vault + "/delete"
+	s.lacks(s.get(remove), `name="force"`)
+	body = s.post(http.StatusConflict, remove).Body.String()
+	s.contains(body, `name="force"`, "could not be revoked here any more: 1", "not confirmed yet: 1")
+	s.lacks(body, "?force=true")
 	s.must(s.data.MarkVersionRevoked(t.Context(), v.Fingerprint, domain.RevokedSuperseded, time.Now()))
 	s.lacks(s.get("/"), "programs still accept a version")
+	next := certtest.Server(t, nil, "a.test")
+	s.must(s.data.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{
+		CertificateID: v.CertificateID, NotAfter: next.NotAfter, LeafPEM: next.PEM(), ProviderKind: domain.ProviderKindInternal, IssuerID: &issuer, Reopen: true,
+	}))
+	s.post(http.StatusSeeOther, remove, "force", "yes")
 }

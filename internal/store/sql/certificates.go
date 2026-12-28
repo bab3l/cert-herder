@@ -309,6 +309,7 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 		ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 		CustomACMEURL: r.CustomAcmeUrl.String, ChallengeType: domain.ChallengeType(r.ChallengeType.String),
 		CreatedAt: p.time(r.CreatedAt), RevokedAt: fromNullMillis(r.RevokedAt), RevocationReason: domain.RevocationReason(r.RevocationReason), RevocationPending: r.RevocationPending != 0,
+		IssuerID: p.nullID(r.IssuerID),
 	}, p.err
 }
 
@@ -418,6 +419,7 @@ func (t *tenantStore) prepareVersion(ctx context.Context, v *domain.CertificateV
 			ProviderKind: string(v.ProviderKind), AcmeProvider: nullString(string(v.ACMEProvider)),
 			CustomAcmeUrl: nullString(v.CustomACMEURL), ChallengeType: nullString(string(v.ChallengeType)),
 			Fingerprint: v.Fingerprint, Serial: v.Serial, PublicKeyHash: v.PublicKeyHash, RenewAfter: nullMillis(v.RenewAfter), CreatedAt: formatTime(v.CreatedAt),
+			IssuerID: nullID(v.IssuerID),
 		}))
 	}, nil
 }

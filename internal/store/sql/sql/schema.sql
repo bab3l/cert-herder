@@ -180,6 +180,7 @@ CREATE TABLE certificate_versions (
     revoked_at BIGINT,
     revocation_reason TEXT NOT NULL DEFAULT '',
     revocation_pending INTEGER NOT NULL DEFAULT 0,
+    issuer_id TEXT,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, certificate_id, sequence),
     FOREIGN KEY (tenant_id, certificate_id) REFERENCES certificates (tenant_id, id) ON DELETE CASCADE

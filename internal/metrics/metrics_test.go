@@ -11,6 +11,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/metrics"
+	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 	"github.com/cert-herder/cert-herder/internal/store/sqltest"
@@ -85,6 +86,14 @@ func TestObserve(t *testing.T) {
 	})
 	must(err)
 
+	vault := &domain.Issuer{Name: "vault", Type: domain.IssuerVaultPKI, Config: []byte("{}")}
+	must(st.CreateIssuer(t.Context(), vault))
+	revoked := &domain.Certificate{Name: "revoked", ProviderKind: domain.ProviderKindInternal, IssuerID: &vault.ID, Domains: []string{"x.test"}, Status: domain.StatusIssued}
+	must(st.CreateCertificate(t.Context(), revoked))
+	must(st.InsertCertificateVersion(t.Context(), &domain.CertificateVersion{CertificateID: revoked.ID, NotAfter: time.Now().Add(day), ProviderKind: domain.ProviderKindInternal, IssuerID: &vault.ID}))
+	_, err = st.StartRevocation(t.Context(), port.RevocationRequest{CertificateID: revoked.ID, Reason: domain.RevokedSuperseded, At: time.Now()})
+	must(err)
+
 	// A login under way is stored like a failed job, but must not look like one.
 	_, err = db.Exec("INSERT INTO jobs (id, tenant_id, kind, subject_id, state, attempts, max_attempts, run_at, locked_until, requested_by, created_at, updated_at) VALUES ('x', ?, 'delivery.login_attempt', 's', 'failed', 1, 1, 0, 0, '', 0, 0)", string(domain.DefaultTenant))
 	must(err)
@@ -110,6 +119,7 @@ func TestObserve(t *testing.T) {
 		`cert_herder_next_expiry_timestamp_seconds{renewal="automatic"} `, `cert_herder_next_expiry_timestamp_seconds{renewal="manual"} `,
 		`cert_herder_jobs{kind="cert.renew",state="queued"} 1`,
 		`cert_herder_jobs{kind="cert.issue",state="failed"} 0`, `cert_herder_destination_login_refusals_total{target="vault"} 0`,
+		`cert_herder_revocations_pending 1`, `cert_herder_jobs{kind="cert.revoke",state="queued"} 1`,
 		`cert_herder_jobs_due{kind="cert.renew"} 1`, `cert_herder_jobs_due{kind="cert.issue"} 0`,
 		`cert_herder_ca_expiry_timestamp_seconds{authority_id="00000000-0000-0000-0000-000000000001",role="issuing",state="active"} 4e+09`,
 		`cert_herder_ca_certificates_signed{authority_id="00000000-0000-0000-0000-000000000001",role="issuing",state="active"} 1`,

@@ -194,7 +194,7 @@ func checkAuthorities(t *testing.T, s testStore) {
 
 	// Nothing of use is deleted by accident.
 	now := time.Now()
-	if err := s.DeleteIssuer(ctx, f.issuer.ID); !errors.Is(err, port.ErrInUse) || !strings.Contains(err.Error(), "CAs") {
+	if err := s.DeleteIssuer(ctx, f.issuer.ID, false); !errors.Is(err, port.ErrInUse) || !strings.Contains(err.Error(), "CAs") {
 		t.Error(err)
 	}
 	if err := s.DeleteAuthority(ctx, f.issuer.ID, first.ID, false, now); !errors.Is(err, port.ErrInUse) || !strings.Contains(err.Error(), "not expired") {
@@ -249,7 +249,7 @@ func checkAuthorities(t *testing.T, s testStore) {
 	if got := states(); got != "gone gone gone" {
 		t.Error(got)
 	}
-	f.must(s.DeleteIssuer(ctx, f.issuer.ID))
+	f.must(s.DeleteIssuer(ctx, f.issuer.ID, false))
 }
 
 func TestStore_authoritiesTogether(t *testing.T) {
@@ -498,6 +498,104 @@ func checkRevocationEffects(t *testing.T, s testStore) {
 	}
 }
 
+func TestStore_pendingRevocations(t *testing.T) { checkPendingRevocations(t, openTestDB(t)) }
+
+// checkPendingRevocations runs against every supported database.
+func checkPendingRevocations(t *testing.T, s testStore) {
+	t.Helper()
+	ctx, f, now := t.Context(), newCAFixture(t, s), time.Now()
+	all := New(s.db, s.dialect)
+	count := func() int64 {
+		t.Helper()
+		n, err := all.CountPendingRevocations(ctx, now)
+		f.must(err)
+		return n
+	}
+	before := count() // other checks may have left some
+	issuer := func() *domain.Issuer {
+		i := &domain.Issuer{Name: "v-" + uuid.NewString(), Type: domain.IssuerVaultPKI, Config: []byte("{}")}
+		f.must(s.CreateIssuer(ctx, i))
+		return i
+	}
+	old, present := issuer(), issuer()
+	c := &domain.Certificate{Name: uuid.NewString(), Domains: []string{"a.test"}, ProviderKind: domain.ProviderKindInternal, IssuerID: &old.ID, Status: domain.StatusIssued}
+	f.must(s.CreateCertificate(ctx, c))
+	add := func(i *domain.Issuer) *domain.CertificateVersion {
+		leaf := certtest.Server(t, f.ca, "a.test")
+		v := &domain.CertificateVersion{CertificateID: c.ID, NotAfter: leaf.NotAfter, LeafPEM: leaf.PEM(), ProviderKind: domain.ProviderKindInternal, IssuerID: &i.ID, CreatedAt: now}
+		f.must(s.InsertCertificateVersion(ctx, v))
+		return v
+	}
+	first := add(old)
+	second := add(old)
+	c.IssuerID = &present.ID
+	f.must(s.UpdateCertificate(ctx, c))
+	third := add(present)
+	job := func(v *domain.CertificateVersion) *domain.Job {
+		t.Helper()
+		list, err := s.ListJobs(ctx, v.ID)
+		f.must(err)
+		if len(list) == 0 {
+			return nil
+		}
+		return &list[0]
+	}
+	revoke := func(v *domain.CertificateVersion, at time.Time) error {
+		_, err := s.StartRevocation(ctx, port.RevocationRequest{CertificateID: c.ID, VersionID: &v.ID, Reason: domain.RevokedSuperseded, At: at, RequestedBy: "alice"})
+		return err
+	}
+	if v, err := s.PendingRevocation(ctx, first.ID); err != nil || v != nil {
+		t.Errorf("%+v %v", v, err)
+	}
+
+	f.must(revoke(first, now))
+	v, err := s.PendingRevocation(ctx, first.ID)
+	f.must(err)
+	if v == nil || v.IssuerID == nil || *v.IssuerID != old.ID || v.RevocationReason != domain.RevokedSuperseded || v.RevokedAt != nil || count() != before+1 {
+		t.Fatalf("%+v, %d pending", v, count())
+	}
+	j := job(first)
+	if j == nil || j.Kind != domain.JobCertRevoke || j.State != domain.JobQueued || j.RequestedBy != "alice" || j.RunAt.Sub(now).Round(time.Second) != time.Minute {
+		t.Fatalf("%+v", j)
+	}
+	f.must(revoke(first, now.Add(time.Hour))) // by hand
+	if again := job(first); again.ID != j.ID || !again.RunAt.Equal(j.RunAt) {
+		t.Errorf("another job or time: %+v", again)
+	}
+
+	// The issuer is of use while there is something to revoke.
+	refused := func(i *domain.Issuer, want string) {
+		t.Helper()
+		if err := s.DeleteIssuer(ctx, i.ID, false); !errors.Is(err, port.ErrNeedsForce) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v, want %q", err, want)
+		}
+	}
+	refused(old, "any more: 2; revocations that it has not confirmed yet: 1")
+	fingerprint, _ := domain.LeafIdentity(first.LeafPEM)
+	f.must(s.MarkVersionRevoked(ctx, fingerprint, domain.RevokedSuperseded, now))
+	if job(first) != nil || count() != before {
+		t.Error("the job or the count was left after the CA had confirmed")
+	}
+	refused(old, "any more: 1; revocations that it has not confirmed yet: 0")
+	if err := s.DeleteIssuer(ctx, present.ID, true); !errors.Is(err, port.ErrInUse) || errors.Is(err, port.ErrNeedsForce) {
+		t.Errorf("deleted, although the certificate has it: %v", err)
+	}
+	f.must(s.DeleteIssuer(ctx, old.ID, true))
+	if err := revoke(second, now); !errors.Is(err, port.ErrNotSupported) || job(second) != nil {
+		t.Errorf("nobody can be asked: %v", err)
+	}
+	f.must(revoke(first, now)) // for a stolen key, nobody needs to be asked
+	if job(first) != nil {
+		t.Error("asks again about a version that is revoked")
+	}
+
+	// One that has expired is of no interest.
+	f.must(revoke(third, now))
+	if n, err := all.CountPendingRevocations(ctx, third.NotAfter); err != nil || n != 0 || count() != before+1 {
+		t.Errorf("%d pending after they expired, %v", n, err)
+	}
+}
+
 func TestStore_authorityNames(t *testing.T) { checkAuthorityNames(t, openTestDB(t)) }
 
 // checkAuthorityNames runs against every supported database.
@@ -588,7 +686,7 @@ func checkRevocationOrder(t *testing.T, s testStore) {
 		f.must(s.CreateCertificate(ctx, c))
 		version := func() *domain.CertificateVersion { // all with one key
 			v := certtest.Server(t, f.ca, "a.test", certtest.WithKey(leaf.Key))
-			return &domain.CertificateVersion{CertificateID: c.ID, NotAfter: v.NotAfter, LeafPEM: v.PEM(), ProviderKind: domain.ProviderKindInternal, CreatedAt: now}
+			return &domain.CertificateVersion{CertificateID: c.ID, NotAfter: v.NotAfter, LeafPEM: v.PEM(), ProviderKind: domain.ProviderKindInternal, IssuerID: &f.issuer.ID, CreatedAt: now}
 		}
 		old, newer, late := version(), version(), version()
 		f.must(s.InsertCertificateVersion(ctx, old))

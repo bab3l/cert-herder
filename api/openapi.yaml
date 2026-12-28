@@ -915,8 +915,10 @@ paths:
         For certificates from an internal CA. Without `replace`, revoking the newest version gives the certificate the status
         `revoked`, its waiting jobs are cancelled, and it is not renewed any more until an operator issues it again.
         After `key_compromise` everything of the tenant with the same key is revoked too. If a CA fails or refuses, the revocation
-        stays recorded and the version has `revocation_pending`; repeat the request. If a renewal is running, `replace` gives
-        409 (`in_progress`) after the revocation; repeat it then.
+        stays recorded and the version has `revocation_pending`. It is retried in the background, at least once an hour, until
+        the CA confirms or the version expires. The request can be repeated at any time, and must be for `replace`: nothing is
+        ordered in the background. If a renewal is running, `replace` gives 409 (`in_progress`) after the revocation; repeat it then.
+        The issuer that signed the version is asked, even if the certificate has another one by now.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1487,6 +1489,14 @@ paths:
       tags: [Configuration]
       summary: Delete an issuer
       operationId: deleteIssuer
+      description: |
+        Refused while certificates or CAs have it. Also refused, unless `force` is true, while versions that it signed as
+        an internal CA have not expired and are not revoked, as they could not be revoked here any more.
+      parameters:
+        - name: force
+          in: query
+          description: Delete it although versions from it could still be revoked
+          schema: {type: boolean, default: false}
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2929,8 +2939,10 @@ components:
         chain_pem: {type: string, description: "Only when getting one version"}
         created_at: {type: string, format: date-time}
         revoked_at: {type: string, format: date-time, description: "When it was revoked through cert-herder. Absent if it was not"}
-        revocation_pending: {type: boolean, description: "A revocation was asked for that the CA has not confirmed, so programs still accept the version"}
+        revocation_pending: {type: boolean, description: "A revocation was asked for that the CA has not confirmed, so programs still accept the version. It is retried in the background"}
         revocation_reason: {$ref: "#/components/schemas/RevocationReason"}
+        provider_kind: {$ref: "#/components/schemas/ProviderKind"}
+        issuer_id: {type: string, format: uuid, description: "The issuer that signed it, which may have been deleted since"}
 
     ImportInput:
       type: object

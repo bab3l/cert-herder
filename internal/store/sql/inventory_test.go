@@ -122,7 +122,7 @@ func checkInventory(t *testing.T, s testStore) {
 	if err := s.CreateProfile(ctx, &domain.Profile{Name: "inv"}); !errors.Is(err, port.ErrExists) {
 		t.Errorf("same name twice: %v", err)
 	}
-	if err := s.DeleteIssuer(ctx, issuer.ID); !errors.Is(err, port.ErrInUse) {
+	if err := s.DeleteIssuer(ctx, issuer.ID, false); !errors.Is(err, port.ErrInUse) {
 		t.Errorf("deleted an issuer in use: %v", err)
 	}
 

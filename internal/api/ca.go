@@ -13,10 +13,12 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
+	"github.com/cert-herder/cert-herder/internal/auth"
 	"github.com/cert-herder/cert-herder/internal/ca"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/cert-herder/cert-herder/internal/service/revocation"
 )
 
 const resourceAuthority = "ca"
@@ -505,7 +507,7 @@ func (h *Handlers) revokeSerial(c *call) error {
 	if err != nil {
 		return err
 	}
-	r, err := c.store.StartRevocation(c.Context(), port.RevocationRequest{Issued: issued, Reason: in.Reason, At: time.Now()})
+	r, err := c.store.StartRevocation(c.Context(), port.RevocationRequest{Issued: issued, Reason: in.Reason, At: time.Now(), RequestedBy: auth.Actor(c.Context())})
 	if err != nil {
 		return err
 	}
@@ -571,7 +573,7 @@ func (h *Handlers) revokeVersion(c *call) error {
 	}
 	now := time.Now()
 	r, err := c.store.StartRevocation(c.Context(), port.RevocationRequest{
-		CertificateID: cert.ID, VersionID: version, Reason: in.Reason, At: now,
+		CertificateID: cert.ID, VersionID: version, Reason: in.Reason, At: now, RequestedBy: auth.Actor(c.Context()),
 		Check: func(v, newest *domain.CertificateVersion, sameKey bool) error {
 			switch {
 			case !now.Before(v.NotAfter):
@@ -585,7 +587,7 @@ func (h *Handlers) revokeVersion(c *call) error {
 		},
 	})
 	if errors.Is(err, port.ErrNotSupported) {
-		return domain.InvalidError("this version is not from an internal CA; revoke it where it was issued")
+		return domain.InvalidError("this version is not from an internal CA whose issuer is here; revoke it where it was issued")
 	}
 	if err != nil {
 		return err
@@ -622,7 +624,7 @@ func (h *Handlers) revokeVersion(c *call) error {
 func notRevoked(c *call, err error) *apierr.Error {
 	e := toAPIError(c.Request, err)
 	return apierr.New(e.Status, e.Code, e.Message+". The revocation is recorded here, but its CA still has to revoke what still_valid lists, "+
-		"and nothing was ordered to replace it. Repeat the request for the same version")
+		"and nothing was ordered to replace it. That is retried in the background; to do it now, or to have a replacement, repeat the request for the same version")
 }
 
 // revokeAll tells the CAs. It goes on after an error, and returns the first. The lists have the certificates in the
@@ -638,12 +640,13 @@ func (h *Handlers) revokeAll(c *call, r *domain.Revocation, reason domain.Revoca
 			first = err
 		}
 	}
-	down := map[uuid.UUID]error{} // issuers that need not be asked again
+	cas := revocation.Service{CA: h.CA, Signer: h.ACME.Signer}
+	down := map[uuid.UUID]error{}
 	for _, a := range r.Certificates {
 		d := affectedDTO{CertificateID: a.ID, Name: a.Name, Revoked: []uuid.UUID{}, StillValid: []uuid.UUID{}}
 		for i := range a.Revoke {
 			v := &a.Revoke[i]
-			err := h.revoke(c, a.IssuerID, v, reason, down)
+			err := cas.Revoke(c.Context(), c.store, v, reason, down)
 			audit(a.ID, v.Serial, map[string]string{"version_id": v.ID.String()}, err)
 			if err != nil {
 				d.StillValid = append(d.StillValid, v.ID)
@@ -668,39 +671,6 @@ func (h *Handlers) revokeAll(c *call, r *domain.Revocation, reason domain.Revoca
 		}
 	}
 	return noNil(list), serials, first
-}
-
-func (h *Handlers) revoke(c *call, issuer *uuid.UUID, v *domain.CertificateVersion, reason domain.RevocationReason, down map[uuid.UUID]error) error {
-	// First here, as the certificate may have another issuer by now.
-	_, err := h.CA.RevokeCertificate(c.Context(), c.store, v.LeafPEM, reason)
-	if !errors.Is(err, port.ErrNotSupported) {
-		return err
-	}
-	if issuer == nil {
-		return domain.InvalidError("the certificate has no issuer any more; revoke it where it was issued")
-	}
-	if err := down[*issuer]; err != nil {
-		return err
-	}
-	i, err := c.store.GetIssuer(c.Context(), *issuer)
-	if err != nil {
-		return err
-	}
-	if i == nil {
-		return port.ErrBadReference
-	}
-	signer, err := h.signer(c, i)
-	if err == nil {
-		err = signer.Revoke(c.Context(), v.LeafPEM, reason)
-	}
-	if err != nil {
-		var failed port.CAError
-		if errors.As(err, &failed) {
-			down[*issuer] = err
-		}
-		return err
-	}
-	return c.store.MarkVersionRevoked(c.Context(), v.Fingerprint, reason, time.Now())
 }
 
 const maxSpread = 30 * 24 * 60 * 60

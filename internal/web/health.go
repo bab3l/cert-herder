@@ -129,7 +129,7 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 	}
 	if until := o.RevocationPendingUntil; until != nil && now.Before(*until) {
 		add(issueUnconfirmed, bad, "A revocation was asked for, but the CA has not confirmed it, so programs still accept a version that should be "+
-			"revoked, until %s. Repeat the revocation.", formatTime(*until))
+			"revoked, until %s. This is retried automatically, and you can repeat the revocation by hand.", formatTime(*until))
 	} else if revoked {
 		add(issueRevoked, bad, "The current version was revoked, and it is not renewed. Issue it again to get a new one.")
 	}

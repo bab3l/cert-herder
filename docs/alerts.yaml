@@ -23,6 +23,9 @@ groups:
       - alert: DeliveriesNotDone
         expr: max by (state) (cert_herder_deliveries{state=~"failed|retrying|drifted"}) > 0
         for: 1h
+      - alert: RevocationNotConfirmed # programs still accept the certificate; the log says what the CA refuses
+        expr: max(cert_herder_revocations_pending) > 0
+        for: 10m
       - alert: CAExpiresSoon # add another CA and activate it
         expr: min by (authority_id) (cert_herder_ca_expiry_timestamp_seconds{role="issuing", state="active"}) - time() < 90 * 86400
         for: 1h

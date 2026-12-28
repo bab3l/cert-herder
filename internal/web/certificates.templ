@@ -166,7 +166,7 @@ templ currentVersion(v certificateView) {
 	} else {
 		if v.current.RevocationPending {
 			<p class="notice bad">
-				<strong>The revocation is not finished.</strong> The CA has not confirmed it, so programs still accept this version. Repeat the revocation; that is safe.
+				<strong>The revocation is not finished.</strong> The CA has not confirmed it, so programs still accept this version. This is retried automatically. You can also repeat it by hand; that is safe.
 			</p>
 		}
 		if v.current.RevokedAt != nil {

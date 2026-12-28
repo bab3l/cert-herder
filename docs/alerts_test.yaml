@@ -76,6 +76,16 @@ tests:
     alert_rule_test:
       - {eval_time: 60m, alertname: DeliveriesNotDone, exp_alerts: []}
       - {eval_time: 80m, alertname: DeliveriesNotDone, exp_alerts: [{exp_labels: {state: failed}}]}
+  - name: RevocationNotConfirmed
+    interval: 1m
+    input_series:
+      - {series: 'cert_herder_revocations_pending{instance="a"}', values: '0x9 1x4 0x14 2x30 0x20'}
+      - {series: 'cert_herder_revocations_pending{instance="b"}', values: '0x9 1x4 0x14 2x30 0x20'}
+    alert_rule_test:
+      - {eval_time: 24m, alertname: RevocationNotConfirmed, exp_alerts: []} # it was confirmed soon
+      - {eval_time: 35m, alertname: RevocationNotConfirmed, exp_alerts: []}
+      - {eval_time: 45m, alertname: RevocationNotConfirmed, exp_alerts: [{exp_labels: {}}]}
+      - {eval_time: 70m, alertname: RevocationNotConfirmed, exp_alerts: []}
   - name: CAs # the clock starts at 0
     interval: 1m
     input_series:
