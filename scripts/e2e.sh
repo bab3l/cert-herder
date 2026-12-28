@@ -165,6 +165,36 @@ check "consumer downloads the same key" "$(api GET "/certificates/$cert/versions
 check "consumer may not import" "$(api POST /certificates/import '{"files":[]}' | grep -c forbidden)" 1
 key=$admin_key
 
+# --- Client certificate from the built-in CA, for mutual TLS
+
+ca=$(api POST /issuers '{"name":"clients","type":"builtin","config":{"crl_base_url":"'"${replicas[0]}"'"}}' | json 'd["id"]')
+api POST "/issuers/$ca/authorities" '{"method":"generate","subject":{"common_name":"Clients CA"},"permitted_dns_names":["checks.test"],"activate":true}' >"$work/ca.json"
+check "CA is made without showing a key" "$(grep -c 'PRIVATE KEY' "$work/ca.json")" 0
+client_profile=$(api POST /profiles '{"name":"checks","usage":"client","key_type":"ec256","lifetime_seconds":7776000,"name_patterns":["*.checks.test"]}' | json 'd["id"]')
+client=$(api POST /certificates '{"name":"icinga","domains":["icinga.checks.test"],"issuer_id":"'"$ca"'","profile_id":"'"$client_profile"'"}' | json 'd["id"]')
+job=$(api POST "/certificates/$client/issue" | json 'd["id"]')
+eventually "client certificate is signed" "api GET /jobs/$job | json 'd[\"state\"]'" succeeded
+api GET "/issuers/$ca/trust-bundle" >"$work/trust.pem"
+api GET "/certificates/$client/versions/current/bundle.pem?key=true" >"$work/client.pem"
+check "it is valid for clients only" "$(openssl verify -CAfile "$work/trust.pem" -untrusted "$work/client.pem" -purpose sslclient "$work/client.pem" >/dev/null 2>&1; echo $?
+	openssl verify -CAfile "$work/trust.pem" -untrusted "$work/client.pem" -purpose sslserver "$work/client.pem" >/dev/null 2>&1 && echo server)" 0
+
+# crls: fetches the CRLs that the certificates in the bundle name.
+crls() {
+	local url
+	openssl storeutl -noout -text -certs "$work/client.pem" 2>/dev/null | grep -oE 'URI:http[^ ]+' | cut -c5- | sort -u | while read -r url; do
+		curl -sf "$url" | openssl crl -inform DER
+	done >"$work/crls.pem"
+}
+revoked() {
+	crls
+	openssl verify -CAfile "$work/trust.pem" -untrusted "$work/client.pem" -CRLfile "$work/crls.pem" -crl_check_all "$work/client.pem" 2>&1 |
+		grep -oE 'certificate revoked|: OK|unable to get certificate CRL'
+}
+check "not revoked" "$(revoked)" ": OK"
+api POST "/certificates/$client/versions/current/revoke" '{"reason":"key_compromise"}' >/dev/null
+eventually "revoked in the CRL" revoked "certificate revoked"
+
 # --- A replica is killed and Vault is lost
 
 docker kill "$name-1" >/dev/null

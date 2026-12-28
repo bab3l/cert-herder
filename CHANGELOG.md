@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0 (not released yet)
+
+- **Built-in CA** (issuer type `builtin`): made here for home use, signed by an offline root, or imported; with
+  name limits, rotation, revocation and CRLs. See [docs/internal-ca.md](docs/internal-ca.md)
+- **Vault PKI** (issuer type `vault_pki`) for HashiCorp Vault and OpenBao. See [docs/vault.md](docs/vault.md)
+- **Client certificates** for monitoring checks in Icinga, Datadog and New Relic, with a script that collects renewed
+  ones. See [docs/monitoring-checks.md](docs/monitoring-checks.md)
+- Downloads as PFX, and as one PEM file with the key
+- A warning, metrics and an alert for certificates that were renewed but not collected
+- Signing of certificate requests (CSRs) made elsewhere, and trust bundles
+- Metrics and alerts for CAs that expire and CRLs that are not renewed
+- Fix: a shorter configuration in an update of an issuer was stored damaged, and the issuer could not be read any more
+
+Upgrading migrates the database (009 and 010). Make a backup first: going back is refused once there are CAs.
+
 ## 0.1.0 (2026-12-28)
 
 First release. It issues, imports, renews and delivers TLS certificates for one organisation.
