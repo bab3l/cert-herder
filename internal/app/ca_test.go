@@ -94,7 +94,7 @@ func TestCompose_builtinCA(t *testing.T) {
 	f.do(f.admin, "POST", "/certificates/"+cert+"/issue", "", http.StatusAccepted)
 	first := f.waitFor(cert, "")
 	leaf := parseLeaf(t, first.LeafPEM)
-	if leaf.Subject.String() != "CN=c.test" || !slices.Equal(leaf.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) || leaf.NotAfter.Sub(time.Now()) > 7*24*time.Hour || !first.HasPrivateKey {
+	if leaf.Subject.String() != "CN=c.test" || !slices.Equal(leaf.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) || time.Until(leaf.NotAfter) > 7*24*time.Hour || !first.HasPrivateKey {
 		t.Errorf("%s %v %s", leaf.Subject, leaf.ExtKeyUsage, leaf.NotAfter)
 	}
 	if f.revoked(first) {

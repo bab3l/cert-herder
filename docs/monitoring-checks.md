@@ -208,8 +208,9 @@ a [private location needs that CA](https://docs.datadoghq.com/synthetics/platfor
 in `/etc/datadog/certs`. Do not use "Ignore server certificate error" to get around it.
 
 Not confirmed in Datadog's documentation: whether it accepts an encrypted key, and whether it sends
-intermediate certificates from the `.crt` file. If it does not, give the site the intermediate CA too:
-the certificates after the first in `client.crt`. The built-in CA's trust bundle has only roots. Check a test run after the first upload.
+intermediate certificates from the `.crt` file. If it does not, give the site the intermediate CA
+too: the certificates after the first in `client.crt`. The built-in CA's trust bundle has only roots. Check a
+test run after the first upload.
 
 ## New Relic
 
