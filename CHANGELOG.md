@@ -13,6 +13,8 @@
 - Web pages for all of this: setting up and replacing CAs, exporting the root's key, revoking, and signing CSRs
 - The API shows when and why a version was revoked, and answers 502 or 503 when a CA fails or cannot be reached
 - Metrics and alerts for CAs that expire and CRLs that are not renewed
+- A revocation that the CA has not confirmed is shown, tried again until it is, and has a metric and an alert
+- An issuer from Vault PKI cannot be deleted while certificates from it are valid, unless forced
 - Imports no longer replace a certificate that was revoked
 - Profiles must ask for a lifetime of at least one hour. Older ones with less keep working until they are changed
 - Fix: an IP address with a zone, such as `fe80::1%eth0`, was accepted as a name
