@@ -531,6 +531,14 @@ func TestPauseIsPerTenantAndServer(t *testing.T) {
 	if _, err := s.Sign(t.Context(), request(t, "a.test")); !errors.Is(err, errPaused) {
 		t.Errorf("another issuer at the same server: %v", err)
 	}
+	elsewhere := other // behind the same proxy
+	elsewhere.ID, elsewhere.Config = uuid.New(), []byte(strings.Replace(string(other.Config), f.vault.url, f.vault.url+"/second", 1))
+	if s, err = f.provider.Signer(t.Context(), f.store, &elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Sign(t.Context(), request(t, "a.test")); err == nil || errors.Is(err, errPaused) {
+		t.Errorf("another path at the same host: %v", err)
+	}
 	theirs := f.all.Tenant(f.tenant(t))
 	their := *f.issuer
 	their.ID = uuid.Nil
@@ -563,25 +571,27 @@ func TestChainMustHaveSigned(t *testing.T) {
 		f.vault.set(func() { f.vault.cas = cas })
 	}
 	for name, cas := range map[string][]*certtest.Cert{
-		"unrelated":           {stranger},
-		"unrelated after":     {f.vault.ca, between},
-		"unrelated root":      {f.vault.ca, stranger},
-		"the wrong way round": {f.vault.root, f.vault.ca},
+		"unrelated":       {stranger},
+		"unrelated after": {f.vault.ca, between},
+		"unrelated root":  {f.vault.ca, stranger},
 	} {
 		answer(cas...)
 		_, err := f.signer().Sign(t.Context(), request(t, "a.test"))
 		var invalid domain.InvalidError
-		if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "did not sign") {
+		if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "signed neither") {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
 	// A CA that two roots have signed has both certificates in the chain.
 	root2 := certtest.CA(t, nil, "second root")
 	cross := certtest.CA(t, root2, "issuing", certtest.WithKey(f.vault.ca.Key))
-	answer(f.vault.ca, f.vault.root, cross, root2)
-	got, err := f.signer().Sign(t.Context(), request(t, "a.test"))
-	if err != nil || string(got.ChainPEM) != string(f.vault.ca.PEM())+string(cross.PEM()) {
-		t.Errorf("got %v", err)
+	// Vault can be told to send any order.
+	for _, cas := range [][]*certtest.Cert{{f.vault.ca, f.vault.root, cross, root2}, {f.vault.ca, root2, f.vault.root, cross}, {root2, f.vault.root, f.vault.ca, cross}} {
+		answer(cas...)
+		got, err := f.signer().Sign(t.Context(), request(t, "a.test"))
+		if err != nil || string(got.ChainPEM) != string(f.vault.ca.PEM())+string(cross.PEM()) {
+			t.Errorf("got %v", err)
+		}
 	}
 }
 

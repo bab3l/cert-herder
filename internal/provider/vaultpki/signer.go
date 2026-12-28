@@ -89,22 +89,24 @@ func (s *signer) Sign(ctx context.Context, r port.SignRequest) (*port.SignedCert
 	return &port.SignedCertificate{CertificatePEM: encode(leaf), ChainPEM: chain}, nil
 }
 
-// chainOf returns the CA certificates without the roots. Each must have signed the leaf or one of those before it,
-// which also allows for a CA that another one has signed as well.
+// chainOf returns the CA certificates without the roots, each after one that it has signed. Vault's administrator
+// may have set another order. A CA that another one has signed as well is there twice.
 func chainOf(leaf *x509.Certificate, certs []*x509.Certificate) ([]byte, error) {
 	signed := []*x509.Certificate{leaf}
+	rest := slices.DeleteFunc(slices.Clone(certs), leaf.Equal)
 	var chain []byte
-	for _, c := range certs {
-		if c.Equal(leaf) {
-			continue
+	for len(rest) > 0 {
+		i := slices.IndexFunc(rest, func(ca *x509.Certificate) bool {
+			return slices.ContainsFunc(signed, func(child *x509.Certificate) bool { return child.CheckSignatureFrom(ca) == nil })
+		})
+		if i < 0 {
+			return nil, fmt.Errorf("the chain that Vault returned has a certificate, %q, that signed neither the new one nor a CA of the chain; "+
+				"check the issuers of the PKI mount", rest[0].Subject.CommonName)
 		}
-		if !slices.ContainsFunc(signed, func(child *x509.Certificate) bool { return child.CheckSignatureFrom(c) == nil }) {
-			return nil, fmt.Errorf("the chain that Vault returned has a certificate, %q, that did not sign the one before it; "+
-				"check the issuers of the PKI mount", c.Subject.CommonName)
-		}
-		signed = append(signed, c)
-		if !selfSigned(c) {
-			chain = append(chain, encode(c)...)
+		ca := rest[i]
+		signed, rest = append(signed, ca), slices.Delete(rest, i, i+1)
+		if !selfSigned(ca) {
+			chain = append(chain, encode(ca)...)
 		}
 	}
 	return chain, nil

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,7 +45,7 @@ type clientKey struct {
 	login  vaultlogin.Login
 }
 
-// serverKey is what a tenant's issuers at one host have in common: if it does not answer, none of them can use it.
+// serverKey is what a tenant's issuers at one address have in common: if it does not answer, none of them can use it.
 type serverKey struct {
 	tenant domain.TenantID
 	host   string
@@ -100,7 +101,7 @@ func (p *Provider) Signer(_ context.Context, store port.TenantStore, issuer *dom
 	}
 	host := l.Address
 	if u, err := url.Parse(l.Address); err == nil {
-		host = u.Host
+		host = u.Host + strings.TrimSuffix(u.Path, "/") // a proxy may have several servers behind it
 	}
 	return &signer{provider: p, client: s.client, server: serverKey{store.TenantID(), host}, changed: issuer.UpdatedAt, mount: c.Mount, role: c.Role}, nil
 }

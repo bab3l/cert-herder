@@ -139,7 +139,8 @@ settings or a path changed. `GET /api/v1/certificates/{id}/deliveries` shows the
   before use at most three of the four attempts that are safe, so that a new one can be tried at once. If
   that is refused too, the next new one waits until 16 minutes after the last refusal.
   If more than three secret IDs of a role are wrong, they take turns, three every 16 minutes.
-  When a login works, all destinations with the same credentials go on at once.
+  When a login works, all destinations with the same credentials go on at once, and earlier refusals count no more.
+  Those from the 10 seconds before it still do, because Vault may have counted them after it.
   A login without a clear answer, such as one that timed out, may have been refused, so it counts too until
   another works. After four of them, or three with one secret ID, the next waits 16 minutes.
   To avoid that, cert-herder asks `sys/health` before its first login and after one without an answer, and waits
