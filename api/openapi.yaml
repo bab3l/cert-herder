@@ -935,6 +935,10 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "500":
           $ref: "#/components/responses/ServerError"
+        "502":
+          $ref: "#/components/responses/CAFailed"
+        "503":
+          $ref: "#/components/responses/CAUnavailable"
 
   /api/v1/certificates/{id}/sign-csr:
     parameters:
@@ -950,7 +954,8 @@ paths:
       operationId: signCSR
       description: |
         Stores a version without a private key. Of the CSR only the public key is used: names, usage and lifetime are those of
-        the certificate and its profile. Such a version is not renewed automatically. Consumers can do this for their own
+        the certificate and its profile. A key that is weaker than the profile's `key_type` is refused. Such a version is not
+        renewed automatically. Consumers can do this for their own
         certificates.
       security:
         - ApiKeyAuth: []
@@ -982,6 +987,10 @@ paths:
           $ref: "#/components/responses/TooLarge"
         "500":
           $ref: "#/components/responses/ServerError"
+        "502":
+          $ref: "#/components/responses/CAFailed"
+        "503":
+          $ref: "#/components/responses/CAUnavailable"
 
   /api/v1/jobs/{id}:
     parameters:
@@ -1865,6 +1874,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/ServerError"
+        "502":
+          $ref: "#/components/responses/CAFailed"
+        "503":
+          $ref: "#/components/responses/CAUnavailable"
 
   /api/v1/issuers/{id}/issued:
     parameters:
@@ -2733,6 +2746,18 @@ components:
             $ref: "#/components/schemas/Error"
     ServerError:
       description: Server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    CAFailed:
+      description: The CA's server refused cert-herder's login or failed (`ca_failed`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    CAUnavailable:
+      description: The CA's server cannot be reached, or is sealed or busy; try again later (`ca_unavailable`)
       content:
         application/json:
           schema:
