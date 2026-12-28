@@ -23,7 +23,7 @@ default tenant.
 - A certificate from your own CA can be **revoked** for a reason, version by version, and you can have a **CSR** of
   a device with its own key signed (paste it or upload it).
 - **Private key**, **PEM bundle with key** and **PFX file** on a certificate's page ask for confirmation and are
-  recorded in the **Audit log**. A PFX file is protected by a password that you choose (12 characters or more,
+  recorded in the **Audit log**. A PFX file is protected by a password that you choose (12 ASCII characters or more,
   entered twice); it is not stored. Use the legacy format only for software that cannot read the modern one,
   because its encryption is weak.
 - A certificate's page shows when the current version was last collected: its key downloaded, or delivered to a

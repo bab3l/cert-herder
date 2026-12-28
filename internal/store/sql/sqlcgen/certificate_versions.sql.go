@@ -27,7 +27,7 @@ func (q *Queries) CountCompromisedKeys(ctx context.Context, arg CountCompromised
 }
 
 const getCertificateVersion = `-- name: GetCertificateVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2 AND id = ?3
 `
 
@@ -60,6 +60,7 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 		&i.CreatedAt,
 		&i.RenewCheckAt,
 		&i.KeyReadAt,
+		&i.DeliveredAt,
 		&i.PublicKeyHash,
 		&i.RevokedAt,
 		&i.RevocationReason,
@@ -68,7 +69,7 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 }
 
 const getLatestVersion = `-- name: GetLatestVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC LIMIT 1
 `
@@ -101,6 +102,7 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 		&i.CreatedAt,
 		&i.RenewCheckAt,
 		&i.KeyReadAt,
+		&i.DeliveredAt,
 		&i.PublicKeyHash,
 		&i.RevokedAt,
 		&i.RevocationReason,
@@ -176,7 +178,7 @@ func (q *Queries) InsertCompromisedKey(ctx context.Context, arg InsertCompromise
 }
 
 const listCertificateVersions = `-- name: ListCertificateVersions :many
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC
 `
@@ -215,6 +217,7 @@ func (q *Queries) ListCertificateVersions(ctx context.Context, arg ListCertifica
 			&i.CreatedAt,
 			&i.RenewCheckAt,
 			&i.KeyReadAt,
+			&i.DeliveredAt,
 			&i.PublicKeyHash,
 			&i.RevokedAt,
 			&i.RevocationReason,

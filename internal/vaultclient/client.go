@@ -285,7 +285,7 @@ func (c *Client) request(ctx context.Context, token, method, path string, body, 
 		decodeErr = json.Unmarshal(envelope.Data, out)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		e := &Error{Status: resp.StatusCode, Method: method, Path: path, raw: envelope.Errors}
+		e := &Error{Status: resp.StatusCode, Method: method, Path: path, raw: envelope.Errors, FromVault: decodeErr == nil && envelope.Errors != nil}
 		if resp.StatusCode < 400 {
 			e.Messages = []string{"unexpected redirect; set the address to the server that answers directly"}
 		}

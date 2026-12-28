@@ -12,7 +12,7 @@ import (
 
 const certificateCollections = `-- name: CertificateCollections :many
 SELECT c.id AS certificate_id, cur.key_read_at,
-       CAST(COALESCE((SELECT MAX(d.delivered_at) FROM deliveries d WHERE d.tenant_id = cur.tenant_id AND d.version_id = cur.id), 0) AS BIGINT) AS delivered_at,
+       cur.delivered_at,
        CAST(COALESCE(old.not_after, '') AS TEXT) AS collected_not_after,
        CAST(COALESCE(newer.created_at, '') AS TEXT) AS uncollected_since
 FROM certificates c
@@ -21,8 +21,7 @@ INNER JOIN certificate_versions cur ON cur.tenant_id = c.tenant_id AND cur.certi
 LEFT JOIN (
     SELECT v.certificate_id, MAX(v.sequence) AS sequence FROM certificate_versions v
     WHERE v.tenant_id = ?1 AND (CAST(?2 AS TEXT) = '' OR v.certificate_id = ?2)
-      AND (v.key_read_at IS NOT NULL OR EXISTS (
-        SELECT 1 FROM deliveries d WHERE d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.delivered_at IS NOT NULL))
+      AND (v.key_read_at IS NOT NULL OR v.delivered_at IS NOT NULL)
     GROUP BY v.certificate_id
 ) l ON l.certificate_id = c.id AND l.sequence < cur.sequence AND cur.private_key_pem <> '' AND c.status <> 'revoked'
 LEFT JOIN certificate_versions old ON old.tenant_id = c.tenant_id AND old.certificate_id = l.certificate_id AND old.sequence = l.sequence
@@ -40,7 +39,7 @@ type CertificateCollectionsParams struct {
 type CertificateCollectionsRow struct {
 	CertificateID     string
 	KeyReadAt         sql.NullInt64
-	DeliveredAt       int64
+	DeliveredAt       sql.NullInt64
 	CollectedNotAfter string
 	UncollectedSince  string
 }
@@ -81,8 +80,7 @@ const countUncollected = `-- name: CountUncollected :one
 SELECT COUNT(*) AS total, CAST(COALESCE(MIN(old.not_after), '') AS TEXT) AS first_not_after
 FROM (
     SELECT v.tenant_id, v.certificate_id, MAX(v.sequence) AS sequence FROM certificate_versions v
-    WHERE v.key_read_at IS NOT NULL OR EXISTS (
-        SELECT 1 FROM deliveries d WHERE d.tenant_id = v.tenant_id AND d.version_id = v.id AND d.delivered_at IS NOT NULL)
+    WHERE v.key_read_at IS NOT NULL OR v.delivered_at IS NOT NULL
     GROUP BY v.tenant_id, v.certificate_id
 ) l
 INNER JOIN certificates c ON c.tenant_id = l.tenant_id AND c.id = l.certificate_id AND c.status <> 'revoked'
@@ -105,8 +103,25 @@ func (q *Queries) CountUncollected(ctx context.Context) (CountUncollectedRow, er
 	return i, err
 }
 
-const setVersionKeyRead = `-- name: SetVersionKeyRead :execrows
+const setVersionDelivered = `-- name: SetVersionDelivered :exec
 
+UPDATE certificate_versions SET delivered_at = ?1
+WHERE tenant_id = ?2 AND id = ?3 AND COALESCE(delivered_at, 0) < ?1
+`
+
+type SetVersionDeliveredParams struct {
+	DeliveredAt sql.NullInt64
+	TenantID    string
+	ID          string
+}
+
+// A version is collected when its key was read or it was delivered to a destination.
+func (q *Queries) SetVersionDelivered(ctx context.Context, arg SetVersionDeliveredParams) error {
+	_, err := q.db.ExecContext(ctx, setVersionDelivered, arg.DeliveredAt, arg.TenantID, arg.ID)
+	return err
+}
+
+const setVersionKeyRead = `-- name: SetVersionKeyRead :execrows
 UPDATE certificate_versions SET key_read_at = ?1
 WHERE tenant_id = ?2 AND certificate_id = ?3 AND id = ?4
 `
@@ -118,7 +133,6 @@ type SetVersionKeyReadParams struct {
 	ID            string
 }
 
-// A version is collected when its key was read or it was delivered to a destination.
 func (q *Queries) SetVersionKeyRead(ctx context.Context, arg SetVersionKeyReadParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setVersionKeyRead,
 		arg.KeyReadAt,

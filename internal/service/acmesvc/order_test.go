@@ -384,7 +384,7 @@ func TestService_internalIssuer(t *testing.T) {
 	f := newOrderFixture(t)
 	issuer := &domain.Issuer{Name: "ca", Type: domain.IssuerBuiltin, Config: []byte(`{}`)}
 	f.must(f.st.CreateIssuer(t.Context(), issuer))
-	lifetime := 3600
+	lifetime := 86400 // the CA below gives a day
 	profile := &domain.Profile{Name: "p", Usage: domain.UsageClient, NamePatterns: []string{"**"}, KeyType: "ec384", LifetimeSeconds: &lifetime}
 	f.must(f.st.CreateProfile(t.Context(), profile))
 	f.edit(func(c *domain.Certificate) {
@@ -395,7 +395,7 @@ func TestService_internalIssuer(t *testing.T) {
 	j, err := f.svc.Enqueue(t.Context(), domain.DefaultTenant, f.id, domain.JobCertIssue)
 	f.must(err)
 	f.must(f.svc.JobHandlers(time.Hour)[j.Kind](t.Context(), j))
-	if o := f.log.orders[0]; o.Issuer == nil || o.Usage != domain.UsageClient || o.Lifetime != time.Hour || o.KeyType != "ec384" {
+	if o := f.log.orders[0]; o.Issuer == nil || o.Usage != domain.UsageClient || o.Lifetime != 24*time.Hour || o.KeyType != "ec384" {
 		t.Errorf("order %+v", o)
 	}
 	if v := f.latest(); v.ProviderKind != domain.ProviderKindInternal || v.ACMEProvider != "" || v.CustomACMEURL != "" {

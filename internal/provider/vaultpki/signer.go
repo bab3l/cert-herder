@@ -3,6 +3,7 @@ package vaultpki
 import (
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ const (
 type signer struct {
 	provider    *Provider
 	client      *vaultclient.Client
-	key         clientKey
+	server      serverKey
 	changed     time.Time
 	mount, role string
 }
@@ -81,13 +82,53 @@ func (s *signer) Sign(ctx context.Context, r port.SignRequest) (*port.SignedCert
 	if err != nil {
 		return nil, fmt.Errorf("the chain that Vault returned: %w", err)
 	}
+	chain, err := chainOf(leaf, certs)
+	if err != nil {
+		return nil, domain.InvalidError(err.Error())
+	}
+	return &port.SignedCertificate{CertificatePEM: encode(leaf), ChainPEM: chain}, nil
+}
+
+// chainOf returns the CA certificates without the roots. Each must have signed the leaf or one of those before it,
+// which also allows for a CA that another one has signed as well.
+func chainOf(leaf *x509.Certificate, certs []*x509.Certificate) ([]byte, error) {
+	signed := []*x509.Certificate{leaf}
 	var chain []byte
 	for _, c := range certs {
-		if !selfSigned(c) && !c.Equal(leaf) {
+		if c.Equal(leaf) {
+			continue
+		}
+		if !slices.ContainsFunc(signed, func(child *x509.Certificate) bool { return child.CheckSignatureFrom(c) == nil }) {
+			return nil, fmt.Errorf("the chain that Vault returned has a certificate, %q, that did not sign the one before it; "+
+				"check the issuers of the PKI mount", c.Subject.CommonName)
+		}
+		signed = append(signed, c)
+		if !selfSigned(c) {
 			chain = append(chain, encode(c)...)
 		}
 	}
-	return &port.SignedCertificate{CertificatePEM: encode(leaf), ChainPEM: chain}, nil
+	return chain, nil
+}
+
+// onlyHostNames reports whether the subject alternative names are all DNS names or IP addresses. Go leaves out
+// names of other kinds, such as a Windows user principal name, so their tags are looked at here.
+func onlyHostNames(leaf *x509.Certificate) bool {
+	for _, ext := range leaf.Extensions {
+		if !ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 17}) {
+			continue
+		}
+		var names []asn1.RawValue
+		if rest, err := asn1.Unmarshal(ext.Value, &names); err != nil || len(rest) > 0 {
+			return false
+		}
+		for _, n := range names {
+			const dnsName, ipAddress = 2, 7 // RFC 5280, GeneralName
+			if n.Class != asn1.ClassContextSpecific || (n.Tag != dnsName && n.Tag != ipAddress) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func newSignRequest(r port.SignRequest) (*signRequest, error) {
@@ -140,7 +181,7 @@ func (s *signer) checkLeaf(leaf *x509.Certificate, r port.SignRequest) error {
 	slices.Sort(got)
 	slices.Sort(want)
 	cn := canonical(leaf.Subject.CommonName)
-	if !slices.Equal(slices.Compact(got), slices.Compact(want)) || len(leaf.EmailAddresses)+len(leaf.URIs) > 0 ||
+	if !slices.Equal(slices.Compact(got), slices.Compact(want)) || !onlyHostNames(leaf) ||
 		(cn != "" && !slices.Contains(want, cn)) {
 		return fmt.Errorf("vault signed other names than those of the certificate; set use_csr_common_name=false and "+
 			"use_csr_sans=false on the role %q, and remove fixed names from it", s.role)
@@ -199,6 +240,13 @@ func (s *signer) explain(err error, path string) error {
 	if !errors.As(err, &e) {
 		return fault(err)
 	}
+	// Something in front of Vault, such as a proxy or a firewall, can answer for it, and that may pass.
+	if !e.FromVault {
+		if e.Status < http.StatusInternalServerError {
+			err = fmt.Errorf("the answer is not from Vault; check what is in front of it: %w", err)
+		}
+		return fault(err)
+	}
 	var hint string
 	switch {
 	case e.Status == http.StatusForbidden:
@@ -213,6 +261,8 @@ func (s *signer) explain(err error, path string) error {
 		hint = fmt.Sprintf("the certificate has no name short enough for a common name; set require_cn=false on the role %q", s.role)
 	case e.Has("beyond the expiration of the CA certificate"):
 		hint = "the lifetime ends after the CA certificate does; shorten it, or renew the CA"
+	case e.Has("Either ttl or not_after"):
+		hint = fmt.Sprintf("the role %q has a fixed not_after, which does not go with a lifetime in the profile; remove one of them", s.role)
 	case e.Has("no default issuer"):
 		hint = fmt.Sprintf("the PKI mount %q has no CA certificate", s.mount)
 	case e.Has("no handler for route"):

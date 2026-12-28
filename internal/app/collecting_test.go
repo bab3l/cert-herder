@@ -97,7 +97,7 @@ func TestCollecting(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{}`, `{"password":""}`, `{"password":"elevenchars"}`, `{"password":"` + strings.Repeat("x", 300) + `"}`,
-		`{"password":"with a clef 𝄞 in it"}`, `{"password":"` + password + `","format":"other"}`,
+		`{"password":"with a clef 𝄞 in it"}`, `{"password":"pässword is not ASCII"}`, `{"password":"` + password + `","format":"other"}`,
 	} {
 		pfx("current", body, http.StatusBadRequest)
 	}
