@@ -162,6 +162,7 @@ func TestIntegration_Postgres_Deliveries(t *testing.T) {
 
 func TestIntegration_Postgres_Upgrade(t *testing.T) {
 	checkUpgrade(t, privateSchema(t), dialectPostgres)
+	checkUpgradeFromV010(t, privateSchema(t), dialectPostgres)
 }
 
 func TestIntegration_Postgres_CrossTenant(t *testing.T) {
