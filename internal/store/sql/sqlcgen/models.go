@@ -130,6 +130,7 @@ type CertificateVersion struct {
 	CreatedAt        string
 	RenewCheckAt     sql.NullInt64
 	KeyReadAt        sql.NullInt64
+	DeliveredAt      sql.NullInt64
 	RevokedAt        sql.NullInt64
 	RevocationReason string
 }
