@@ -80,7 +80,9 @@ func caKey(keyType string) (crypto.Signer, []byte, error) {
 	if keyType == "" {
 		keyType = "ec384"
 	}
-	if keyType != "ec256" && keyType != "ec384" {
+	switch keyType {
+	case "ec256", "ec384":
+	default:
 		return nil, nil, invalidf("key_type must be ec256 or ec384")
 	}
 	return chcrypto.GenerateKey(keyType)

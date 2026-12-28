@@ -170,8 +170,8 @@ current certificate through the API, and every read of a private key is audited.
 ## Interfaces
 
 - **HTTP API.** Versioned and described by OpenAPI, with paging, idempotency keys, structured
-  errors and size limits. Other interfaces use only this API. A test checks real answers of every
-  operation against the document.
+  errors and size limits. Other interfaces use only this API. Tests check real answers of every
+  operation against the document, and compare its values, limits and request fields with the code.
   - *Paging* is by the last object's sort key, not by an offset, so changes in between do not make
     pages repeat or skip objects.
   - *Idempotency keys* belong to one API key. The ID of the new object, and the secret of a new API

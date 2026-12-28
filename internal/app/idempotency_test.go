@@ -235,8 +235,7 @@ func TestIdempotency_everyOperationThatCreates(t *testing.T) {
 		broken.answers.Store(false)
 		broken.audit.Store(false)
 		w := f.send(a.key, "POST /api/v1"+r.path, r.body, once("unaudited:"+route))
-		want := append(before, broken.missed...)
-		slices.Sort(want)
+		want := slices.Sorted(slices.Values(slices.Concat(before, broken.missed)))
 		if got := f.auditLog(a); w.Code >= 300 || len(broken.missed) == 0 || !slices.Equal(got, want) {
 			t.Errorf("%s: %d, audit log %v, want %v", route, w.Code, got, want)
 		}

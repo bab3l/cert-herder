@@ -37,6 +37,11 @@ type apiSecret struct {
 	Secret *string `json:"secret"`
 }
 
+type newCredentialInput struct {
+	credentialInput
+	apiSecret
+}
+
 var secretFormat = regexp.MustCompile(`^[A-Za-z0-9_-]{43,64}$`)
 
 func (s apiSecret) check() error {
@@ -66,10 +71,7 @@ func (h *Handlers) listCredentials(c *call) error {
 }
 
 func (h *Handlers) createCredential(c *call) error {
-	var in struct {
-		credentialInput
-		apiSecret
-	}
+	var in newCredentialInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -192,10 +194,12 @@ func (h *Handlers) listTenants(c *call) error {
 	return c.json(http.StatusOK, mapSlice(list, toTenantDTO))
 }
 
+type tenantInput struct {
+	Name string `json:"name"`
+}
+
 func (h *Handlers) createTenant(c *call) error {
-	var in struct {
-		Name string `json:"name"`
-	}
+	var in tenantInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -219,14 +223,16 @@ func (h *Handlers) createTenant(c *call) error {
 	return c.json(http.StatusCreated, toTenantDTO(*t))
 }
 
+type tenantCredentialInput struct {
+	Name      string `json:"name"`
+	ExpiresAt string `json:"expires_at"`
+	apiSecret
+}
+
 // createTenantCredential creates an administrator key for another tenant. Only this and the routes in
 // tenant_zones.go take a tenant from the request, and only the default tenant's administrators may use it.
 func (h *Handlers) createTenantCredential(c *call) error {
-	var in struct {
-		Name      string `json:"name"`
-		ExpiresAt string `json:"expires_at"`
-		apiSecret
-	}
+	var in tenantCredentialInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}

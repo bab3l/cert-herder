@@ -201,13 +201,16 @@ type authorityInput struct {
 	Activate            bool       `json:"activate"`
 }
 
+// authorityMethods has the ways to get a CA, with the fields that each uses.
+var authorityMethods = map[string][]string{
+	"generate": {"subject", "key_type", "lifetime_seconds", "root_lifetime_seconds", "same_root_as", "permitted_dns_names", "client_only", "activate"},
+	"csr":      {"subject", "key_type"},
+	"import":   {"certificate_pem", "private_key_pem", "activate"},
+}
+
 // check refuses fields that would have no effect, because that could go unnoticed.
 func (in *authorityInput) check() error {
-	allowed := map[string][]string{
-		"generate": {"subject", "key_type", "lifetime_seconds", "root_lifetime_seconds", "same_root_as", "permitted_dns_names", "client_only", "activate"},
-		"csr":      {"subject", "key_type"},
-		"import":   {"certificate_pem", "private_key_pem", "activate"},
-	}[in.Method]
+	allowed := authorityMethods[in.Method]
 	if allowed == nil {
 		return domain.InvalidError("method must be generate, csr or import")
 	}
@@ -299,14 +302,16 @@ func (h *Handlers) newAuthority(c *call, i *domain.Issuer, in authorityInput) (a
 	return a, nil
 }
 
+type authorityCertificateInput struct {
+	CertificatePEM string `json:"certificate_pem"`
+}
+
 func (h *Handlers) completeAuthority(c *call) error {
 	i, a, err := c.authority()
 	if err != nil {
 		return err
 	}
-	var in struct {
-		CertificatePEM string `json:"certificate_pem"`
-	}
+	var in authorityCertificateInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -392,14 +397,16 @@ func (h *Handlers) deleteAuthority(c *call) error {
 	return c.noContent()
 }
 
+type rootKeyInput struct {
+	Password string `json:"password"`
+}
+
 func (h *Handlers) exportRootKey(c *call) error {
 	_, a, err := c.authority()
 	if err != nil {
 		return err
 	}
-	var in struct {
-		Password string `json:"password"`
-	}
+	var in rootKeyInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -506,16 +513,18 @@ func (h *Handlers) listIssued(c *call) error {
 	return c.json(http.StatusOK, mapSlice(list, toIssuedDTO))
 }
 
+type serialRevocationInput struct {
+	revocationInput
+	Serial string `json:"serial"`
+}
+
 // revokeSerial is for certificates that may have been deleted here.
 func (h *Handlers) revokeSerial(c *call) error {
 	i, err := c.builtinIssuer()
 	if err != nil {
 		return err
 	}
-	var in struct {
-		revocationInput
-		Serial string `json:"serial"`
-	}
+	var in serialRevocationInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -570,6 +579,11 @@ type revokedDTO struct {
 	Job          *jobDTO       `json:"job,omitempty"`
 }
 
+type versionRevocationInput struct {
+	revocationInput
+	Replace bool `json:"replace"`
+}
+
 // revokeVersion decides first, in one step, and then tells the CAs. So a renewal that ends meanwhile is either part of
 // the answer or discarded, and the request can be repeated if a CA fails.
 func (h *Handlers) revokeVersion(c *call) error {
@@ -585,10 +599,7 @@ func (h *Handlers) revokeVersion(c *call) error {
 		}
 		version = &id
 	}
-	var in struct {
-		revocationInput
-		Replace bool `json:"replace"`
-	}
+	var in versionRevocationInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -699,14 +710,16 @@ func (h *Handlers) revokeAll(c *call, r *domain.Revocation, reason domain.Revoca
 
 const maxSpread = 30 * 24 * 60 * 60
 
+type renewCertificatesInput struct {
+	OverSeconds int64 `json:"over_seconds"`
+}
+
 func (h *Handlers) renewCertificates(c *call) error {
 	i, err := c.builtinIssuer()
 	if err != nil {
 		return err
 	}
-	in := struct {
-		OverSeconds int64 `json:"over_seconds"`
-	}{OverSeconds: 60 * 60}
+	in := renewCertificatesInput{OverSeconds: 60 * 60}
 	if c.ContentLength != 0 {
 		if err := c.decode(&in); err != nil {
 			return err
@@ -733,14 +746,16 @@ func (h *Handlers) renewCertificates(c *call) error {
 	}{len(due), noNil(manual)})
 }
 
+type signCSRInput struct {
+	CSR string `json:"csr"`
+}
+
 func (h *Handlers) signCSR(c *call) error {
 	cert, err := c.pathCertificate()
 	if err != nil {
 		return err
 	}
-	var in struct {
-		CSR string `json:"csr"`
-	}
+	var in signCSRInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}

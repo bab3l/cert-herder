@@ -464,14 +464,16 @@ func (h *Handlers) deleteCertificate(c *call) error {
 	return c.noContent()
 }
 
+type generateCSRInput struct {
+	KeyType string `json:"key_type"`
+}
+
 func (h *Handlers) generateCSR(c *call) error {
 	cert, err := c.pathCertificate()
 	if err != nil {
 		return err
 	}
-	var body struct {
-		KeyType string `json:"key_type"`
-	}
+	var body generateCSRInput
 	if c.ContentLength != 0 {
 		if err := c.decode(&body); err != nil {
 			return err
