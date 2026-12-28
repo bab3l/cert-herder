@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (not released yet)
+## 0.2.0 (2026-12-28)
 
 - **Built-in CA** (issuer type `builtin`): made here for home use, signed by an offline root, or imported; with
   name limits, rotation, revocation and CRLs. See [docs/internal-ca.md](docs/internal-ca.md)
