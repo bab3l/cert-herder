@@ -6,11 +6,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// RenewalCandidate is one ACME-managed certificate with its latest version and policy fields.
+// RenewalCandidate is one certificate that is obtained automatically, with its latest version and policy fields.
 type RenewalCandidate struct {
 	TenantID      TenantID
 	CertificateID uuid.UUID
 	Status        CertificateStatus
+	ProviderKind  ProviderKind
 	// IssuerID, ACMEProvider and CustomACMEURL say where the certificate is ordered from now.
 	IssuerID           *uuid.UUID
 	ACMEProvider       ACMEProviderName
@@ -27,8 +28,9 @@ type RenewalCandidate struct {
 	// RenewAfter and RenewCheckAt are those of [CertificateVersion].
 	RenewAfter   *time.Time
 	RenewCheckAt *time.Time
-	// VersionProvider and VersionURL say where the version was ordered from. VersionProvider is empty for
-	// one that was imported.
+	// VersionKind is manual for a version that was imported or uploaded. VersionProvider and VersionURL say
+	// which ACME CA a version was ordered from, and are empty for others.
+	VersionKind      ProviderKind
 	VersionProvider  ACMEProviderName
 	VersionURL       string
 	VersionCreatedAt time.Time
@@ -108,7 +110,7 @@ const minRenewalAge = 15 * time.Minute
 // a CA that always advises to renew.
 func minimumAge(r RenewalCandidate, now time.Time) time.Time {
 	// A version from the future was stored while the clock was wrong, so its age says nothing.
-	if r.VersionProvider == "" || r.VersionCreatedAt.After(now.Add(minRenewalAge)) {
+	if (r.VersionProvider == "" && r.VersionKind != ProviderKindInternal) || r.VersionCreatedAt.After(now.Add(minRenewalAge)) {
 		return time.Time{}
 	}
 	return r.VersionCreatedAt.Add(max(minRenewalAge, min(24*time.Hour, r.NotAfter.Sub(r.VersionCreatedAt)/3)))

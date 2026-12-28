@@ -49,8 +49,13 @@ func order(ctx context.Context, kind string, cert *domain.Certificate) (context.
 	if challenge == "" {
 		challenge = string(domain.ChallengeDNS01)
 	}
-	ctx, end := telemetry.Start(ctx, "acme."+kind, attribute.String("certificate.id", cert.ID.String()),
-		attribute.String("acme.challenge.type", challenge), attribute.Int("acme.names", len(cert.Domains)))
+	span, attrs := "acme."+kind, []attribute.KeyValue{attribute.String("certificate.id", cert.ID.String())}
+	if cert.ProviderKind == domain.ProviderKindInternal {
+		span, challenge = "ca."+kind, "none"
+	} else {
+		attrs = append(attrs, attribute.String("acme.challenge.type", challenge), attribute.Int("acme.names", len(cert.Domains)))
+	}
+	ctx, end := telemetry.Start(ctx, span, attrs...)
 	return ctx, func(err error) {
 		telemetry.Ordered(ctx, began, kind, challenge, err)
 		end(err)

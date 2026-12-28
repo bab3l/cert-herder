@@ -74,7 +74,7 @@ histogram, with `_count`, `_sum` and `_bucket`.
 | Metric | Labels | Meaning |
 |---|---|---|
 | `cert_herder_job_duration_seconds` | `kind`, `result` | Attempts of jobs: `done`, `postponed`, `retry` or `failed` for good |
-| `cert_herder_issuance_duration_seconds` | `kind`, `challenge`, `result` | Orders at a CA: `issue` or `renew`; `issued` or `failed` |
+| `cert_herder_issuance_duration_seconds` | `kind`, `challenge`, `result` | Orders at a CA: `issue` or `renew`; `issued` or `failed`. `challenge` is `none` for an internal CA |
 | `cert_herder_delivery_duration_seconds` | `target`, `operation`, `result` | `deliver`: `written`, `unchanged`, `rejected` or `error`; `inspect`: `read`, `rejected` or `error` |
 | `cert_herder_destination_login_refusals_total` | `target` | Logins that a destination refused |
 | `cert_herder_imports_total` | `action` | Certificates in imports (`created`, `new_version`, `present`, `skipped`) and single uploads (`uploaded`); not dry runs |
@@ -105,6 +105,7 @@ own trace, linked to the request that asked for it.
 |---|---|
 | `GET /api/v1/certificates/{id}` and so on | A request, by route. The path and query are not recorded |
 | `job cert.renew` and so on | An attempt of a job |
+| `ca.issue`, `ca.renew` | Obtaining a certificate from an internal CA |
 | `acme.issue`, `acme.renew` | Obtaining a certificate, with the steps `acme.account`, `acme.order`, `acme.challenge` (one per name), `acme.finalize` |
 | `dns.present`, `dns.clean_up` | Changing TXT records; `dns.wait_in_sync` waits for Route 53 and `dns.wait_public` for public DNS |
 | `delivery.deliver`, `delivery.inspect` | One destination |

@@ -24,7 +24,7 @@ var (
 	// ErrNotFound means there is no such certificate.
 	ErrNotFound = errors.New("certificate not found")
 	// ErrNotACME means the certificate is managed by hand.
-	ErrNotACME = errors.New("not an ACME certificate")
+	ErrNotACME = errors.New("the certificate is requested from the CA by hand, not issued automatically")
 )
 
 // CheckPolicy reports whether the certificate's consumer, profile and issuer permit it as they are now. If
@@ -80,7 +80,7 @@ func (s *Service) Enqueue(ctx context.Context, tenant domain.TenantID, id uuid.U
 	if cert == nil {
 		return nil, ErrNotFound
 	}
-	if cert.ProviderKind != domain.ProviderKindACME {
+	if !cert.ProviderKind.Automatic() {
 		return nil, ErrNotACME
 	}
 	latest, err := repo.GetLatestVersion(ctx, id)

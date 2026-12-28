@@ -17,6 +17,7 @@ const (
 	SourceACME     CertificateSource = "acme"
 	SourceManual   CertificateSource = "manual"
 	SourceImported CertificateSource = "imported"
+	SourceInternal CertificateSource = "internal"
 )
 
 // Certificate is a managed certificate: what to issue, for whom and where to deliver it. The issued
@@ -83,8 +84,17 @@ func (c *Certificate) ValidateUpdate(old *Certificate, dev bool) error {
 }
 
 func (c *Certificate) validate(dev, anyProvider bool) error {
-	if c.ProviderKind != ProviderKindACME && c.ProviderKind != ProviderKindManual {
-		return invalidf("provider_kind must be acme or manual")
+	switch c.ProviderKind {
+	case ProviderKindACME, ProviderKindManual:
+	case ProviderKindInternal:
+		if c.IssuerID == nil {
+			return invalidf("a certificate with the provider_kind internal needs an issuer_id")
+		}
+		if c.ChallengeType != "" || c.ACMEProvider != "" || c.CustomACMEURL != "" {
+			return invalidf("challenge_type, acme_provider and custom_acme_url are not for the provider_kind internal")
+		}
+	default:
+		return invalidf("provider_kind must be acme, internal or manual")
 	}
 	switch c.ChallengeType {
 	case "", ChallengeDNS01, ChallengeHTTP01:

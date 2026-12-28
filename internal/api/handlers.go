@@ -167,7 +167,15 @@ func (c *call) id(param string) (uuid.UUID, error) {
 
 // decode reads the JSON body over v, so fields that are not sent keep their value.
 func (c *call) decode(v any) error {
-	dec := json.NewDecoder(c.Body)
+	return decodeJSON(c.Body, v, "")
+}
+
+// decodeJSON is [call.decode] for any JSON. field is what the JSON belongs to, for messages.
+func decodeJSON(r io.Reader, v any, field string) error {
+	if field != "" {
+		field += "."
+	}
+	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	err := dec.Decode(v)
 	if err == nil {
@@ -184,9 +192,9 @@ func (c *call) decode(v any) error {
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		return apierr.New(http.StatusRequestTimeout, "timeout", "the request body took too long to arrive")
 	case errors.As(err, &wrongType) && wrongType.Field != "":
-		msg = wrongType.Field + " has the wrong type"
+		msg = field + wrongType.Field + " has the wrong type"
 	case err != nil && strings.HasPrefix(err.Error(), "json: unknown field "):
-		msg = strings.TrimPrefix(err.Error(), "json: ")
+		msg = strings.Replace(strings.TrimPrefix(err.Error(), "json: "), `"`, `"`+field, 1)
 	}
 	return apierr.New(http.StatusBadRequest, "invalid", msg)
 }
