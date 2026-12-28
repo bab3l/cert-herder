@@ -133,6 +133,29 @@ func checkIdempotentRequests(t *testing.T, db *sqlx.DB, dialect string) {
 		t.Fatalf("a credential of another tenant: %v", err)
 	}
 
+	// What one credential can store is limited, but it still gets the answers it has.
+	greedy := adminCredential("greedy", time.Hour)
+	_, err = s.CreateCredential(ctx, greedy)
+	must(err)
+	big := domain.IdempotentRequest{CredentialID: greedy.ID, Key: "big", Digest: []byte("big")}
+	c, err = s.ClaimRequest(ctx, big, now)
+	must(err)
+	must(s.AnswerRequest(ctx, c, domain.StoredAnswer{Status: 200, Body: make([]byte, domain.RequestsKept*3/4)})) // more in Base64
+	for _, key := range []string{"new", "new"} {
+		var invalid domain.InvalidError
+		if c, err := s.ClaimRequest(ctx, domain.IdempotentRequest{CredentialID: greedy.ID, Key: key, Digest: []byte("new")}, now); !errors.As(err, &invalid) {
+			t.Fatalf("beyond the limit: %+v, %v", c, err)
+		}
+	}
+	if c, err := s.ClaimRequest(ctx, big, now); err != nil || c.Answer == nil {
+		t.Fatalf("the big answer: %v", err)
+	}
+	must(s.DeleteCredential(ctx, greedy.ID))
+	c, err = s.ClaimRequest(ctx, theirs, later)
+	if !errors.Is(err, port.ErrRequestRunning) {
+		t.Fatalf("others are not affected: %+v, %v", c, err)
+	}
+
 	count := func() (n int) {
 		t.Helper()
 		must(db.Get(&n, "SELECT COUNT(*) FROM idempotent_requests"))

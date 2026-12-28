@@ -16,6 +16,8 @@ import (
 	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen"
 )
 
+const errTooManyRequests = domain.InvalidError("too much is remembered for the Idempotency-Keys that this credential used within 24 hours; use fewer, or none")
+
 // storedRequest is what the encrypted column request holds.
 type storedRequest struct {
 	Digest   []byte    `json:"digest"`
@@ -44,6 +46,13 @@ func (t *tenantStore) ClaimRequest(ctx context.Context, r domain.IdempotentReque
 			return nil, writeError(err)
 		}
 		if n > 0 {
+			size, err := t.q.SizeOfIdempotentRequests(ctx, sqlcgen.SizeOfIdempotentRequestsParams{TenantID: t.tenant, CredentialID: r.CredentialID.String(), Now: now.UnixMilli()})
+			if err == nil && size > domain.RequestsKept {
+				err = errTooManyRequests
+			}
+			if err != nil {
+				return nil, errors.Join(err, t.ForgetRequest(ctx, claim))
+			}
 			return claim, nil
 		}
 		row, err := t.q.GetIdempotentRequest(ctx, sqlcgen.GetIdempotentRequestParams{TenantID: t.tenant, CredentialID: r.CredentialID.String(), IdempotencyKey: r.Key})

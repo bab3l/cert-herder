@@ -222,7 +222,8 @@ type CredentialRepository interface {
 type RequestRepository interface {
 	// ClaimRequest returns the answer if the request has one, and otherwise the right to work on it for
 	// [domain.RequestLease]. It returns [ErrRequestRunning] while another attempt has that right, and
-	// [ErrOtherRequest] if the key was used with another digest.
+	// [ErrOtherRequest] if the key was used with another digest. A new key is refused with a [domain.InvalidError]
+	// if the credential has [domain.RequestsKept] already.
 	ClaimRequest(ctx context.Context, r domain.IdempotentRequest, now time.Time) (*domain.RequestClaim, error)
 	// AnswerRequest stores the answer for repeats. It returns [ErrNotFound] if another attempt took over.
 	AnswerRequest(ctx context.Context, c *domain.RequestClaim, a domain.StoredAnswer) error

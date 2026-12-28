@@ -9,6 +9,8 @@ import (
 const (
 	// RequestKept is how long an idempotency key is remembered.
 	RequestKept = 24 * time.Hour
+	// RequestsKept is the most that is kept for one credential, in bytes of encrypted text.
+	RequestsKept = 32 << 20
 	// RequestLease is how long one attempt has the request to itself. It is longer than any request that creates
 	// something may run, so that a repeat takes over only after a crash.
 	RequestLease = 2 * time.Minute

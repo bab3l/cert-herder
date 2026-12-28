@@ -141,6 +141,24 @@ func (q *Queries) ReleaseIdempotentRequest(ctx context.Context, arg ReleaseIdemp
 	return err
 }
 
+const sizeOfIdempotentRequests = `-- name: SizeOfIdempotentRequests :one
+SELECT CAST(COALESCE(SUM(octet_length(request) + octet_length(answer)), 0) AS BIGINT) AS size FROM idempotent_requests
+WHERE tenant_id = ?1 AND credential_id = ?2 AND expires_at > ?3
+`
+
+type SizeOfIdempotentRequestsParams struct {
+	TenantID     string
+	CredentialID string
+	Now          int64
+}
+
+func (q *Queries) SizeOfIdempotentRequests(ctx context.Context, arg SizeOfIdempotentRequestsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, sizeOfIdempotentRequests, arg.TenantID, arg.CredentialID, arg.Now)
+	var size int64
+	err := row.Scan(&size)
+	return size, err
+}
+
 const takeIdempotentRequest = `-- name: TakeIdempotentRequest :execrows
 UPDATE idempotent_requests SET locked_by = ?1, locked_until = ?2
 WHERE tenant_id = ?3 AND id = ?4 AND locked_by = ?5 AND locked_until <= ?6 AND answer = ''

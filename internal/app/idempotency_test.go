@@ -288,6 +288,21 @@ func TestIdempotency_failures(t *testing.T) {
 	}
 }
 
+func TestIdempotency_dryRunsAreNotKept(t *testing.T) {
+	f, a, _ := newFaultyFixture(t)
+	files, err := json.Marshal([]map[string]any{{"name": "x.pem", "content": certtest.Server(t, nil, "dry.test").PEM()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "POST /api/v1/certificates/import"
+	for _, dry := range []string{"true", "true", "false"} { // even the same key can be used for the import itself
+		w := f.send(a.key, route, `{"files":`+string(files)+`,"dry_run":`+dry+`}`, once("k"))
+		if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "" || !strings.Contains(w.Body.String(), `"action":"created"`) {
+			t.Fatalf("dry_run %s: %d %v %s", dry, w.Code, w.Header(), w.Body)
+		}
+	}
+}
+
 // An attempt can be so slow that the next one takes over, and makes the object first.
 func TestIdempotency_slowerThanTheLease(t *testing.T) {
 	f, a, broken := newFaultyFixture(t)

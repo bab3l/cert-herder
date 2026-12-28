@@ -98,6 +98,9 @@ func (h *Handlers) importCertificates(c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
+	if in.DryRun {
+		c.nothing()
+	}
 	if len(in.Files) == 0 {
 		return domain.InvalidError("files must have at least one entry")
 	}

@@ -7,6 +7,10 @@ ON CONFLICT (tenant_id, credential_id, idempotency_key) DO NOTHING;
 SELECT * FROM idempotent_requests
 WHERE tenant_id = sqlc.arg(tenant_id) AND credential_id = sqlc.arg(credential_id) AND idempotency_key = sqlc.arg(idempotency_key);
 
+-- name: SizeOfIdempotentRequests :one
+SELECT CAST(COALESCE(SUM(octet_length(request) + octet_length(answer)), 0) AS BIGINT) AS size FROM idempotent_requests
+WHERE tenant_id = sqlc.arg(tenant_id) AND credential_id = sqlc.arg(credential_id) AND expires_at > sqlc.arg(now);
+
 -- name: TakeIdempotentRequest :execrows
 -- Only one of several waiting repeats finds the holder that all of them read.
 UPDATE idempotent_requests SET locked_by = sqlc.arg(locked_by), locked_until = sqlc.arg(locked_until)

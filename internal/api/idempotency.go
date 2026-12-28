@@ -33,6 +33,8 @@ type attempt struct {
 	created bool
 	// exists looks for the object, whichever attempt made it.
 	exists func() bool
+	// nothing means that the request was only a trial, so its answer is not worth keeping.
+	nothing bool
 }
 
 // newID returns the ID for the object that the request creates.
@@ -47,6 +49,13 @@ func (c *call) newID() uuid.UUID {
 func (c *call) created() {
 	if c.attempt != nil {
 		c.attempt.created = true
+	}
+}
+
+// nothing notes that the request changes nothing, so that a repeat runs again.
+func (c *call) nothing() {
+	if c.attempt != nil {
+		c.attempt.nothing = true
 	}
 }
 
@@ -135,6 +144,7 @@ func (h *Handlers) once(handle func(*call) error, replayable ...func(*call) erro
 			}
 		}
 		release := func(ctx context.Context) error { return store.ReleaseRequest(ctx, claim) }
+		forget := func(ctx context.Context) error { return store.ForgetRequest(ctx, claim) }
 		returned := false
 		defer func() {
 			if !returned { // the handler panicked
@@ -154,6 +164,11 @@ func (h *Handlers) once(handle func(*call) error, replayable ...func(*call) erro
 		switch {
 		case err == nil:
 			answer := domain.StoredAnswer{Status: out.status, Header: out.header, Body: out.body.Bytes()}
+			if in.attempt.nothing {
+				finish("forget", forget)
+				sendStored(c.w, answer)
+				break
+			}
 			finish("store the answer", func(ctx context.Context) error {
 				if err := store.AnswerRequest(ctx, claim, answer); err != nil {
 					return errors.Join(err, release(ctx)) // so that a repeat finds the object
@@ -165,7 +180,7 @@ func (h *Handlers) once(handle func(*call) error, replayable ...func(*call) erro
 			// The object exists, or may exist.
 			finish("release", release)
 		default:
-			finish("forget", func(ctx context.Context) error { return store.ForgetRequest(ctx, claim) })
+			finish("forget", forget)
 		}
 		return err
 	}

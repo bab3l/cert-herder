@@ -29,7 +29,8 @@ info:
     was lost. For 24 hours, the same request with the same key from the same API key gets the first answer again, with
     `Idempotency-Replayed: true`. A key that was used for another request gives 422 `idempotency_mismatch`, and 409
     `in_progress` while the first request is still running. A request that failed without changing anything is not
-    remembered, so the key can be used again. If the server stopped in the middle, the request can be repeated after two
+    remembered, so the key can be used again. Neither is an import with `dry_run`. An API key can have about 32 MiB of
+    answers remembered, some ten thousand objects; until some are older than 24 hours, new keys then give 400. If the server stopped in the middle, the request can be repeated after two
     minutes at the latest, and still makes only one object.
 
     Operational endpoints (`/health`, `/metrics`, `/crl/…`, ACME http-01 challenge) are unauthenticated.
