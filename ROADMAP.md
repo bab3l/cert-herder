@@ -9,8 +9,7 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 Working: SQLite/PostgreSQL store with isolated tenants, JSON API with scoped credentials, web interface,
 basic/LDAP login, audit log, OpenTelemetry. Public certificates through ACME with DNS-01 (Route 53) or HTTP-01,
 configured issuers and profiles, and renewal when the CA advises. Internal server and client certificates from a
-built-in CA or Vault PKI, with revocation. Delivery to Vault KV with retries,
-drift checks and download by consumers. Import of PEM and PFX files through the API and
+built-in CA or Vault PKI, with revocation. Delivery to Vault KV with retries, drift checks and download by consumers. Import of PEM and PFX files through the API and
 `cert-herder-cli`, and upload of certificates made from a CSR.
 
 Written and tested as packages, but **not connected to the running service**: the older Azure DNS, Azure

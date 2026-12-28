@@ -101,6 +101,7 @@ whichever is shorter.
 The dns-01 challenge needs a DNS zone in Route 53: see [docs/route53.md](docs/route53.md).
 
 cert-herder can be a CA itself, for internal names and client certificates: see [docs/internal-ca.md](docs/internal-ca.md).
+It can also have them signed by the PKI secrets engine of HashiCorp Vault or OpenBao: see [docs/vault.md](docs/vault.md).
 
 Client certificates for Icinga, Datadog and New Relic checks: see [docs/monitoring-checks.md](docs/monitoring-checks.md).
 
