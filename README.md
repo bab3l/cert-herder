@@ -136,7 +136,16 @@ Consumers restrict who gets which names.
 | `CERT_HERDER_METRICS_LISTEN` | with the rest | Separate address for `/metrics`, which needs no login |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and others | off | Export of traces, metrics and logs; see [docs/telemetry.md](docs/telemetry.md) |
 
-The HTTP API is described in [api/openapi.yaml](api/openapi.yaml).
+## HTTP API
+
+[api/openapi.yaml](api/openapi.yaml) describes it completely; tests compare it with the real answers. Within
+`/api/v1` nothing is removed or made stricter, but new fields and values can appear.
+
+- `GET /api/v1/version` tells the server's version.
+- Lists are complete unless you ask for pages with `?limit=`. The `Link` header has the next page. `?name=` finds an
+  object by its exact name.
+- `Idempotency-Key`, with a new random value for each object, makes it safe to repeat a `POST` that creates something.
+- `POST /api/v1/credentials` accepts a `secret` of your own, for programs that must not store the answer.
 
 ## Development
 
