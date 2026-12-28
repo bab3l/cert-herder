@@ -41,7 +41,8 @@ func (f *caApp) get(path string) map[string]any {
 	return f.do(f.admin, "GET", path, "", http.StatusOK)
 }
 
-// waitFor waits until the certificate has a newer version than the given one, and returns it.
+// waitFor waits until the certificate has a newer version than the given one and its job has ended, and returns
+// the version.
 func (f *caApp) waitFor(cert, after string) *domain.CertificateVersion {
 	f.Helper()
 	for range 200 {
@@ -49,7 +50,12 @@ func (f *caApp) waitFor(cert, after string) *domain.CertificateVersion {
 		if err != nil {
 			f.Fatal(err)
 		}
-		if v != nil && v.ID.String() != after {
+		jobs, err := f.st.Tenant(domain.DefaultTenant).ListJobs(f.Context(), uuid.MustParse(cert))
+		if err != nil {
+			f.Fatal(err)
+		}
+		running := slices.ContainsFunc(jobs, func(j domain.Job) bool { return j.State == domain.JobRunning })
+		if v != nil && v.ID.String() != after && !running {
 			return v
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -113,6 +119,16 @@ func TestCompose_builtinCA(t *testing.T) {
 	third := f.waitFor(cert, second.ID.String())
 	if crypto.SameCertificateKey(second.LeafPEM, third.LeafPEM) || !f.revoked(second) || f.revoked(first) || f.revoked(third) {
 		t.Error("wrong key or CRL after replacing")
+	}
+	if got := f.get("/certificates/" + cert + "/versions/" + second.ID.String()); got["revoked_at"] == nil || got["revocation_reason"] != "key_compromise" {
+		t.Errorf("%v", got)
+	}
+	f.do(f.admin, "POST", "/issuers/"+f.issuer+"/revoke", `{"serial":"`+first.Serial+`","reason":"superseded"}`, http.StatusOK)
+	if got := f.get("/certificates/" + cert + "/versions/" + first.ID.String()); got["revoked_at"] == nil || got["revocation_reason"] != "superseded" {
+		t.Errorf("revoked by serial number: %v", got)
+	}
+	if got := f.get("/certificates/" + cert)["latest_version"].(map[string]any); got["revoked_at"] != nil || got["revocation_reason"] != nil {
+		t.Errorf("%v", got)
 	}
 
 	// Rotation.

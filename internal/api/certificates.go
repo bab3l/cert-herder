@@ -59,18 +59,21 @@ type certificateDTO struct {
 }
 
 type versionDTO struct {
-	ID             string  `json:"id"`
-	Sequence       int64   `json:"sequence"`
-	NotBefore      string  `json:"not_before"`
-	NotAfter       string  `json:"not_after"`
-	Fingerprint    string  `json:"fingerprint,omitempty"`
-	Serial         string  `json:"serial,omitempty"`
-	RenewAfter     *string `json:"renew_after,omitempty"`
-	HasPrivateKey  bool    `json:"has_private_key"`
-	HasChain       bool    `json:"has_chain"`
-	CreatedAt      string  `json:"created_at"`
-	CertificatePEM string  `json:"certificate_pem,omitempty"`
-	ChainPEM       string  `json:"chain_pem,omitempty"`
+	ID            string  `json:"id"`
+	Sequence      int64   `json:"sequence"`
+	NotBefore     string  `json:"not_before"`
+	NotAfter      string  `json:"not_after"`
+	Fingerprint   string  `json:"fingerprint,omitempty"`
+	Serial        string  `json:"serial,omitempty"`
+	RenewAfter    *string `json:"renew_after,omitempty"`
+	HasPrivateKey bool    `json:"has_private_key"`
+	HasChain      bool    `json:"has_chain"`
+	CreatedAt     string  `json:"created_at"`
+	// RevokedAt and RevocationReason are only for versions that were revoked through cert-herder.
+	RevokedAt        *string `json:"revoked_at,omitempty"`
+	RevocationReason string  `json:"revocation_reason,omitempty"`
+	CertificatePEM   string  `json:"certificate_pem,omitempty"`
+	ChainPEM         string  `json:"chain_pem,omitempty"`
 }
 
 func toInput(c domain.Certificate) certificateInput {
@@ -117,7 +120,7 @@ func toVersionDTO(v domain.CertificateVersion) versionDTO {
 	return versionDTO{
 		ID: v.ID.String(), Sequence: v.Sequence, NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter), Fingerprint: v.Fingerprint,
 		Serial: v.Serial, RenewAfter: formatTimePtr(v.RenewAfter), HasPrivateKey: v.HasPrivateKey, HasChain: len(v.ChainPEM) > 0,
-		CreatedAt: formatTime(v.CreatedAt),
+		CreatedAt: formatTime(v.CreatedAt), RevokedAt: formatTimePtr(v.RevokedAt), RevocationReason: string(v.RevocationReason),
 	}
 }
 

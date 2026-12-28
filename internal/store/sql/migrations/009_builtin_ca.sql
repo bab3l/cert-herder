@@ -54,10 +54,16 @@ CREATE TABLE ca_issued (
 );
 CREATE INDEX idx_ca_issued_serial ON ca_issued (tenant_id, serial);
 
+-- For versions from any internal CA, set when cert-herder revoked them.
+ALTER TABLE certificate_versions ADD COLUMN revoked_at BIGINT;
+ALTER TABLE certificate_versions ADD COLUMN revocation_reason TEXT NOT NULL DEFAULT '';
+
 -- +goose Down
 -- Refuses to run while there are CAs, because their keys would be lost.
 CREATE TABLE migration_009_would_delete_cas (n INTEGER NOT NULL CHECK (n = 0));
 INSERT INTO migration_009_would_delete_cas SELECT COUNT(*) FROM ca_authorities;
 DROP TABLE migration_009_would_delete_cas;
+ALTER TABLE certificate_versions DROP COLUMN revocation_reason;
+ALTER TABLE certificate_versions DROP COLUMN revoked_at;
 DROP TABLE ca_issued;
 DROP TABLE ca_authorities;

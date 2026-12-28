@@ -269,10 +269,18 @@ func (t *tenantStore) revokeIssued(ctx context.Context, q *sqlcgen.Queries, auth
 	if err := q.MarkCRLDue(ctx, sqlcgen.MarkCRLDueParams{TenantID: t.tenant, ID: authorityID.String()}); err != nil {
 		return false, err
 	}
-	n, err := q.RevokeIssued(ctx, sqlcgen.RevokeIssuedParams{
+	fingerprint, err := q.RevokeIssued(ctx, sqlcgen.RevokeIssuedParams{
 		RevokedAt: nullMillis(&now), RevocationReason: string(reason), TenantID: t.tenant, AuthorityID: authorityID.String(), Serial: serial,
 	})
-	return n > 0, err
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, q.MarkVersionRevoked(ctx, sqlcgen.MarkVersionRevokedParams{
+		RevokedAt: nullMillis(&now), RevocationReason: string(reason), TenantID: t.tenant, Fingerprint: fingerprint,
+	})
 }
 
 func (t *tenantStore) PublishCRL(ctx context.Context, authorityID uuid.UUID, now time.Time, sign port.SignCRL) (done bool, err error) {

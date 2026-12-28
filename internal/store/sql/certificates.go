@@ -291,8 +291,14 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 		Fingerprint: r.Fingerprint, Serial: r.Serial, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
 		ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 		CustomACMEURL: r.CustomAcmeUrl.String, ChallengeType: domain.ChallengeType(r.ChallengeType.String),
-		CreatedAt: p.time(r.CreatedAt),
+		CreatedAt: p.time(r.CreatedAt), RevokedAt: fromNullMillis(r.RevokedAt), RevocationReason: domain.RevocationReason(r.RevocationReason),
 	}, p.err
+}
+
+func (t *tenantStore) MarkVersionRevoked(ctx context.Context, fingerprint string, reason domain.RevocationReason, at time.Time) error {
+	return t.q.MarkVersionRevoked(ctx, sqlcgen.MarkVersionRevokedParams{
+		RevokedAt: nullMillis(&at), RevocationReason: string(reason), TenantID: t.tenant, Fingerprint: fingerprint,
+	})
 }
 
 func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error {

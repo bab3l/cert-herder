@@ -367,3 +367,43 @@ func TestStore_authoritiesAreOfOneTenant(t *testing.T) {
 		}
 	}
 }
+
+func TestStore_revokedVersions(t *testing.T) { checkRevokedVersions(t, openTestDB(t)) }
+
+// checkRevokedVersions runs against every supported database.
+func checkRevokedVersions(t *testing.T, s testStore) {
+	t.Helper()
+	ctx, f := t.Context(), newCAFixture(t, s)
+	a := f.authority(nil)
+	f.must(s.CreateAuthorities(ctx, []*domain.Authority{a}, nil))
+	f.must(s.ActivateAuthority(ctx, f.issuer.ID, a.ID, time.Now()))
+	c := &domain.Certificate{Name: "revoked", Domains: []string{"a.test"}, ProviderKind: domain.ProviderKindInternal, IssuerID: &f.issuer.ID, Status: domain.StatusIssued}
+	f.must(s.CreateCertificate(ctx, c))
+	add := func() *domain.CertificateVersion {
+		leaf := certtest.Server(t, f.ca, "a.test")
+		v := &domain.CertificateVersion{CertificateID: c.ID, NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, LeafPEM: leaf.PEM(), ProviderKind: domain.ProviderKindInternal, CreatedAt: time.Now()}
+		f.must(s.InsertCertificateVersion(ctx, v))
+		return v
+	}
+	first, second, third := add(), add(), add()
+
+	issued := issuedBy(a)
+	issued.Fingerprint = first.Fingerprint
+	f.must(s.RecordIssued(ctx, issued))
+	at := time.Now().Truncate(time.Millisecond)
+	if done, err := s.RevokeIssued(ctx, a.ID, issued.Serial, domain.RevokedSuperseded, at); err != nil || !done {
+		t.Fatal(done, err)
+	}
+	f.must(s.MarkVersionRevoked(ctx, second.Fingerprint, domain.RevokedKeyCompromise, at))
+	f.must(s.MarkVersionRevoked(ctx, second.Fingerprint, domain.RevokedSuperseded, at.Add(time.Hour)))
+	for _, want := range []struct {
+		id     uuid.UUID
+		reason domain.RevocationReason
+	}{{first.ID, domain.RevokedSuperseded}, {second.ID, domain.RevokedKeyCompromise}, {third.ID, ""}} {
+		v, err := s.GetVersion(ctx, c.ID, want.id)
+		f.must(err)
+		if v.RevocationReason != want.reason || (v.RevokedAt != nil) != (want.reason != "") || v.RevokedAt != nil && !v.RevokedAt.Equal(at) {
+			t.Errorf("got %v %q, want %q", v.RevokedAt, v.RevocationReason, want.reason)
+		}
+	}
+}
