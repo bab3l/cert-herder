@@ -2644,6 +2644,30 @@ paths:
         schema:
           type: string
           format: uuid
+    get:
+      tags: [Credentials]
+      summary: Get an API key, without its secret part
+      operationId: getCredential
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Credential"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
     delete:
       tags: [Credentials]
       summary: Delete an API key
@@ -3883,9 +3907,10 @@ components:
 
     Authority:
       type: object
-      required: [id, state, client_only, certificates_issued, certificates_unexpired, created_at]
+      required: [id, issuer_id, state, client_only, certificates_issued, certificates_unexpired, created_at]
       properties:
         id: {type: string, format: uuid}
+        issuer_id: {type: string, format: uuid, description: The issuer that this CA belongs to}
         state: {type: string, enum: [pending, ready, active, retired], description: "pending waits for a certificate; ready is in the trust bundle; active signs; retired signs only CRLs"}
         subject: {type: string}
         issuer: {type: string}
