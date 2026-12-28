@@ -744,6 +744,120 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
 
+  /api/v1/certificates/{id}/versions/{version_id}/bundle.pem:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version_id
+        in: path
+        required: true
+        description: A version's ID, or `current` for the newest. `latest` means the same
+        schema:
+          type: string
+    get:
+      tags: [Certificates]
+      summary: Download a version as one PEM document
+      operationId: getBundle
+      description: |
+        The certificate and its chain, and with `key=true` the private key, in this order. With the key it needs the
+        permission to read private keys, is recorded in the audit log and counts as collecting the version.
+      parameters:
+        - name: key
+          in: query
+          schema: {type: boolean, default: false}
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: PEM
+          headers:
+            X-Certificate-Version:
+              description: ID of the version
+              schema: {type: string, format: uuid}
+          content:
+            text/plain:
+              schema: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/v1/certificates/{id}/versions/{version_id}/pfx:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version_id
+        in: path
+        required: true
+        description: A version's ID, or `current` for the newest. `latest` means the same
+        schema:
+          type: string
+    post:
+      tags: [Certificates]
+      summary: Download a version as a PFX (PKCS#12) file
+      operationId: getPFX
+      description: |
+        The private key, certificate and chain, protected by the password. Every download is recorded in the audit
+        log, without the password, and counts as collecting the version.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              additionalProperties: false
+              properties:
+                password:
+                  type: string
+                  format: password
+                  minLength: 12
+                  maxLength: 256
+                  description: All that protects the key in the file. Characters outside the Basic Multilingual Plane are refused
+                format:
+                  type: string
+                  enum: [modern, legacy]
+                  default: modern
+                  description: "modern uses AES-256 and SHA-256 and is read by OpenSSL 1.1.1, Java 12 and Windows Server 2019 and later. legacy uses 3DES and SHA-1, which is weak: only for software that cannot read modern"
+      responses:
+        "200":
+          description: The PFX file
+          headers:
+            X-Certificate-Version:
+              description: ID of the version
+              schema: {type: string, format: uuid}
+          content:
+            application/x-pkcs12:
+              schema: {type: string, format: binary}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
   /api/v1/jobs/{id}:
     parameters:
       - name: id
@@ -2063,6 +2177,8 @@ components:
             key_exposed: {type: boolean, description: "Others may have the private key, for example because it was kept in Git"}
             delivery_paths: {type: object, additionalProperties: {type: string}, description: Path at each destination by destination ID}
             delivery_state: {type: string, enum: [pending, delivered, failed, drifted], description: "The worst state of the current version at the destinations, so delivered means everywhere. Absent without destinations"}
+            collected_at: {type: string, format: date-time, description: "When the current version was last collected: its private key downloaded, or it delivered to a destination. Absent if never"}
+            uncollected_since: {type: string, format: date-time, description: "Set if the current version has a private key, was not collected, and replaces a version that was: whatever uses that one still has it. It is when the first version after that one was stored. Absent for revoked certificates"}
             created_at: {type: string, format: date-time}
             updated_at: {type: string, format: date-time}
 

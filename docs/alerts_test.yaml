@@ -22,6 +22,16 @@ tests:
       - {eval_time: 5m, alertname: CertificateNeedsAttention, exp_alerts: []}
       - {eval_time: 20m, alertname: CertificateNeedsAttention, exp_alerts: [{exp_labels: {expires_in: 0-1d}}]}
       - {eval_time: 60m, alertname: CertificateNeedsAttention, exp_alerts: [{exp_labels: {expires_in: expired}}]}
+  - name: CertificateNotCollected
+    interval: 1m
+    input_series: # 20 days left, later 10, and from two replicas; collected after 3 hours
+      - {series: 'cert_herder_uncollected_min_remaining_seconds{instance="a"}', values: '1728000x60 864000x120 _x60'}
+      - {series: 'cert_herder_uncollected_min_remaining_seconds{instance="b"}', values: '1728000x60 864000x120 _x60'}
+    alert_rule_test:
+      - {eval_time: 59m, alertname: CertificateNotCollected, exp_alerts: []}
+      - {eval_time: 110m, alertname: CertificateNotCollected, exp_alerts: []}
+      - {eval_time: 130m, alertname: CertificateNotCollected, exp_alerts: [{exp_labels: {}}]}
+      - {eval_time: 190m, alertname: CertificateNotCollected, exp_alerts: []}
   - name: OrdersFail
     interval: 1m
     input_series:

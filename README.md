@@ -100,6 +100,8 @@ whichever is shorter.
 
 The dns-01 challenge needs a DNS zone in Route 53: see [docs/route53.md](docs/route53.md).
 
+Client certificates for Icinga, Datadog and New Relic checks: see [docs/monitoring-checks.md](docs/monitoring-checks.md).
+
 Consumers restrict who gets which names.
 
 ## Settings

@@ -11,7 +11,7 @@ import (
 )
 
 const getCertificateVersion = `-- name: GetCertificateVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2 AND id = ?3
 `
 
@@ -43,12 +43,13 @@ func (q *Queries) GetCertificateVersion(ctx context.Context, arg GetCertificateV
 		&i.RenewAfter,
 		&i.CreatedAt,
 		&i.RenewCheckAt,
+		&i.KeyReadAt,
 	)
 	return i, err
 }
 
 const getLatestVersion = `-- name: GetLatestVersion :one
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC LIMIT 1
 `
@@ -80,6 +81,7 @@ func (q *Queries) GetLatestVersion(ctx context.Context, arg GetLatestVersionPara
 		&i.RenewAfter,
 		&i.CreatedAt,
 		&i.RenewCheckAt,
+		&i.KeyReadAt,
 	)
 	return i, err
 }
@@ -133,7 +135,7 @@ func (q *Queries) InsertCertificateVersion(ctx context.Context, arg InsertCertif
 }
 
 const listCertificateVersions = `-- name: ListCertificateVersions :many
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at FROM certificate_versions
 WHERE tenant_id = ?1 AND certificate_id = ?2
 ORDER BY sequence DESC
 `
@@ -171,6 +173,7 @@ func (q *Queries) ListCertificateVersions(ctx context.Context, arg ListCertifica
 			&i.RenewAfter,
 			&i.CreatedAt,
 			&i.RenewCheckAt,
+			&i.KeyReadAt,
 		); err != nil {
 			return nil, err
 		}

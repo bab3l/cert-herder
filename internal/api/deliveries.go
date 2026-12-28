@@ -102,5 +102,10 @@ func (c *call) certificateJSON(status int, cert domain.Certificate) error {
 	}
 	dto := toDTO(cert)
 	dto.DeliveryState = states[cert.ID]
+	collections, err := c.store.Collections(c.Context(), &cert.ID)
+	if err != nil {
+		return err
+	}
+	dto.setCollection(collections[cert.ID])
 	return c.json(status, dto)
 }

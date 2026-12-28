@@ -69,6 +69,7 @@ var roles = map[string]string{
 	"POST /api/v1/certificates/{id}/deliver": "ao",
 	"GET /api/v1/certificates/{id}/versions": "aovc", "GET /api/v1/certificates/{id}/versions/{version_id}": "aovc",
 	"GET /api/v1/certificates/{id}/versions/{version_id}/private-key": "ac",
+	"GET /api/v1/certificates/{id}/versions/{version_id}/bundle.pem":  "aovc", "POST /api/v1/certificates/{id}/versions/{version_id}/pfx": "ac",
 	"GET /api/v1/jobs/{id}":            "aovc",
 	"POST /api/v1/certificates/import": "ao", "POST /api/v1/certificates/{id}/versions": "ao",
 
@@ -184,6 +185,12 @@ func webForms(t *testing.T) map[string]struct{ list, form string } {
 
 func selfSigned(t *testing.T) string {
 	t.Helper()
+	_, der := selfSignedPair(t)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func selfSignedPair(t *testing.T) (*ecdsa.PrivateKey, []byte) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +200,7 @@ func selfSigned(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	return key, der
 }
 
 func (f *accessFixture) create(key, path, body string) string {
@@ -250,7 +257,8 @@ func (f *accessFixture) populate(tenant domain.TenantID, name string) objects {
 	o.bodies["/api/v1/certificates/import"] = `{"files":[{"name":"a","content":""}],"consumer_id":"` + consumer + `"}`
 
 	certID, now := uuid.MustParse(cert), time.Now()
-	v := &domain.CertificateVersion{CertificateID: certID, NotBefore: now, NotAfter: now.Add(time.Hour), PrivateKeyPEM: []byte("key-of-" + name)}
+	v := &domain.CertificateVersion{CertificateID: certID, NotBefore: now, NotAfter: now.Add(time.Hour)}
+	v.LeafPEM, v.PrivateKeyPEM = keyPair(f.t)
 	j := &domain.Job{Kind: domain.JobCertIssue, SubjectID: certID, MaxAttempts: 1, RunAt: now, RequestedBy: "x"}
 	for _, err := range []error{
 		st.InsertCertificateVersion(ctx, v), st.EnqueueJob(ctx, j),
@@ -280,6 +288,9 @@ func (f *accessFixture) tenant(name string) domain.TenantID {
 func bodyFor(route string) string {
 	if strings.HasPrefix(route, "PATCH ") || strings.HasPrefix(route, "POST /api/v1/tenants") {
 		return "{}"
+	}
+	if strings.HasSuffix(route, "/pfx") {
+		return `{"password":"a long enough password"}`
 	}
 	return ""
 }
@@ -442,10 +453,10 @@ func TestAccess_consumerSeesOnlyItsCertificates(t *testing.T) {
 		if !strings.Contains(roles[route], "c") || !strings.Contains(route, "{") {
 			continue
 		}
-		if w := f.do(key, own.fill(route), ""); w.Code != http.StatusOK {
+		if w := f.do(key, own.fill(route), bodyFor(route)); w.Code != http.StatusOK {
 			t.Errorf("own, %s: status %d: %s", route, w.Code, w.Body)
 		}
-		if w := f.do(key, other.fill(route), ""); w.Code != http.StatusNotFound {
+		if w := f.do(key, other.fill(route), bodyFor(route)); w.Code != http.StatusNotFound {
 			t.Errorf("other's, %s: status %d: %s", route, w.Code, w.Body)
 		}
 	}
