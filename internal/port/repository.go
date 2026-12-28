@@ -47,6 +47,7 @@ type TenantStore interface {
 	CredentialRepository
 	InventoryRepository
 	DeliveryRepository
+	CARepository
 	// HTTP01Tokens returns the token store to give to this tenant's issuers.
 	HTTP01Tokens() HTTP01TokenStore
 }

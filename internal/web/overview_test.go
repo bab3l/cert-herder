@@ -21,9 +21,9 @@ func TestAssess(t *testing.T) {
 	// Automatic, 90 days, issued 10 days ago.
 	base := func() domain.CertificateOverview {
 		return domain.CertificateOverview{
-			ProviderKind: domain.ProviderKindACME, RenewalEnabled: true,
+			RenewalEnabled: true,
 			RenewalCandidate: domain.RenewalCandidate{
-				VersionID: uuid.New(), NotBefore: now.Add(-10 * day), NotAfter: now.Add(80 * day), VersionCreatedAt: now.Add(-10 * day), Status: domain.StatusIssued,
+				ProviderKind: domain.ProviderKindACME, VersionID: uuid.New(), NotBefore: now.Add(-10 * day), NotAfter: now.Add(80 * day), VersionCreatedAt: now.Add(-10 * day), Status: domain.StatusIssued,
 			},
 		}
 	}

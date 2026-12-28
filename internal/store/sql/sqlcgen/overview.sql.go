@@ -14,7 +14,7 @@ const certificateOverviews = `-- name: CertificateOverviews :many
 
 SELECT c.id, c.name, c.domains_json, c.provider_kind, c.status, c.acme_provider, c.custom_acme_url, c.issuer_id, c.key_exposed, c.renewal_enabled,
        c.sunset_at, c.renewal_lead_seconds, c.renewal_started_at, c.renewal_failures, c.renewal_next_attempt_at, p.renewal_lead_seconds AS profile_lead_seconds,
-       v.id AS version_id, v.not_before, v.not_after, v.renew_after, v.acme_provider AS version_provider, v.created_at AS version_created_at
+       v.id AS version_id, v.not_before, v.not_after, v.renew_after, v.provider_kind AS version_kind, CAST(CASE WHEN v.private_key_pem = '' THEN 1 ELSE 0 END AS BIGINT) AS keyless, v.acme_provider AS version_provider, v.created_at AS version_created_at
 FROM certificates c
 LEFT JOIN profiles p ON p.tenant_id = c.tenant_id AND p.id = c.profile_id
 LEFT JOIN certificate_versions v ON v.tenant_id = c.tenant_id AND v.certificate_id = c.id
@@ -49,6 +49,8 @@ type CertificateOverviewsRow struct {
 	NotBefore            sql.NullString
 	NotAfter             sql.NullString
 	RenewAfter           sql.NullInt64
+	VersionKind          sql.NullString
+	Keyless              int64
 	VersionProvider      sql.NullString
 	VersionCreatedAt     sql.NullString
 }
@@ -84,6 +86,8 @@ func (q *Queries) CertificateOverviews(ctx context.Context, arg CertificateOverv
 			&i.NotBefore,
 			&i.NotAfter,
 			&i.RenewAfter,
+			&i.VersionKind,
+			&i.Keyless,
 			&i.VersionProvider,
 			&i.VersionCreatedAt,
 		); err != nil {

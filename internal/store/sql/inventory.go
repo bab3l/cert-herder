@@ -291,7 +291,13 @@ func (t *tenantStore) UpdateIssuer(ctx context.Context, i *domain.Issuer) error 
 }
 
 func (t *tenantStore) DeleteIssuer(ctx context.Context, id uuid.UUID) error {
-	return deleted(t.q.DeleteIssuer(ctx, sqlcgen.DeleteIssuerParams{TenantID: t.tenant, ID: id.String()}))
+	err := deleted(t.q.DeleteIssuer(ctx, sqlcgen.DeleteIssuerParams{TenantID: t.tenant, ID: id.String()}))
+	if errors.Is(err, port.ErrInUse) {
+		if list, lerr := t.q.ListAuthorities(ctx, sqlcgen.ListAuthoritiesParams{TenantID: t.tenant, IssuerID: id.String()}); lerr == nil && len(list) > 0 {
+			return fmt.Errorf("%w: it has CAs; delete these first, once their certificates are no longer needed", err)
+		}
+	}
+	return err
 }
 
 func (t *tenantStore) destinationFromRow(ctx context.Context) func(sqlcgen.Destination) (domain.Destination, error) {

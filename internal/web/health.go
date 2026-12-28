@@ -159,6 +159,9 @@ func (h *health) planRenewal(now time.Time, lead time.Duration) bool {
 	case !h.ProviderKind.Automatic():
 		h.renewal = "It is not renewed automatically, because you request it from the CA yourself. Upload a new version."
 		return false
+	case h.VersionKind == domain.ProviderKindInternal && h.VersionKeyless:
+		h.renewal = "It is not renewed automatically, because it was signed for a CSR. Send a new CSR through the API."
+		return false
 	case !h.RenewalEnabled:
 		h.renewal = "Automatic renewal is turned off."
 		return false
