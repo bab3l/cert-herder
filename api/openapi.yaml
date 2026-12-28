@@ -31,7 +31,7 @@ info:
     `in_progress` while the first request is still running. A request that failed without changing anything is not
     remembered, so the key can be used again. Neither is an import with `dry_run`. An API key can have about 32 MiB of
     answers remembered, some ten thousand objects; until some are older than 24 hours, new keys then give 400. If the server stopped in the middle, the request can be repeated after two
-    minutes at the latest, and still makes only one object.
+    minutes at the latest, and still makes only one object. Signing a CSR is the exception: see there.
 
     Operational endpoints (`/health`, `/metrics`, `/crl/…`, ACME http-01 challenge) are unauthenticated.
   version: 1.0.0
@@ -1088,6 +1088,10 @@ paths:
         the certificate and its profile. A key that is weaker than the profile's `key_type` is refused. Such a version is not
         renewed automatically. Consumers can do this for their own
         certificates.
+
+        If the server stops while the CA signs, repeating the request with its `Idempotency-Key` gives 409 `in_progress` for
+        up to 30 minutes (`CERT_HERDER_RENEWAL_STALE_AFTER`), and then has a new certificate signed. The CA may have signed one
+        before that is not stored here.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       security:

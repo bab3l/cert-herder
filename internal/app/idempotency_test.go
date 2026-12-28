@@ -382,6 +382,33 @@ func TestIdempotency_waitingJob(t *testing.T) {
 	}
 }
 
+// A crash while the CA signs leaves the certificate locked. The repeat must not have another one signed until then.
+func TestIdempotency_interruptedSigning(t *testing.T) {
+	f, a, broken := newFaultyFixture(t)
+	st, id := f.st.Tenant(domain.DefaultTenant), uuid.MustParse(a.ids["internal"])
+	body := csrBody(t)
+	send := func(want int) string {
+		t.Helper()
+		w := f.send(a.key, "POST /api/v1/certificates/"+id.String()+"/sign-csr", body, once("k"))
+		if w.Code != want {
+			t.Fatalf("%d, want %d: %s", w.Code, want, w.Body)
+		}
+		return w.Body.String()
+	}
+	started := time.Now()
+	if ok, err := st.ClaimRenewal(t.Context(), id, started, started); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	broken.expired.Store(true)
+	if got := send(http.StatusConflict); !strings.Contains(got, "in_progress") {
+		t.Error(got)
+	}
+	if err := st.FinishRenewal(t.Context(), id, started, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	send(http.StatusCreated)
+}
+
 func TestIdempotency_dryRunsAreNotKept(t *testing.T) {
 	f, a, _ := newFaultyFixture(t)
 	files, err := json.Marshal([]map[string]any{{"name": "x.pem", "content": certtest.Server(t, nil, "dry.test").PEM()}})

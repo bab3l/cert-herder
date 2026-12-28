@@ -11,8 +11,9 @@ const (
 	RequestKept = 24 * time.Hour
 	// RequestsKept is the most that is kept for one credential, in bytes of encrypted text.
 	RequestsKept = 32 << 20
-	// RequestLease is how long one attempt has the request to itself. It is longer than any request that creates
-	// something may run, so that a repeat takes over only after a crash.
+	// RequestLease is how long one attempt has the request to itself. Few take longer, but signing a CSR can, if the CA
+	// is slow. If a repeat takes over then, the ObjectID keeps it from making a second object, and the certificate's
+	// lock from having a second certificate signed.
 	RequestLease = 2 * time.Minute
 )
 
