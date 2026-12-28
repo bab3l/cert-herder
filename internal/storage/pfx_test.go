@@ -1,8 +1,8 @@
 package storage
 
 import (
+	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -171,11 +171,12 @@ func TestParseAnyPrivateKey_Errors(t *testing.T) {
 	if _, err := parseAnyPrivateKey(ecPEM); err != nil {
 		t.Fatal(err)
 	}
-	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	// A key for encryption only cannot belong to a certificate here.
+	other, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edDER, err := x509.MarshalPKCS8PrivateKey(edPriv)
+	edDER, err := x509.MarshalPKCS8PrivateKey(other)
 	if err != nil {
 		t.Fatal(err)
 	}
