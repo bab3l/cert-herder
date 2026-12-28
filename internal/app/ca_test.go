@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
 )
 
 type caApp struct {
@@ -351,4 +356,178 @@ func (f *caApp) crlID() string {
 		f.Fatal(err)
 	}
 	return a.CRLID
+}
+
+// A key can be in several certificates, and in some that were deleted. All of them are revoked and named.
+func TestCompose_keyInSeveralCertificates(t *testing.T) {
+	for _, bySerial := range []bool{false, true} {
+		t.Run(fmt.Sprint("by serial ", bySerial), func(t *testing.T) {
+			f := newCAApp(t)
+			csr := csrBody(t)
+			make := func(name string) string {
+				return f.post("/certificates", `{"name":"`+name+`","domains":["`+name+`.test"],"issuer_id":"`+f.issuer+`"}`)["id"].(string)
+			}
+			sign := func(cert, csr string) map[string]any {
+				return f.post("/certificates/"+cert+"/sign-csr", csr)
+			}
+			main, twin, gone, moved := make("main"), make("twin"), make("gone"), make("moved")
+			old, current := sign(main, csr), sign(main, csr)
+			other, lost, before, after := sign(twin, csr), sign(gone, csr), sign(moved, csr), sign(moved, csrBody(t))
+			f.do(f.admin, "DELETE", "/certificates/"+gone, "", http.StatusNoContent)
+
+			ids := func(list ...map[string]any) []any {
+				out := []any{}
+				for _, v := range list {
+					out = append(out, v["id"])
+				}
+				return out
+			}
+			affected := func(out map[string]any, field string) map[string]string {
+				found := map[string]string{}
+				for _, c := range out[field].([]any) {
+					c := c.(map[string]any)
+					found[c["name"].(string)] = fmt.Sprint(c["certificate_id"], c["revoked"], c["still_valid"])
+				}
+				return found
+			}
+			want := map[string]string{"twin": fmt.Sprint(twin, ids(other), ids()), "moved": fmt.Sprint(moved, ids(before), ids())}
+			var out map[string]any
+			field := "other_certificates"
+			if bySerial {
+				field = "certificates"
+				out = f.do(f.admin, "POST", "/issuers/"+f.issuer+"/revoke", `{"serial":"`+old["serial"].(string)+`","reason":"key_compromise"}`, http.StatusOK)
+				want["main"] = fmt.Sprint(main, ids(current, old), ids())
+				if out["revoked_at"] == nil || out["serial"] != old["serial"] {
+					t.Errorf("%v", out)
+				}
+			} else {
+				out = f.do(f.admin, "POST", "/certificates/"+main+"/versions/"+old["id"].(string)+"/revoke", `{"reason":"key_compromise"}`, http.StatusOK)
+				if fmt.Sprint(out["revoked"], out["still_valid"]) != fmt.Sprint(ids(old, current), ids()) {
+					t.Errorf("%v", out)
+				}
+			}
+			if got := affected(out, field); !maps.Equal(got, want) || fmt.Sprint(out["other_serials"]) != fmt.Sprint([]any{lost["serial"]}) {
+				t.Errorf("got %v and %v\nwant %v", got, out["other_serials"], want)
+			}
+			for _, v := range []map[string]any{old, current, other, lost, before, after} {
+				if got := f.revoked(&domain.CertificateVersion{LeafPEM: []byte(v["certificate_pem"].(string))}); got == (v["id"] == after["id"]) {
+					t.Errorf("%v on the CRL: %v", v["id"], got)
+				}
+			}
+			for id, status := range map[string]string{main: "revoked", twin: "revoked", moved: "issued"} {
+				if got := f.get("/certificates/" + id); got["status"] != status || got["key_exposed"] != (status == "revoked") {
+					t.Errorf("%v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestCompose_renewWhileRevoking(t *testing.T) {
+	f := newComposed(t, nil, nil)
+	checkRenewWhileRevoking(t, f.st, []http.Handler{f.h}, 10)
+}
+
+// checkRenewWhileRevoking renews and revokes the same certificate at about the same time, again and again. After it no
+// version may be valid that the answer did not name.
+func checkRenewWhileRevoking(t *testing.T, st *sqlstore.Store, replicas []http.Handler, pairs int) {
+	t.Helper()
+	ctx, store := t.Context(), st.Tenant(domain.DefaultTenant)
+	key, err := store.CreateCredential(ctx, &domain.Credential{Name: uuid.NewString(), Role: domain.RoleAdmin, ExpiresAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path, body string) (int, map[string]any) {
+		r := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
+		r.Header.Set("X-API-Key", key)
+		w := httptest.NewRecorder()
+		replicas[rand.IntN(len(replicas))].ServeHTTP(w, r)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	post := func(path, body string) string {
+		status, out := call("POST", path, body)
+		if status != http.StatusCreated {
+			t.Fatalf("%s: %d %v", path, status, out)
+		}
+		return out["id"].(string)
+	}
+	issuer := post("/issuers", `{"name":"race","type":"builtin","config":{}}`)
+	post("/issuers/"+issuer+"/authorities", `{"method":"generate","subject":{"common_name":"Race"},"activate":true}`)
+	profile := post("/profiles", `{"name":"race","usage":"both","key_type":"ec256","reuse_key":true,"name_patterns":["**"]}`)
+	idle := func(id uuid.UUID) bool {
+		for range 5000 {
+			jobs, err := store.ListJobs(ctx, id)
+			if err != nil {
+				t.Error(err)
+				return false
+			}
+			if !slices.ContainsFunc(jobs, func(j domain.Job) bool { return j.State == domain.JobRunning || j.State == domain.JobQueued }) {
+				return true
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Error("jobs do not end")
+		return false
+	}
+	const workers = 5
+	var renewed, discarded atomic.Int32
+	var wg sync.WaitGroup
+	for w := range workers {
+		cert := post("/certificates", fmt.Sprintf(`{"name":"race%d","domains":["r%d.test"],"issuer_id":%q,"profile_id":%q}`, w, w, issuer, profile))
+		id, path := uuid.MustParse(cert), "/certificates/"+cert
+		wg.Go(func() {
+			for n := range pairs / workers {
+				start := time.Now()
+				if status, out := call("POST", path+"/issue", ""); status != http.StatusAccepted {
+					t.Errorf("issue: %d %v", status, out)
+					return
+				}
+				if !idle(id) {
+					return
+				}
+				took := time.Since(start) // as long as the renewal will take, more or less
+				reason, replace := []domain.RevocationReason{domain.RevokedSuperseded, domain.RevokedKeyCompromise}[n%2], n%4 == 3
+				before, err := store.GetLatestVersion(ctx, id)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				call("POST", path+"/renew", "")
+				time.Sleep(rand.N(took * 3 / 2))
+				status, out := call("POST", path+"/versions/current/revoke", fmt.Sprintf(`{"reason":%q,"replace":%v}`, reason, replace))
+				if status != http.StatusOK && status != http.StatusAccepted && status != http.StatusConflict || !idle(id) {
+					t.Errorf("revoke: %d %v", status, out)
+					return
+				}
+				versions, err := store.ListVersions(ctx, id)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if fmt.Sprint(out["revoked"]) != "" && out["revoked"].([]any)[0] == before.ID.String() {
+					discarded.Add(1)
+				} else {
+					renewed.Add(1)
+				}
+				for i, v := range versions {
+					ordered := i == 0 && status == http.StatusAccepted // the replacement
+					named := slices.Contains(out["still_valid"].([]any), any(v.ID.String()))
+					if v.RevokedAt == nil && !named && !ordered {
+						t.Errorf("%s: version %d of %d is valid and was not named: %v", reason, v.Sequence, len(versions), out)
+					}
+					if compromised, err := store.KeyCompromised(ctx, v.PublicKeyHash); err != nil || compromised && v.RevokedAt == nil {
+						t.Errorf("version %d is valid with a compromised key: %v", v.Sequence, err)
+					}
+				}
+				c, err := store.GetCertificate(ctx, id)
+				if err != nil || (c.Status == domain.StatusRevoked) != (status != http.StatusAccepted) {
+					t.Errorf("status %s after %d %v", c.Status, status, err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	t.Logf("the renewal was first %d times, the revocation %d times", renewed.Load(), discarded.Load())
 }

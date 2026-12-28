@@ -431,21 +431,21 @@ func TestRevoke(t *testing.T) {
 		t.Error(err)
 	}
 	for range 2 { // may be repeated
-		if _, err := f.svc.RevokeSerial(t.Context(), f.store, f.issuer.ID, l.SerialNumber.Text(16), domain.RevokedSuperseded); err != nil {
+		if _, err := f.revokeSerial(t.Context(), f.store, f.issuer.ID, l.SerialNumber.Text(16), domain.RevokedSuperseded); err != nil {
 			t.Error(err)
 		}
 	}
 	if !f.onCRL(a.ID, l.Certificate) || len(f.crl(a.ID).RevokedCertificateEntries) != 1 {
 		t.Error("not once on the CRL")
 	}
-	if _, err := f.svc.RevokeSerial(t.Context(), f.store, uuid.New(), l.SerialNumber.Text(16), domain.RevokedSuperseded); !errors.Is(err, port.ErrNotFound) {
+	if _, err := f.revokeSerial(t.Context(), f.store, uuid.New(), l.SerialNumber.Text(16), domain.RevokedSuperseded); !errors.Is(err, port.ErrNotFound) {
 		t.Errorf("through another issuer: %v", err)
 	}
 	_, serial := domain.LeafIdentity(a.CertificatePEM)
-	_, err := f.svc.RevokeSerial(t.Context(), f.store, f.issuer.ID, serial, domain.RevokedSuperseded)
+	_, err := f.revokeSerial(t.Context(), f.store, f.issuer.ID, serial, domain.RevokedSuperseded)
 	f.invalid(err, "certificate of a CA")
 	f.clock.t = f.clock.t.Add(DefaultLifetime)
-	_, err = f.svc.RevokeSerial(t.Context(), f.store, f.issuer.ID, l.SerialNumber.Text(16), domain.RevokedSuperseded)
+	_, err = f.revokeSerial(t.Context(), f.store, f.issuer.ID, l.SerialNumber.Text(16), domain.RevokedSuperseded)
 	f.invalid(err, "expired")
 }
 
@@ -865,7 +865,7 @@ func TestExpiredCA(t *testing.T) {
 	if b, err := f.signer().TrustBundle(t.Context()); !errors.Is(err, port.ErrNoTrustedCA) {
 		t.Errorf("trusted: %s %v", b, err)
 	}
-	_, err = f.svc.RevokeSerial(t.Context(), f.store, f.issuer.ID, l.SerialNumber.Text(16), domain.RevokedSuperseded)
+	_, err = f.revokeSerial(t.Context(), f.store, f.issuer.ID, l.SerialNumber.Text(16), domain.RevokedSuperseded)
 	f.invalid(err, "expired")
 	due, err := f.svc.CRLs.ListDueCRLs(t.Context(), f.clock.t)
 	if err != nil || len(due) != 1 || due[0].AuthorityID != *a.RootID {
@@ -884,4 +884,12 @@ func TestExpiredCA(t *testing.T) {
 	}
 	f.must(f.svc.DeleteRootKey(t.Context(), f.store, a, true))
 	f.must(f.store.DeleteAuthority(t.Context(), f.issuer.ID, a.ID, false, f.clock.t))
+}
+
+func (f *fixture) revokeSerial(ctx context.Context, store port.TenantStore, issuer uuid.UUID, serial string, reason domain.RevocationReason) (*domain.IssuedCertificate, error) {
+	i, err := f.svc.FindSerial(ctx, store, issuer, serial)
+	if err != nil {
+		return nil, err
+	}
+	return i, f.svc.RevokeIssued(ctx, store, i, reason)
 }

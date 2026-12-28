@@ -33,8 +33,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: MarkVersionRevoked :exec
 -- Keeps the time and reason of the first revocation.
-UPDATE certificate_versions SET revoked_at = sqlc.arg(revoked_at), revocation_reason = sqlc.arg(revocation_reason)
+UPDATE certificate_versions SET revoked_at = sqlc.arg(revoked_at), revocation_reason = sqlc.arg(revocation_reason), revocation_pending = 0
 WHERE tenant_id = sqlc.arg(tenant_id) AND fingerprint = sqlc.arg(fingerprint) AND fingerprint <> '' AND revoked_at IS NULL;
+
+-- name: SetRevocationPending :exec
+UPDATE certificate_versions SET revocation_pending = 1 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: InsertCompromisedKey :exec
 INSERT INTO compromised_keys (tenant_id, public_key_hash, created_at)

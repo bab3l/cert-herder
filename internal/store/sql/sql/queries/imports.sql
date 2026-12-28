@@ -1,5 +1,6 @@
 -- name: LockTenant :execrows
--- Makes other imports of the tenant wait until this transaction ends.
+-- Makes other imports, new versions and revocations of the tenant wait until this transaction ends. Must come
+-- before the lock of a certificate.
 UPDATE tenants SET name = name WHERE id = sqlc.arg(id);
 
 -- name: ListVersionsByFingerprint :many

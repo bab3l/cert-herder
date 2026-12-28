@@ -334,6 +334,7 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 
 	iss := &domain.CertificateVersion{
 		CertificateID: id,
+		OrderedNames:  cert.Domains,
 		NotBefore:     leaf.NotBefore.UTC(),
 		NotAfter:      leaf.NotAfter.UTC(),
 		LeafPEM:       issued.CertificatePEM,

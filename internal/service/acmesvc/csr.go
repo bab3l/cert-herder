@@ -134,7 +134,7 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.U
 		return nil, err
 	}
 	v = &domain.CertificateVersion{
-		CertificateID: id, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
+		CertificateID: id, OrderedNames: cert.Domains, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
 		NewKey: newKey, Reopen: operator && cert.Status == domain.StatusRevoked, ProviderKind: cert.ProviderKind, CreatedAt: s.now(),
 	}
 	if err := repo.InsertCertificateVersion(ctx, v); errors.Is(err, port.ErrCompromisedKey) {

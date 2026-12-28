@@ -20,10 +20,8 @@ func (t *tenantStore) ImportCertificate(ctx context.Context, c *domain.Certifica
 	}
 	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
 		// Without the lock, two imports at the same moment would both find nothing.
-		if n, err := q.LockTenant(ctx, t.tenant); err != nil {
+		if err := t.lockTenant(ctx, q); err != nil {
 			return err
-		} else if n == 0 {
-			return port.ErrBadReference
 		}
 		if v.Fingerprint != "" {
 			n, err := q.CountVersionsByFingerprint(ctx, sqlcgen.CountVersionsByFingerprintParams{TenantID: t.tenant, Fingerprint: v.Fingerprint})
@@ -41,6 +39,14 @@ func (t *tenantStore) ImportCertificate(ctx context.Context, c *domain.Certifica
 	})
 }
 
+func (t *tenantStore) lockTenant(ctx context.Context, q *sqlcgen.Queries) error {
+	n, err := q.LockTenant(ctx, t.tenant)
+	if err == nil && n == 0 {
+		return port.ErrBadReference
+	}
+	return err
+}
+
 func (t *tenantStore) AddVersion(ctx context.Context, c *domain.Certificate, v *domain.CertificateVersion, latest int64) error {
 	v.CertificateID = c.ID
 	insert, err := t.prepareVersion(ctx, v)
@@ -48,7 +54,9 @@ func (t *tenantStore) AddVersion(ctx context.Context, c *domain.Certificate, v *
 		return err
 	}
 	return revised(&c.Revision, t.inTx(ctx, func(q *sqlcgen.Queries) error {
-		// This also makes other transactions wait that add a version.
+		if err := t.lockTenant(ctx, q); err != nil {
+			return err
+		}
 		if err := changed(q.SetCertificateUploaded(ctx, sqlcgen.SetCertificateUploadedParams{
 			Status: string(c.Status), KeyExposed: boolInt(c.KeyExposed), UpdatedAt: formatTime(v.CreatedAt),
 			TenantID: t.tenant, ID: c.ID.String(), Revision: c.Revision,

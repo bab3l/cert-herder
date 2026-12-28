@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -307,61 +308,8 @@ func versionFromRow(r sqlcgen.CertificateVersion) (domain.CertificateVersion, er
 		Fingerprint: r.Fingerprint, Serial: r.Serial, PublicKeyHash: r.PublicKeyHash, Sequence: r.Sequence, RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
 		ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 		CustomACMEURL: r.CustomAcmeUrl.String, ChallengeType: domain.ChallengeType(r.ChallengeType.String),
-		CreatedAt: p.time(r.CreatedAt), RevokedAt: fromNullMillis(r.RevokedAt), RevocationReason: domain.RevocationReason(r.RevocationReason),
+		CreatedAt: p.time(r.CreatedAt), RevokedAt: fromNullMillis(r.RevokedAt), RevocationReason: domain.RevocationReason(r.RevocationReason), RevocationPending: r.RevocationPending != 0,
 	}, p.err
-}
-
-func (t *tenantStore) MarkVersionRevoked(ctx context.Context, fingerprint string, reason domain.RevocationReason, at time.Time) error {
-	rows, err := t.q.ListVersionsByFingerprint(ctx, sqlcgen.ListVersionsByFingerprintParams{TenantID: t.tenant, Fingerprint: fingerprint})
-	if err != nil || len(rows) == 0 {
-		return err
-	}
-	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
-		return t.markRevoked(ctx, q, fingerprint, rows[0].PublicKeyHash, reason, at)
-	})
-}
-
-// markRevoked does what [port.CertificateRepository] says about MarkVersionRevoked.
-func (t *tenantStore) markRevoked(ctx context.Context, q *sqlcgen.Queries, fingerprint, keyHash string, reason domain.RevocationReason, at time.Time) error {
-	compromised := reason == domain.RevokedKeyCompromise && keyHash != ""
-	if compromised {
-		if err := q.InsertCompromisedKey(ctx, sqlcgen.InsertCompromisedKeyParams{TenantID: t.tenant, PublicKeyHash: keyHash, CreatedAt: at.UnixMilli()}); err != nil {
-			return err
-		}
-	}
-	certificates, err := q.ListCertificatesWith(ctx, sqlcgen.ListCertificatesWithParams{TenantID: t.tenant, Fingerprint: fingerprint, PublicKeyHash: keyHash})
-	if err != nil {
-		return err
-	}
-	for _, id := range certificates {
-		// With the lock, no other version can become the newest meanwhile.
-		if _, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: id}); err != nil {
-			return err
-		}
-		newest, err := q.GetLatestVersion(ctx, sqlcgen.GetLatestVersionParams{TenantID: t.tenant, CertificateID: id})
-		if err != nil {
-			return err
-		}
-		if compromised && newest.PublicKeyHash == keyHash {
-			if err := q.SetKeyExposed(ctx, sqlcgen.SetKeyExposedParams{TenantID: t.tenant, ID: id}); err != nil {
-				return err
-			}
-		}
-		if newest.Fingerprint != fingerprint {
-			continue
-		}
-		if err := q.DeleteQueuedCertificateJobs(ctx, sqlcgen.DeleteQueuedCertificateJobsParams{TenantID: t.tenant, SubjectID: id}); err != nil {
-			return err
-		}
-		if _, err := q.SetCertificateStatus(ctx, sqlcgen.SetCertificateStatusParams{
-			Status: string(domain.StatusRevoked), UpdatedAt: formatTime(time.Now()), TenantID: t.tenant, ID: id,
-		}); err != nil {
-			return err
-		}
-	}
-	return q.MarkVersionRevoked(ctx, sqlcgen.MarkVersionRevokedParams{
-		RevokedAt: nullMillis(&at), RevocationReason: string(reason), TenantID: t.tenant, Fingerprint: fingerprint,
-	})
 }
 
 func (t *tenantStore) KeyCompromised(ctx context.Context, publicKeyHash string) (bool, error) {
@@ -380,6 +328,9 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 	}
 	return t.inTx(ctx, func(q *sqlcgen.Queries) error {
 		// Much can have happened since the version was ordered.
+		if err := t.lockTenant(ctx, q); err != nil {
+			return err
+		}
 		id := v.CertificateID.String()
 		if n, err := q.LockCertificate(ctx, sqlcgen.LockCertificateParams{TenantID: t.tenant, ID: id}); err != nil {
 			return err
@@ -399,6 +350,24 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 		}
 		if compromised {
 			return port.ErrCompromisedKey
+		}
+		signed, err := q.ListIssuedWithKey(ctx, sqlcgen.ListIssuedWithKeyParams{TenantID: t.tenant, PublicKeyHash: v.PublicKeyHash})
+		if err != nil {
+			return err
+		}
+		for _, i := range signed {
+			if i.Fingerprint == v.Fingerprint && i.RevokedAt.Valid {
+				return port.ErrRevoked
+			}
+		}
+		if v.OrderedNames != nil {
+			var names []string
+			if err := json.Unmarshal([]byte(c.DomainsJson), &names); err != nil {
+				return err
+			}
+			if !slices.Equal(names, v.OrderedNames) {
+				return fmt.Errorf("%w: the certificate has other names now than those that the CA signed", port.ErrChanged)
+			}
 		}
 		return insert(q)
 	})

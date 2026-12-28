@@ -445,6 +445,8 @@ a lifetime beyond the CA's, a missing policy, or a role that signs other names o
 automatic renewal is tried again after the certificate's usual delay. Everything else is retried: a sealed or
 slow Vault, errors with status 429 or 5xx, and refused logins.
 
+A revocation that Vault refuses stays [pending](internal-ca.md#revocation): repeat it after mending the cause.
+
 `sign-csr`, `trust-bundle` and `revoke` have no job. They answer 503 (`ca_unavailable`) if Vault cannot be reached, is
 sealed or busy, and 502 (`ca_failed`) if it refused the login or failed. The log has the details.
 

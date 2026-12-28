@@ -70,10 +70,12 @@ type versionDTO struct {
 	HasChain      bool    `json:"has_chain"`
 	CreatedAt     string  `json:"created_at"`
 	// RevokedAt and RevocationReason are only for versions that were revoked through cert-herder.
-	RevokedAt        *string `json:"revoked_at,omitempty"`
-	RevocationReason string  `json:"revocation_reason,omitempty"`
-	CertificatePEM   string  `json:"certificate_pem,omitempty"`
-	ChainPEM         string  `json:"chain_pem,omitempty"`
+	RevokedAt *string `json:"revoked_at,omitempty"`
+	// RevocationPending is set while the CA has not confirmed a revocation that was asked for here.
+	RevocationPending bool   `json:"revocation_pending,omitempty"`
+	RevocationReason  string `json:"revocation_reason,omitempty"`
+	CertificatePEM    string `json:"certificate_pem,omitempty"`
+	ChainPEM          string `json:"chain_pem,omitempty"`
 }
 
 func toInput(c domain.Certificate) certificateInput {
@@ -120,7 +122,7 @@ func toVersionDTO(v domain.CertificateVersion) versionDTO {
 	return versionDTO{
 		ID: v.ID.String(), Sequence: v.Sequence, NotBefore: formatTime(v.NotBefore), NotAfter: formatTime(v.NotAfter), Fingerprint: v.Fingerprint,
 		Serial: v.Serial, RenewAfter: formatTimePtr(v.RenewAfter), HasPrivateKey: v.HasPrivateKey, HasChain: len(v.ChainPEM) > 0,
-		CreatedAt: formatTime(v.CreatedAt), RevokedAt: formatTimePtr(v.RevokedAt), RevocationReason: string(v.RevocationReason),
+		CreatedAt: formatTime(v.CreatedAt), RevokedAt: formatTimePtr(v.RevokedAt), RevocationReason: string(v.RevocationReason), RevocationPending: v.RevocationPending,
 	}
 }
 
