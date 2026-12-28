@@ -21,6 +21,7 @@ const (
 	issueWaiting     = "waiting"
 	issueEnded       = "ended"   // on purpose, so it needs no attention
 	issueRevoked     = "revoked" // on purpose too
+	issueUnconfirmed = "unconfirmed"
 )
 
 // issue is something about a certificate that a person may have to act on.
@@ -69,6 +70,8 @@ func (h health) label() string {
 		return "Not collected"
 	case issueEnded:
 		return "Ended"
+	case issueUnconfirmed:
+		return "Revocation not finished"
 	case issueRevoked:
 		return "Revoked"
 	default:
@@ -163,6 +166,13 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 	}
 	slices.SortStableFunc(h.issues, func(a, b issue) int { return int(b.level) - int(a.level) })
 	return h
+}
+
+// unconfirmed says that the current version is not safely revoked: the CA has not confirmed it.
+func (h *health) unconfirmed() {
+	h.issues = slices.DeleteFunc(h.issues, func(i issue) bool { return i.kind == issueRevoked })
+	h.issues = slices.Insert(h.issues, 0, issue{kind: issueUnconfirmed, level: bad, text: "A revocation was asked for, but the CA has not confirmed it, " +
+		"so programs still accept the current version. Repeat the revocation."})
 }
 
 // delivering reports whether the current version is on its way to a destination, so that it is too early to say

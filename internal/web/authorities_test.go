@@ -262,9 +262,7 @@ func TestCertificate_signAndRevoke(t *testing.T) {
 	after := s.get(path + "?done=revoked-replacing")
 	s.contains(after, "A new certificate is being requested", "This version is revoked", "The private key was stolen", "Certificate with chain")
 	s.lacks(after, revoke)
-	if s.status(revoke) != http.StatusConflict {
-		t.Error("a revoked version can be revoked again")
-	}
+	s.contains(s.get(revoke), "This version is revoked already", `name="reason" value="key_compromise"`)
 
 	// Without a replacement the certificate is revoked as a whole.
 	second := s.sign(issuer, cert, "printer.home.test")
@@ -349,21 +347,6 @@ func TestCA_pages(t *testing.T) {
 	}
 }
 
-func TestRevoke_caUnavailable(t *testing.T) {
-	s := newSite(t)
-	vault := s.vaultIssuer("vault")
-	cert := s.idIn(s.post(http.StatusSeeOther, "/web/certificates", "name", "api", "domains", "a.test", "source", "issuer:"+vault))
-	leaf := certtest.Server(t, certtest.CA(t, nil, "Vault CA"), "a.test")
-	v := &domain.CertificateVersion{
-		CertificateID: uuid.MustParse(cert), NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, LeafPEM: leaf.PEM(), PrivateKeyPEM: leaf.KeyPEM(t),
-		ProviderKind: domain.ProviderKindInternal,
-	}
-	s.must(s.data.InsertCertificateVersion(t.Context(), v))
-	page := s.post(http.StatusServiceUnavailable, "/web/certificates/"+cert+"/versions/"+v.ID.String()+"/revoke", "confirm", "yes", "reason", "superseded").Body.String()
-	s.contains(page, "Vault cannot be reached", `role="alert"`)
-	s.lacks(page, "connection refused", vaultToken)
-}
-
 func TestCA_revokedAndReissued(t *testing.T) {
 	s := newSite(t)
 	page, issuer := s.builtin("home")
@@ -409,4 +392,51 @@ func TestCA_deleteImported(t *testing.T) {
 	s.lacks(s.get(remove), `name="force"`)
 	s.contains(s.post(http.StatusConflict, remove, "confirm", "yes").Body.String(), "was imported", `name="force"`)
 	s.post(http.StatusSeeOther, remove, "confirm", "yes", "force", "yes")
+}
+
+func TestRevoke_otherCertificates(t *testing.T) {
+	s := newSite(t)
+	page, issuer := s.builtin("home")
+	s.post(http.StatusSeeOther, page+"/authorities", "method", "generate", "common_name", "Home CA", "activate", "on")
+	add := func(name string) string {
+		return s.idIn(s.post(http.StatusSeeOther, "/web/certificates", "name", name, "domains", name+".home.test", "source", "issuer:"+issuer))
+	}
+	printer, scanner := add("printer"), add("scanner")
+	old := s.sign(issuer, printer, "printer.home.test")
+	current := s.sign(issuer, printer, "printer.home.test")
+	// The scanner was given the printer's current key.
+	versions, err := s.data.ListVersions(t.Context(), uuid.MustParse(printer))
+	s.must(err)
+	shared := versions[0]
+	shared.ID, shared.CertificateID, shared.Reopen = uuid.Nil, uuid.MustParse(scanner), true
+	s.must(s.data.InsertCertificateVersion(t.Context(), &shared))
+
+	path := "/web/certificates/" + printer
+	s.post(http.StatusSeeOther, path+"/versions/"+old+"/revoke", "confirm", "yes", "reason", "superseded")
+	s.contains(s.get(path), "Was its key stolen?")
+	body := s.post(http.StatusOK, path+"/versions/"+current+"/revoke", "confirm", "yes", "reason", "key_compromise").Body.String()
+	s.contains(body, "because of the same key", `href="/web/certificates/`+scanner+`"`, "scanner", "Revoked: version")
+	s.contains(s.get("/web/certificates/"+scanner), "This version is revoked")
+}
+
+func TestRevoke_notConfirmed(t *testing.T) {
+	s := newSite(t)
+	vault := s.vaultIssuer("vault")
+	cert := s.idIn(s.post(http.StatusSeeOther, "/web/certificates", "name", "api", "domains", "a.test", "source", "issuer:"+vault))
+	leaf := certtest.Server(t, certtest.CA(t, nil, "Vault CA"), "a.test")
+	v := &domain.CertificateVersion{
+		CertificateID: uuid.MustParse(cert), NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, LeafPEM: leaf.PEM(), PrivateKeyPEM: leaf.KeyPEM(t),
+		ProviderKind: domain.ProviderKindInternal,
+	}
+	s.must(s.data.InsertCertificateVersion(t.Context(), v))
+	path := "/web/certificates/" + cert
+	revoke := path + "/versions/" + v.ID.String() + "/revoke"
+	body := s.post(http.StatusServiceUnavailable, revoke, "confirm", "yes", "reason", "superseded").Body.String()
+	s.contains(body, "The revocation is not finished", "Vault cannot be reached", "programs still accept", "Repeating the revocation is safe",
+		revoke+"?reason=superseded")
+	s.lacks(body, "connection refused", vaultToken, "still_valid")
+	after := s.get(path)
+	s.contains(after, "Revocation not finished", "Revocation not confirmed", "Repeat the revocation", "do not install these files")
+	s.lacks(after, "This version is revoked", "Revoke this version")
+	s.contains(s.get(revoke+"?reason=superseded"), "Repeating it is safe", `value="superseded" selected`)
 }
