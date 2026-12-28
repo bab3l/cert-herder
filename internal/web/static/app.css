@@ -89,6 +89,9 @@ input[type=file] { max-width: 100%; font: inherit; }
 input[type=checkbox], input[type=radio] { width: 1.15rem; height: 1.15rem; margin: .2rem 0; flex: none; accent-color: var(--accent); }
 input.short { max-width: 8rem; } input.medium { max-width: 18rem; }
 .edit { max-width: 42rem; }
+.edit:has(option[data-internal]:checked) .proof { display: none; }
+.choices { list-style: none; padding: 0; }
+.choices li { margin: 1.25rem 0; }
 fieldset { margin: 1.5rem 0; padding: .5rem 1rem 1rem; border: 1px solid var(--line); border-radius: .4rem; min-width: 0; }
 fieldset.bare { margin: 0; padding: 0; border: 0; }
 .box { display: flex; align-items: start; gap: .6rem; padding: .35rem 0; }

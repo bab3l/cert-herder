@@ -1,9 +1,11 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -98,6 +100,28 @@ type kind struct {
 	// finish, if set, completes what is sent.
 	finish func(in object, c *call)
 	delete string // what to know before deleting one
+	// variants are the types to choose from when creating one. Each has fields of its own.
+	variants []variant
+	typ      *variant // of the object shown, if there are variants
+}
+
+// variant is a type of object. Its value is the object's "type" in the API.
+type variant struct {
+	value, label, about string
+	fields              []field
+	finish              func(in object, c *call)
+}
+
+// as returns the kind for objects of one type. An unknown type has only the kind's own fields.
+func (k *kind) as(typ string) *kind {
+	for i := range k.variants {
+		if v := &k.variants[i]; v.value == typ {
+			out := *k
+			out.fields, out.finish, out.fixed, out.typ = v.fields, v.finish, object{"type": v.value}, v
+			return &out
+		}
+	}
+	return k
 }
 
 func option(o object, f field) string {
@@ -112,8 +136,44 @@ func option(o object, f field) string {
 
 func shown(path string) func(object) string { return func(o object) string { return o.text(path) } }
 
+// vaultSecret names the secret by the login method that it is for.
+func vaultSecret(in object, _ *call) {
+	secret := in.at("secret")
+	delete(in, "secret")
+	if secret == nil {
+		return
+	}
+	name := domain.SecretVaultSecretID
+	if in.text("config.auth.method") == "token" {
+		name = domain.SecretVaultToken
+	}
+	in.put("secrets."+name, secret)
+}
+
+var issuerName = field{name: "name", label: "Name", required: true, hint: "Letters, digits, dots, dashes and underscores, such as letsencrypt."}
+
+// vaultServer and vaultLogin are the same for destinations and Vault PKI issuers.
 var (
-	usage = field{name: "usage", label: "Used for", kind: selectField, options: []link{
+	vaultServer = []field{
+		{name: "config.address", label: "Address", required: true, hint: "Such as https://vault.example.com:8200."},
+		{name: "config.namespace", label: "Namespace", hint: "Optional. Only for Vault Enterprise and OpenBao."},
+		{name: "config.ca_pem", label: "CA certificate", kind: areaField, hint: "Optional, as PEM text. Needed if a private CA signed the server's certificate."},
+	}
+	vaultLogin = []field{
+		{name: "config.auth.method", label: "Login method", kind: selectField, group: "Login", options: []link{
+			{"approle", "AppRole"}, {"token", "Fixed token (only for tests)"},
+		}},
+		{name: "config.auth.role_id", label: "Role ID", hint: "For AppRole."},
+		{name: "config.auth.mount", label: "AppRole mount", hint: "Optional. Only if it is not approle."},
+		{name: "secret", label: "Secret ID or token", kind: secretField,
+			hint: "The secret ID for AppRole, or the token. Enter it again when you change the address, the namespace or the login."},
+	}
+)
+
+var (
+	usage = field{name: "usage", label: "Used for", kind: selectField, hint: "Servers are websites and APIs. A client certificate identifies a program to a server " +
+		"(mutual TLS), such as a monitoring check. Only your own CAs issue client certificates, public (ACME) CAs do not. " +
+		"For monitoring checks, choose Clients only, a lifetime of 90 days, and renewal 30 days before expiry.", options: []link{
 		{"server", "Servers"}, {"client", "Clients (mutual TLS)"}, {"both", "Servers and clients"},
 	}}
 	keyType = field{name: "key_type", label: "Type of new private keys", kind: selectField, options: []link{
@@ -124,23 +184,41 @@ var (
 var inventoryKinds = []*kind{
 	{
 		path: "issuers", title: "Issuers", one: "issuer", name: "name",
-		intro: "An issuer is a certificate authority (CA) that supports ACME, with your account there.",
-		fixed: object{"type": "acme"},
-		fields: []field{
-			{name: "name", label: "Name", required: true, hint: "Letters, digits, dots, dashes and underscores, such as letsencrypt."},
-			{name: "config.directory_url", label: "Directory address", required: true, standard: "https://acme-v02.api.letsencrypt.org/directory",
-				hint: "The CA's documentation has it. The address shown first is that of Let's Encrypt."},
-			{name: "config.contact_email", label: "Contact address", hint: "Optional. The CA may write to it about problems."},
-			{name: "config.eab_key_id", label: "Account key ID", group: "Account at the CA",
-				hint: "Only for CAs that need an existing account, which they call external account binding (EAB)."},
-			{name: "secrets.eab_hmac", label: "Account key (HMAC)", kind: secretField,
-				hint: "Belongs to the key ID. Enter it again when you change the directory address."},
+		intro:  "An issuer is a certificate authority (CA): a public one that supports ACME, with your account there, or a CA of your own.",
+		fields: []field{issuerName},
+		variants: []variant{
+			{
+				value: "acme", label: "ACME CA", about: "A public CA such as Let's Encrypt, or any other CA that supports ACME. For server certificates of domains that you own.",
+				fields: []field{
+					issuerName,
+					{name: "config.directory_url", label: "Directory address", required: true, standard: "https://acme-v02.api.letsencrypt.org/directory",
+						hint: "The CA's documentation has it. The address shown first is that of Let's Encrypt."},
+					{name: "config.contact_email", label: "Contact address", hint: "Optional. The CA may write to it about problems."},
+					{name: "config.eab_key_id", label: "Account key ID", group: "Account at the CA",
+						hint: "Only for CAs that need an existing account, which they call external account binding (EAB)."},
+					{name: "secrets.eab_hmac", label: "Account key (HMAC)", kind: secretField,
+						hint: "Belongs to the key ID. Enter it again when you change the directory address."},
+				},
+				finish: func(in object, _ *call) {
+					if in.text("config.eab_key_id") == "" && in.at("secrets.eab_hmac") == nil {
+						in.put("secrets.eab_hmac", nil) // both or none
+					}
+				},
+			},
+			{
+				value: "vault_pki", label: "Vault PKI",
+				about: "Your own CA in HashiCorp Vault or OpenBao (the PKI secrets engine). For internal server certificates and client certificates.",
+				fields: slices.Concat([]field{issuerName}, vaultServer, vaultLogin, []field{
+					{name: "config.mount", label: "PKI mount", required: true, standard: "pki", group: "Signing", hint: "The path of the PKI secrets engine in Vault."},
+					{name: "config.role", label: "Role", required: true,
+						hint: "The role that signs. Set use_csr_common_name and use_csr_sans to false on it, and use one issuer for each role."},
+				}),
+				finish: vaultSecret,
+			},
 		},
-		columns: []column{{"Directory address", shown("config.directory_url"), true}, {"Contact address", shown("config.contact_email"), false}},
-		finish: func(in object, _ *call) {
-			if in.text("config.eab_key_id") == "" && in.at("secrets.eab_hmac") == nil {
-				in.put("secrets.eab_hmac", nil) // both or none
-			}
+		columns: []column{
+			{"Type", func(o object) string { return typeName(o.text("type")) }, false},
+			{"Address", func(o object) string { return cmp.Or(o.text("config.directory_url"), o.text("config.address")) }, true},
 		},
 		delete: "Certificates that were issued stay as they are.",
 	},
@@ -154,7 +232,8 @@ var inventoryKinds = []*kind{
 				hint: "One in each line. * stands for a part of one label, as in *.example.com, and ** for anything."},
 			{name: "renewal_lead_seconds", label: "Renew this many days before expiry", kind: daysField,
 				hint: "Leave it empty to follow the CA's advice, or else to renew after two thirds of the lifetime, but at most 30 days before expiry."},
-			{name: "lifetime_seconds", label: "Lifetime in days", kind: daysField, hint: "Optional. ACME CAs decide the lifetime themselves."},
+			{name: "lifetime_seconds", label: "Lifetime in days", kind: daysField, hint: "Optional. How long certificates from your own CAs are valid, such as 90; without it the CA decides. " +
+				"A CA can give a shorter time than asked for. Public (ACME) CAs always decide themselves."},
 			{name: "reuse_key", label: "Keep the private key when renewing", kind: boxField, hint: "Only for systems that pin the key. A new key each time is safer."},
 		},
 		columns: []column{
@@ -180,38 +259,24 @@ var inventoryKinds = []*kind{
 		path: "destinations", title: "Destinations", one: "destination", name: "name",
 		intro: "A destination receives certificates with their private keys: a key-value store (version 2) in HashiCorp Vault or OpenBao.",
 		fixed: object{"type": string(domain.DestinationVaultKV)},
-		fields: []field{
+		fields: slices.Concat([]field{
 			{name: "name", label: "Name", required: true, hint: "Letters, digits, dots, dashes and underscores."},
-			{name: "config.address", label: "Address", required: true, hint: "Such as https://vault.example.com:8200."},
+			vaultServer[0],
 			{name: "config.mount", label: "Mount", required: true, standard: "secret", hint: "The path of the key-value store in Vault."},
 			{name: "config.path_template", label: "Path for each certificate", required: true, standard: "certificates/{name}",
 				hint: "Below the mount. {name}, {consumer}, {tenant} and {certificate_id} are filled in."},
-			{name: "config.namespace", label: "Namespace", hint: "Optional. Only for Vault Enterprise and OpenBao."},
-			{name: "config.ca_pem", label: "CA certificate", kind: areaField, hint: "Optional, as PEM text. Needed if a private CA signed the server's certificate."},
-			{name: "config.auth.method", label: "Login method", kind: selectField, group: "Login", options: []link{
-				{"approle", "AppRole"}, {"token", "Fixed token (only for tests)"},
-			}},
-			{name: "config.auth.role_id", label: "Role ID", hint: "For AppRole."},
-			{name: "config.auth.mount", label: "AppRole mount", hint: "Optional. Only if it is not approle."},
-			{name: "secret", label: "Secret ID or token", kind: secretField,
-				hint: "The secret ID for AppRole, or the token. Enter it again when you change the address or the login method."},
-		},
+		}, vaultServer[1:], vaultLogin),
 		columns: []column{{"Address", shown("config.address"), true}, {"Path", func(o object) string { return o.text("config.mount") + "/" + o.text("config.path_template") }, true}},
-		finish: func(in object, _ *call) {
-			secret := in.at("secret")
-			delete(in, "secret")
-			if secret == nil {
-				return
-			}
-			name := domain.SecretVaultSecretID
-			if in.text("config.auth.method") == "token" {
-				name = domain.SecretVaultToken
-			}
-			in.put("secrets."+name, secret)
-		},
-		delete: "What was delivered stays there.",
+		finish:  vaultSecret,
+		delete:  "What was delivered stays there.",
 	},
 }
+
+// issuerTypeNames are what the pages call the types of issuers.
+var issuerTypeNames = map[string]string{"acme": "ACME CA", "vault_pki": "Vault PKI"}
+
+// typeName names the type of an issuer.
+func typeName(typ string) string { return cmp.Or(issuerTypeNames[typ], typ) }
 
 type inventoryList struct {
 	page
@@ -277,6 +342,11 @@ func (k *kind) form(c *call, status int, item object, f form) error {
 }
 
 func (k *kind) newPage(c *call) error {
+	if len(k.variants) > 0 {
+		if k = k.as(c.URL.Query().Get("type")); k.typ == nil {
+			return c.render(http.StatusOK, chooseTypeView(c.page("New "+k.one, k.base()), k))
+		}
+	}
 	v := map[string][]string{}
 	for _, f := range k.fields {
 		v[f.name] = []string{f.standard}
@@ -289,6 +359,7 @@ func (k *kind) editPage(c *call) error {
 	if err != nil {
 		return err
 	}
+	k = k.as(item.text("type"))
 	return k.form(c, http.StatusOK, item, form{v: k.values(item)})
 }
 
@@ -396,6 +467,11 @@ func (f field) show() func([]string) string {
 }
 
 func (k *kind) create(c *call) error {
+	if len(k.variants) > 0 {
+		if k = k.as(c.PostFormValue("type")); k.typ == nil {
+			return domain.InvalidError("Choose the type of " + k.one + ".")
+		}
+	}
 	in, err := k.input(c)
 	if err == nil {
 		for name, v := range k.fixed {
@@ -414,6 +490,7 @@ func (k *kind) update(c *call) error {
 	if err != nil {
 		return err
 	}
+	k = k.as(item.text("type"))
 	in, err := k.input(c)
 	if err == nil {
 		in["revision"] = c.revision()

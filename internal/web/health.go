@@ -12,13 +12,14 @@ import (
 
 // Kinds of issues, which are also the values of the overview's filter.
 const (
-	issueFailed   = "failed"
-	issueExpired  = "expired"
-	issueDelivery = "delivery"
-	issueExpiring = "expiring"
-	issueExposed  = "exposed"
-	issueWaiting  = "waiting"
-	issueEnded    = "ended" // on purpose, so it needs no attention
+	issueFailed      = "failed"
+	issueExpired     = "expired"
+	issueDelivery    = "delivery"
+	issueExpiring    = "expiring"
+	issueExposed     = "exposed"
+	issueUncollected = "uncollected"
+	issueWaiting     = "waiting"
+	issueEnded       = "ended" // on purpose, so it needs no attention
 )
 
 // issue is something about a certificate that a person may have to act on.
@@ -63,6 +64,8 @@ func (h health) label() string {
 		return "Expires soon"
 	case issueExposed:
 		return "Key exposed"
+	case issueUncollected:
+		return "Not collected"
 	case issueEnded:
 		return "Ended"
 	default:
@@ -132,6 +135,9 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 			add(issueWaiting, neutral, "Waiting to be delivered to %s.", name)
 		}
 	}
+	if o.UncollectedSince != nil && !retired && !h.delivering() {
+		h.uncollected(now)
+	}
 	if o.KeyExposed && issued && !retired {
 		add(issueExposed, warning, "Others may have the private key. Replace the certificate with one that has a new key.")
 	}
@@ -149,6 +155,31 @@ func assess(o *domain.CertificateOverview, names map[uuid.UUID]string, now time.
 	}
 	slices.SortStableFunc(h.issues, func(a, b issue) int { return int(b.level) - int(a.level) })
 	return h
+}
+
+// delivering reports whether the current version is on its way to a destination, so that it is too early to say
+// that nobody has it.
+func (h *health) delivering() bool {
+	return slices.ContainsFunc(h.Undelivered, func(d domain.Undelivered) bool { return d.State == domain.DeliveryPending && d.LastError == "" })
+}
+
+// uncollected warns that whatever uses the certificate still has an old version.
+func (h *health) uncollected(now time.Time) {
+	i := issue{kind: issueUncollected, level: warning}
+	i.text = "Nobody has collected the renewed certificate since " + formatTime(*h.UncollectedSince) +
+		": its key was not downloaded, and it was not delivered."
+	switch old := h.CollectedExpiresAt; {
+	case old == nil:
+	case old.After(now):
+		i.text += " The old one, which is probably still in use, works until " + formatTime(*old) + " (" + distance(*old, now) + ")."
+		if old.Sub(now) < 7*24*time.Hour {
+			i.level = bad
+		}
+	default:
+		i.text += " The old one expired " + distance(*old, now) + ", so whatever still uses it no longer works."
+		i.level = bad
+	}
+	h.issues = append(h.issues, i)
 }
 
 // planRenewal sets h.renewal, and reports whether the certificate will be replaced in time without anyone

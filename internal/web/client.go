@@ -38,8 +38,9 @@ type certificate struct {
 	Revision           int64             `json:"revision"`
 }
 
-func (c *certificate) manual() bool { return c.ProviderKind == "manual" }
-func (c *certificate) path() string { return "/web/certificates/" + c.ID }
+func (c *certificate) manual() bool   { return c.ProviderKind == "manual" }
+func (c *certificate) internal() bool { return c.ProviderKind == "internal" }
+func (c *certificate) path() string   { return "/web/certificates/" + c.ID }
 
 type version struct {
 	ID             string    `json:"id"`

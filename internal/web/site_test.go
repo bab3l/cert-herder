@@ -199,6 +199,8 @@ func (s *site) idIn(w *httptest.ResponseRecorder) string {
 const (
 	vaultToken = "hvs.stored-token"
 	accountKey = "c3RvcmVkLWFjY291bnQta2V5"
+	// pfxPassword is one that the API accepts.
+	pfxPassword = "a long password for a file"
 )
 
 // filled holds one of everything, with secrets in all places that can have them.
@@ -224,7 +226,7 @@ func (f filled) path(p string) string {
 func (s *site) fill() filled {
 	s.Helper()
 	const created = http.StatusSeeOther
-	s.post(created, "/web/issuers", "name", "ca", "config.directory_url", "https://ca.test/dir", "config.eab_key_id", "kid", "secrets.eab_hmac", accountKey)
+	s.post(created, "/web/issuers", "type", "acme", "name", "ca", "config.directory_url", "https://ca.test/dir", "config.eab_key_id", "kid", "secrets.eab_hmac", accountKey)
 	s.post(created, "/web/profiles", "name", "web", "usage", "server", "key_type", "ec256", "name_patterns", "**", "renewal_lead_seconds", "20")
 	s.post(created, "/web/dns-zones", "domain", "a.test", "hosted_zone_id", "Z1")
 	s.post(created, "/web/destinations", "name", "vault", "config.address", "https://vault.test", "config.mount", "kv", "config.path_template", "{name}",

@@ -3,6 +3,8 @@ package web
 import (
 	"slices"
 
+	"github.com/a-h/templ"
+
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 )
 
@@ -75,6 +77,8 @@ func (l level) symbol() string { return [...]string{"✓", "…", "!", "✕"}[l]
 type confirmation struct {
 	Title, Action, Button, Cancel string
 	Text                          []string
+	// Fields, if set, are more inputs of the form.
+	Fields templ.Component
 	// Tick, if set, is the text of a box that must be ticked.
 	Tick  string
 	Error string

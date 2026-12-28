@@ -61,6 +61,23 @@ templ inventoryListView(v inventoryList) {
 	}
 }
 
+// chooseTypeView is the first step of creating an object that comes in several types.
+templ chooseTypeView(p page, k *kind) {
+	@layout(p) {
+		<p class="crumb"><a href={ templ.SafeURL(k.base()) }>{ k.title }</a></p>
+		<h1>{ p.Title }</h1>
+		<p>Choose the type. It cannot be changed later.</p>
+		<ul class="choices">
+			for _, v := range k.variants {
+				<li>
+					<a class="button" href={ templ.SafeURL(k.base() + "/new?type=" + v.value) }>{ v.label }</a>
+					<p>{ v.about }</p>
+				</li>
+			}
+		</ul>
+	}
+}
+
 templ inventoryFormView(v inventoryForm) {
 	@layout(v.page) {
 		<p class="crumb"><a href={ templ.SafeURL(v.base()) }>{ v.kind.title }</a></p>
@@ -75,6 +92,9 @@ templ inventoryFormView(v inventoryForm) {
 				</div>
 			}
 		</div>
+		if v.typ != nil {
+			<p>Type: <strong>{ v.typ.label }</strong>. { v.typ.about }</p>
+		}
 		if v.loginError != "" {
 			<div class="notice bad">
 				<p><strong>The login was refused.</strong> { v.loginError }</p>
@@ -86,6 +106,8 @@ templ inventoryFormView(v inventoryForm) {
 		<form class="edit" method="post" action={ v.action() }>
 			if v.item != nil {
 				<input type="hidden" name="revision" value={ v.get("revision") }/>
+			} else if v.typ != nil {
+				<input type="hidden" name="type" value={ v.typ.value }/>
 			}
 			<fieldset class="bare" disabled?={ !v.mayWrite }>
 				for _, f := range v.fields {
