@@ -72,6 +72,8 @@ type Generated struct {
 	// PermittedDNSNames, if set, limits the CA to these domains and those below them, and to no IP addresses.
 	PermittedDNSNames []string
 	ClientOnly        bool
+	// ID is that of the new CA, if it is not to be a random one.
+	ID uuid.UUID
 }
 
 func caKey(keyType string) (crypto.Signer, []byte, error) {
@@ -198,7 +200,7 @@ func (s *Service) Generate(ctx context.Context, store port.TenantStore, i *domai
 	if _, _, err := checkCA(append(encode(cert), encode(rootCert)...), key.Public(), now); err != nil {
 		return nil, fmt.Errorf("check the new CA: %w", err)
 	}
-	a, err := newAuthority(i.ID, key.Public(), keyPEM, now)
+	a, err := newAuthority(g.ID, i.ID, key.Public(), keyPEM, now)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +230,7 @@ func newRoot(issuer uuid.UUID, name pkix.Name, keyType string, now time.Time, va
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	root, err := newAuthority(issuer, key.Public(), keyPEM, now)
+	root, err := newAuthority(uuid.Nil, issuer, key.Public(), keyPEM, now)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -281,10 +283,14 @@ func createCA(template, parent *x509.Certificate, pub crypto.PublicKey, key cryp
 	return x509.ParseCertificate(der)
 }
 
-func newAuthority(issuer uuid.UUID, pub crypto.PublicKey, keyPEM []byte, now time.Time) (*domain.Authority, error) {
+// newAuthority uses a random ID if there is none.
+func newAuthority(id, issuer uuid.UUID, pub crypto.PublicKey, keyPEM []byte, now time.Time) (*domain.Authority, error) {
+	if id == uuid.Nil {
+		id = uuid.New()
+	}
 	hash, err := chcrypto.PublicKeyHash(pub)
 	return &domain.Authority{
-		ID: uuid.New(), IssuerID: issuer, PublicKeyHash: hash, PrivateKeyPEM: keyPEM, HasKey: true, CRLID: uuid.NewString(), CreatedAt: now,
+		ID: id, IssuerID: issuer, PublicKeyHash: hash, PrivateKeyPEM: keyPEM, HasKey: true, CRLID: uuid.NewString(), CreatedAt: now,
 	}, err
 }
 
@@ -297,8 +303,8 @@ func setCertificate(a *domain.Authority, cert *x509.Certificate, chain ...*x509.
 // subjectKey is equal for names that programs may take for the same one, which ignores capitals.
 func subjectKey(name pkix.Name) string { return strings.ToLower(name.String()) }
 
-// Request makes a key and a CSR for an offline root to sign. The authority is pending.
-func (s *Service) Request(ctx context.Context, store port.TenantStore, i *domain.Issuer, subject Subject, keyType string) (*domain.Authority, error) {
+// Request makes a key and a CSR for an offline root to sign. The authority is pending. id can be the zero UUID for a random one.
+func (s *Service) Request(ctx context.Context, store port.TenantStore, i *domain.Issuer, id uuid.UUID, subject Subject, keyType string) (*domain.Authority, error) {
 	name, err := subject.name()
 	if err != nil {
 		return nil, err
@@ -311,7 +317,7 @@ func (s *Service) Request(ctx context.Context, store port.TenantStore, i *domain
 	if err != nil {
 		return nil, fmt.Errorf("make a CSR: %w", err)
 	}
-	a, err := newAuthority(i.ID, key.Public(), keyPEM, s.now())
+	a, err := newAuthority(id, i.ID, key.Public(), keyPEM, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +352,7 @@ func (s *Service) Complete(ctx context.Context, store port.TenantStore, a *domai
 
 // Import stores an issuing CA that exists already. text has its certificate first, and then the chain up to
 // the root.
-func (s *Service) Import(ctx context.Context, store port.TenantStore, i *domain.Issuer, text, keyPEM []byte) (*domain.Authority, error) {
+func (s *Service) Import(ctx context.Context, store port.TenantStore, i *domain.Issuer, id uuid.UUID, text, keyPEM []byte) (*domain.Authority, error) {
 	key, err := chcrypto.ParsePrivateKey(keyPEM)
 	if err != nil {
 		return nil, domain.InvalidError(err.Error())
@@ -361,7 +367,7 @@ func (s *Service) Import(ctx context.Context, store port.TenantStore, i *domain.
 	if err != nil {
 		return nil, err
 	}
-	a, err := newAuthority(i.ID, key.Public(), keyPEM, now)
+	a, err := newAuthority(id, i.ID, key.Public(), keyPEM, now)
 	if err != nil {
 		return nil, err
 	}

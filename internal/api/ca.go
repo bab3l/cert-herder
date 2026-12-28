@@ -31,7 +31,7 @@ func (h *Handlers) caRoutes() []route {
 	)
 	return []route{
 		{"GET", issuer + "/authorities", apiauth.InventoryRead, h.listAuthorities},
-		{"POST", issuer + "/authorities", apiauth.CAManage, h.createAuthority},
+		{"POST", issuer + "/authorities", apiauth.CAManage, h.once(h.createAuthority)},
 		{"GET", one, apiauth.InventoryRead, h.getAuthority},
 		{"DELETE", one, apiauth.CAManage, h.deleteAuthority},
 		{"POST", one + "/certificate", apiauth.CAManage, h.completeAuthority},
@@ -46,7 +46,7 @@ func (h *Handlers) caRoutes() []route {
 		{"POST", issuer + "/renew-certificates", apiauth.CertificatesWrite, h.renewCertificates},
 
 		{"POST", cert + "/versions/{version_id}/revoke", apiauth.CertificatesWrite, h.revokeVersion},
-		{"POST", cert + "/sign-csr", apiauth.CSRSign, h.signCSR},
+		{"POST", cert + "/sign-csr", apiauth.CSRSign, h.once(h.signCSR, seesCertificate)},
 	}
 }
 
@@ -146,6 +146,9 @@ func (h *Handlers) listAuthorities(c *call) error {
 	}
 	list, err := h.CA.List(c.Context(), c.store, i)
 	if err != nil {
+		return err
+	}
+	if list, err = paged(c, list, func(s *ca.Status) string { return oldestFirst(s.CreatedAt, s.ID.String()) }); err != nil {
 		return err
 	}
 	return c.json(http.StatusOK, mapSlice(list, toAuthorityDTO))
@@ -251,33 +254,46 @@ func (h *Handlers) createAuthority(c *call) error {
 	if err := in.check(); err != nil {
 		return err
 	}
-	var subject ca.Subject
-	if in.Subject != nil {
-		subject = ca.Subject(*in.Subject)
-	}
-	var a *domain.Authority
-	switch in.Method {
-	case "generate":
-		a, err = h.CA.Generate(c.Context(), c.store, i, ca.Generated{
-			Subject: subject, KeyType: in.KeyType, Lifetime: time.Duration(in.LifetimeSeconds) * time.Second,
-			RootLifetime: time.Duration(in.RootLifetimeSeconds) * time.Second, SameRootAs: in.SameRootAs,
-			PermittedDNSNames: in.PermittedDNSNames, ClientOnly: in.ClientOnly,
-		})
-	case "csr":
-		a, err = h.CA.Request(c.Context(), c.store, i, subject, in.KeyType)
-	default:
-		a, err = h.CA.Import(c.Context(), c.store, i, []byte(in.CertificatePEM), []byte(in.PrivateKeyPEM))
-	}
+	a, err := before(c, func(id uuid.UUID) (*domain.Authority, error) { return c.store.GetAuthority(c.Context(), id) })
 	if err != nil {
 		return err
 	}
-	_ = h.auditCA(c, domain.AuditCACreate, a, map[string]string{"method": in.Method})
-	if in.Activate {
+	if a == nil {
+		if a, err = h.newAuthority(c, i, in); err != nil {
+			return err
+		}
+	}
+	if in.Activate && a.State == domain.AuthorityReady {
 		if err := h.activate(c, a); err != nil {
 			return err
 		}
 	}
 	return h.sendAuthority(c, http.StatusCreated, i, a.ID)
+}
+
+func (h *Handlers) newAuthority(c *call, i *domain.Issuer, in authorityInput) (a *domain.Authority, err error) {
+	var subject ca.Subject
+	if in.Subject != nil {
+		subject = ca.Subject(*in.Subject)
+	}
+	switch in.Method {
+	case "generate":
+		a, err = h.CA.Generate(c.Context(), c.store, i, ca.Generated{
+			Subject: subject, KeyType: in.KeyType, Lifetime: time.Duration(in.LifetimeSeconds) * time.Second,
+			RootLifetime: time.Duration(in.RootLifetimeSeconds) * time.Second, SameRootAs: in.SameRootAs,
+			PermittedDNSNames: in.PermittedDNSNames, ClientOnly: in.ClientOnly, ID: c.newID(),
+		})
+	case "csr":
+		a, err = h.CA.Request(c.Context(), c.store, i, c.newID(), subject, in.KeyType)
+	default:
+		a, err = h.CA.Import(c.Context(), c.store, i, c.newID(), []byte(in.CertificatePEM), []byte(in.PrivateKeyPEM))
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.created()
+	_ = h.auditCA(c, domain.AuditCACreate, a, map[string]string{"method": in.Method})
+	return a, nil
 }
 
 func (h *Handlers) completeAuthority(c *call) error {
@@ -477,6 +493,11 @@ func (h *Handlers) listIssued(c *call) error {
 	}
 	list, err := c.store.ListIssued(c.Context(), i.ID, time.Now())
 	if err != nil {
+		return err
+	}
+	if list, err = paged(c, list, func(i *domain.IssuedCertificate) string {
+		return newestFirst(i.CreatedAt, i.Serial+" "+i.AuthorityID.String())
+	}); err != nil {
 		return err
 	}
 	return c.json(http.StatusOK, mapSlice(list, toIssuedDTO))
@@ -720,9 +741,17 @@ func (h *Handlers) signCSR(c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
-	v, err := h.ACME.SignCSR(c.Context(), c.caller.TenantID, cert.ID, []byte(in.CSR), c.caller.Role != domain.RoleConsumer)
+	v, err := before(c, func(id uuid.UUID) (*domain.CertificateVersion, error) {
+		return c.store.GetVersion(c.Context(), cert.ID, id)
+	})
 	if err != nil {
 		return err
+	}
+	if v == nil {
+		if v, err = h.ACME.SignCSR(c.Context(), c.caller.TenantID, cert.ID, c.newID(), []byte(in.CSR), c.caller.Role != domain.RoleConsumer); err != nil {
+			return err
+		}
+		c.created()
 	}
 	dto := toVersionDTO(*v)
 	dto.CertificatePEM, dto.ChainPEM = string(v.LeafPEM), string(v.ChainPEM)

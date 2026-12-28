@@ -40,12 +40,8 @@ func toDeliveryDTO(s delivery.Status) deliveryDTO {
 	return d
 }
 
-func (c *call) deliveriesJSON(status int, id uuid.UUID) error {
-	list, err := delivery.List(c.Context(), c.store, id, time.Now())
-	if err != nil {
-		return err
-	}
-	return c.json(status, mapSlice(list, toDeliveryDTO))
+func (c *call) deliveries(id uuid.UUID) ([]delivery.Status, error) {
+	return delivery.List(c.Context(), c.store, id, time.Now())
 }
 
 func (h *Handlers) listDeliveries(c *call) error {
@@ -53,7 +49,20 @@ func (h *Handlers) listDeliveries(c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.deliveriesJSON(http.StatusOK, cert.ID)
+	list, err := c.deliveries(cert.ID)
+	if err != nil {
+		return err
+	}
+	if list, err = paged(c, list, func(s *delivery.Status) string {
+		order := "1"
+		if s.Current {
+			order = "0"
+		}
+		return order + highestFirst(s.Sequence, s.DestinationID.String()+s.VersionID.String())
+	}); err != nil {
+		return err
+	}
+	return c.json(http.StatusOK, mapSlice(list, toDeliveryDTO))
 }
 
 func (h *Handlers) deliver(c *call) error {
@@ -65,7 +74,11 @@ func (h *Handlers) deliver(c *call) error {
 		return err
 	}
 	_ = h.audit(c, domain.AuditJobRequest, resourceCertificate, cert.ID.String(), map[string]string{"kind": string(domain.JobDeliver)})
-	return c.deliveriesJSON(http.StatusAccepted, cert.ID)
+	list, err := c.deliveries(cert.ID)
+	if err != nil {
+		return err
+	}
+	return c.json(http.StatusAccepted, mapSlice(list, toDeliveryDTO))
 }
 
 // hintDelivery makes a change to the certificate take effect soon. Without it, that happens a little later.

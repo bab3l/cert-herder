@@ -171,6 +171,12 @@ func (c *call) pathCertificate() (*domain.Certificate, error) {
 	return c.certificate(id)
 }
 
+// seesCertificate is for [Handlers.once], where a certificate in the path may have been deleted, or taken from the caller.
+func seesCertificate(c *call) error {
+	_, err := c.pathCertificate()
+	return err
+}
+
 // checkKind picks the kind from the issuer if it is not given, and refuses an issuer that would never be used.
 func (in *certificateInput) checkKind(c *call) error {
 	if in.ProviderKind == "" && in.IssuerID != nil {
@@ -263,7 +269,7 @@ func (h *Handlers) setDestinations(c *call, cert *domain.Certificate, ids []uuid
 		return domain.InvalidError("rename the certificate before adding destinations: " + err.Error())
 	}
 	if cert.ID == uuid.Nil {
-		cert.ID = uuid.New() // may be part of the path
+		cert.ID = c.newID() // may be part of the path
 	}
 	tenant, err := h.Tenants.GetTenant(c.Context(), c.caller.TenantID)
 	if err != nil {
@@ -310,6 +316,17 @@ func (h *Handlers) listCertificates(c *call) error {
 		return err
 	}
 	list = slices.DeleteFunc(list, func(cert domain.Certificate) bool { return !c.sees(&cert) })
+	list = only(c, "name", list, func(cert *domain.Certificate) string { return cert.Name })
+	if s := c.URL.Query(); s.Has("consumer_id") {
+		id, err := uuid.Parse(s.Get("consumer_id"))
+		if err != nil {
+			return domain.InvalidError("consumer_id is not a UUID")
+		}
+		list = slices.DeleteFunc(list, func(cert domain.Certificate) bool { return !sameID(cert.ConsumerID, &id) })
+	}
+	if list, err = paged(c, list, func(cert *domain.Certificate) string { return newestFirst(cert.CreatedAt, cert.ID.String()) }); err != nil {
+		return err
+	}
 	states, err := c.deliveryStates(nil)
 	if err != nil {
 		return err
@@ -327,6 +344,11 @@ func (h *Handlers) listCertificates(c *call) error {
 }
 
 func (h *Handlers) createCertificate(c *call) error {
+	if cert, err := before(c, func(id uuid.UUID) (*domain.Certificate, error) { return c.store.GetCertificate(c.Context(), id) }); err != nil {
+		return err
+	} else if cert != nil {
+		return c.certificateJSON(http.StatusCreated, *cert)
+	}
 	in := certificateInput{RenewalEnabled: true}
 	if err := c.decode(&in); err != nil {
 		return err
@@ -338,9 +360,13 @@ func (h *Handlers) createCertificate(c *call) error {
 	if err := h.apply(c, in, &cert); err != nil {
 		return err
 	}
+	if cert.ID == uuid.Nil {
+		cert.ID = c.newID()
+	}
 	if err := c.store.CreateCertificate(c.Context(), &cert); err != nil {
 		return err
 	}
+	c.created()
 	_ = h.audit(c, domain.AuditCertCreate, resourceCertificate, cert.ID.String(), certificateDetails(&cert))
 	return c.certificateJSON(http.StatusCreated, cert)
 }
@@ -469,6 +495,9 @@ func (h *Handlers) listVersions(c *call) error {
 	if err != nil {
 		return err
 	}
+	if list, err = paged(c, list, func(v *domain.CertificateVersion) string { return highestFirst(v.Sequence, v.ID.String()) }); err != nil {
+		return err
+	}
 	return c.json(http.StatusOK, mapSlice(list, toVersionDTO))
 }
 
@@ -548,11 +577,17 @@ func (h *Handlers) enqueueACME(kind domain.JobKind) func(*call) error {
 		if err != nil {
 			return err
 		}
-		j, err := h.ACME.Enqueue(c.Context(), c.caller.TenantID, cert.ID, kind)
+		j, err := before(c, func(id uuid.UUID) (*domain.Job, error) { return c.store.GetJob(c.Context(), id) })
 		if err != nil {
 			return err
 		}
-		_ = h.audit(c, domain.AuditJobRequest, resourceCertificate, cert.ID.String(), map[string]string{"kind": string(kind), "job_id": j.ID.String()})
+		if j == nil {
+			if j, err = h.ACME.EnqueueAs(c.Context(), c.caller.TenantID, cert.ID, kind, c.newID()); err != nil {
+				return err
+			}
+			c.created()
+			_ = h.audit(c, domain.AuditJobRequest, resourceCertificate, cert.ID.String(), map[string]string{"kind": string(kind), "job_id": j.ID.String()})
+		}
 		c.w.Header().Set("Location", "/api/v1/jobs/"+j.ID.String())
 		return c.json(http.StatusAccepted, toJobDTO(*j))
 	}
@@ -578,13 +613,22 @@ func (h *Handlers) getJob(c *call) error {
 	return c.json(http.StatusOK, toJobDTO(*j))
 }
 
+// unpagedJobs is how many jobs a client gets that does not know about paging.
+const unpagedJobs = 50
+
 func (h *Handlers) listJobs(c *call) error {
 	cert, err := c.pathCertificate()
 	if err != nil {
 		return err
 	}
-	list, err := c.store.ListJobs(c.Context(), cert.ID)
+	list, err := c.store.ListAllJobs(c.Context(), cert.ID)
 	if err != nil {
+		return err
+	}
+	if q := c.URL.Query(); !q.Has("limit") && !q.Has("cursor") {
+		list = list[:min(len(list), unpagedJobs)]
+	}
+	if list, err = paged(c, list, func(j *domain.Job) string { return newestFirst(j.CreatedAt, j.ID.String()) }); err != nil {
 		return err
 	}
 	return c.json(http.StatusOK, mapSlice(list, toJobDTO))

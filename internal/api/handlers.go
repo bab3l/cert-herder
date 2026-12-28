@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/service/delivery"
 	"github.com/cert-herder/cert-herder/internal/service/importer"
 	"github.com/cert-herder/cert-herder/internal/service/manual"
+	"github.com/cert-herder/cert-herder/internal/version"
 )
 
 // maxBody is well above any valid request, including CA bundles.
@@ -53,6 +55,8 @@ type call struct {
 	store  port.TenantStore
 	// onBehalfOf is the tenant that store belongs to, if that is not the caller's own. See inTenant.
 	onBehalfOf domain.TenantID
+	// attempt is nil without an idempotency key.
+	attempt *attempt
 }
 
 type route struct {
@@ -69,15 +73,16 @@ func (h *Handlers) Routes() chi.Router {
 		version = cert + "/versions/{version_id}"
 	)
 	routes := []route{
+		{"GET", "/version", apiauth.VersionRead, getVersion},
 		{"GET", "/stats", apiauth.InventoryRead, h.getStats},
 
 		{"GET", "/certificates", apiauth.CertificatesRead, h.listCertificates},
-		{"POST", "/certificates", apiauth.CertificatesWrite, h.createCertificate},
+		{"POST", "/certificates", apiauth.CertificatesWrite, h.once(h.createCertificate)},
 		{"GET", cert, apiauth.CertificatesRead, h.getCertificate},
 		{"PATCH", cert, apiauth.CertificatesWrite, h.patchCertificate},
 		{"DELETE", cert, apiauth.CertificatesWrite, h.deleteCertificate},
-		{"POST", cert + "/issue", apiauth.CertificatesWrite, h.enqueueACME(domain.JobCertIssue)},
-		{"POST", cert + "/renew", apiauth.CertificatesWrite, h.enqueueACME(domain.JobCertRenew)},
+		{"POST", cert + "/issue", apiauth.CertificatesWrite, h.once(h.enqueueACME(domain.JobCertIssue), seesCertificate)},
+		{"POST", cert + "/renew", apiauth.CertificatesWrite, h.once(h.enqueueACME(domain.JobCertRenew), seesCertificate)},
 		{"POST", cert + "/csr", apiauth.CertificatesWrite, h.generateCSR},
 		{"GET", cert + "/jobs", apiauth.CertificatesRead, h.listJobs},
 		{"GET", cert + "/deliveries", apiauth.CertificatesRead, h.listDeliveries},
@@ -90,13 +95,13 @@ func (h *Handlers) Routes() chi.Router {
 		{"GET", "/jobs/{id}", apiauth.CertificatesRead, h.getJob},
 
 		{"GET", "/credentials", apiauth.CredentialsManage, h.listCredentials},
-		{"POST", "/credentials", apiauth.CredentialsManage, h.createCredential},
+		{"POST", "/credentials", apiauth.CredentialsManage, h.once(h.createCredential)},
 		{"POST", "/credentials/{id}/revoke", apiauth.CredentialsManage, h.revokeCredential},
 		{"DELETE", "/credentials/{id}", apiauth.CredentialsManage, h.deleteCredential},
 
 		{"GET", "/tenants", apiauth.TenantsManage, h.listTenants},
-		{"POST", "/tenants", apiauth.TenantsManage, h.createTenant},
-		{"POST", "/tenants/{id}/credentials", apiauth.TenantsManage, h.createTenantCredential},
+		{"POST", "/tenants", apiauth.TenantsManage, h.once(h.createTenant)},
+		{"POST", "/tenants/{id}/credentials", apiauth.TenantsManage, h.once(h.createTenantCredential)},
 	}
 	routes = append(routes, h.importRoutes()...)
 	routes = append(routes, consumers.routes(h, "/consumers")...)
@@ -120,15 +125,30 @@ func (h *Handlers) Routes() chi.Router {
 
 func (h *Handlers) serve(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer recoverJSON(w, r)
 		p, err := apiauth.Authorize(r.Context(), rt.perm)
 		if err == nil {
 			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(rt.path))
 			err = rt.handle(&call{Request: r, w: w, caller: p, store: h.Stores.Tenant(p.TenantID)})
 		}
 		if err != nil {
+			w.Header().Del("Link") // of a page that could not be sent
 			apierr.Write(w, toAPIError(r, err))
 		}
 	}
+}
+
+// recoverJSON gives a panic the same answer as any other failure of the server.
+func recoverJSON(w http.ResponseWriter, r *http.Request) {
+	v := recover()
+	if v == nil {
+		return
+	}
+	if v == http.ErrAbortHandler { //nolint:errorlint // the server compares it like this too
+		panic(v)
+	}
+	slog.ErrorContext(r.Context(), "API request panicked", "method", r.Method, "path", r.URL.Path, "panic", v, "stack", string(debug.Stack()))
+	apierr.Write(w, apierr.ErrInternal)
 }
 
 func toAPIError(r *http.Request, err error) *apierr.Error {
@@ -155,6 +175,10 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 		return apierr.New(http.StatusConflict, "in_use", err.Error())
 	case errors.Is(err, port.ErrJobRunning), errors.Is(err, acmesvc.ErrInProgress):
 		return apierr.New(http.StatusConflict, "in_progress", err.Error())
+	case errors.Is(err, port.ErrRequestRunning):
+		return apierr.New(http.StatusConflict, "in_progress", err.Error())
+	case errors.Is(err, port.ErrOtherRequest):
+		return apierr.New(http.StatusUnprocessableEntity, "idempotency_mismatch", err.Error())
 	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver),
 		errors.Is(err, port.ErrNotSupported):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
@@ -198,20 +222,29 @@ func decodeJSON(r io.Reader, v any, field string) error {
 			return nil
 		}
 	}
-	var tooLarge *http.MaxBytesError
 	var wrongType *json.UnmarshalTypeError
 	msg := "invalid JSON"
-	switch {
-	case errors.As(err, &tooLarge):
-		return err
-	case errors.Is(err, os.ErrDeadlineExceeded):
-		return apierr.New(http.StatusRequestTimeout, "timeout", "the request body took too long to arrive")
+	switch known := bodyError(err); {
+	case known != err: //nolint:errorlint // whether it was translated
+		return known
 	case errors.As(err, &wrongType) && wrongType.Field != "":
 		msg = field + wrongType.Field + " has the wrong type"
 	case err != nil && strings.HasPrefix(err.Error(), "json: unknown field "):
 		msg = strings.Replace(strings.TrimPrefix(err.Error(), "json: "), `"`, `"`+field, 1)
 	}
 	return apierr.New(http.StatusBadRequest, "invalid", msg)
+}
+
+// bodyError translates an error from reading a request body.
+func bodyError(err error) error {
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return apierr.New(http.StatusRequestEntityTooLarge, "too_large", "the request body is too large")
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return apierr.New(http.StatusRequestTimeout, "timeout", "the request body took too long to arrive")
+	}
+	return err
 }
 
 func (c *call) json(status int, v any) error {
@@ -261,6 +294,16 @@ func mapSlice[T, U any](in []T, f func(T) U) []U {
 		out = append(out, f(v))
 	}
 	return out
+}
+
+// apiVersion grows with every addition to the API.
+const apiVersion = "1.0"
+
+func getVersion(c *call) error {
+	return c.json(http.StatusOK, struct {
+		Version    string `json:"version"`
+		APIVersion string `json:"api_version"`
+	}{version.Version, apiVersion})
 }
 
 type statsResponse struct {

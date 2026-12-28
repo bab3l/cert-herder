@@ -33,7 +33,7 @@ func (h *Handlers) tenantZoneRoutes() []route {
 	const list, one = "/tenants/{id}/dns-zones", "/tenants/{id}/dns-zones/{zone_id}"
 	return []route{
 		{"GET", list, apiauth.TenantsManage, h.inTenant(tenantZones.handleList)},
-		{"POST", list, apiauth.TenantsManage, h.inTenant(func(c *call) error { return tenantZones.handleCreate(h, c) })},
+		{"POST", list, apiauth.TenantsManage, h.inTenant(h.once(func(c *call) error { return tenantZones.handleCreate(h, c) }))},
 		{"GET", one, apiauth.TenantsManage, h.inTenant(tenantZones.handleGet)},
 		{"PATCH", one, apiauth.TenantsManage, h.inTenant(func(c *call) error { return tenantZones.handleUpdate(h, c) })},
 		{"DELETE", one, apiauth.TenantsManage, h.inTenant(func(c *call) error { return tenantZones.handleDelete(h, c) })},

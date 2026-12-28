@@ -326,7 +326,7 @@ func TestGenerate_checks(t *testing.T) {
 		if _, err := f.svc.Generate(t.Context(), f.store, f.issuer, Generated{Subject: Subject{CommonName: name}}); !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "same subject") {
 			t.Errorf("%s: %v", name, err)
 		}
-		if _, err := f.svc.Request(t.Context(), f.store, f.issuer, Subject{CommonName: name}, ""); !errors.Is(err, port.ErrExists) {
+		if _, err := f.svc.Request(t.Context(), f.store, f.issuer, uuid.Nil, Subject{CommonName: name}, ""); !errors.Is(err, port.ErrExists) {
 			t.Errorf("a CSR for %s: %v", name, err)
 		}
 	}
@@ -498,12 +498,12 @@ func TestImport_checks(t *testing.T) {
 		"root expired":     {join(below, expiredRoot), below, "is valid from"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := f.svc.Import(t.Context(), f.store, f.issuer, []byte(tc.pem), tc.key.KeyPEM(t))
+			_, err := f.svc.Import(t.Context(), f.store, f.issuer, uuid.Nil, []byte(tc.pem), tc.key.KeyPEM(t))
 			f.invalid(err, tc.want)
 		})
 	}
 
-	a, err := f.svc.Import(t.Context(), f.store, f.issuer, []byte(join(good, root, middle)), good.KeyPEM(t))
+	a, err := f.svc.Import(t.Context(), f.store, f.issuer, uuid.Nil, []byte(join(good, root, middle)), good.KeyPEM(t))
 	f.must(err)
 	f.must(f.svc.Activate(t.Context(), f.store, a))
 	l := f.mustSign(domain.UsageServer, "a.test")
@@ -513,12 +513,12 @@ func TestImport_checks(t *testing.T) {
 	if b := f.bundle(); len(b) != 1 || !b[0].Equal(root.Certificate) {
 		t.Errorf("bundle %v", b)
 	}
-	if _, err := f.svc.Import(t.Context(), f.store, f.newIssuer("second"), []byte(join(good, root, middle)), good.KeyPEM(t)); !errors.Is(err, port.ErrExists) {
+	if _, err := f.svc.Import(t.Context(), f.store, f.newIssuer("second"), uuid.Nil, []byte(join(good, root, middle)), good.KeyPEM(t)); !errors.Is(err, port.ErrExists) {
 		t.Errorf("imported twice: %v", err)
 	}
 	renewed := certtest.CA(t, nil, "good", limit(1), certtest.Valid(-1, 400))
 	sameName := certtest.CA(t, renewed, "good", limit(0), certtest.Valid(-1, 200))
-	if _, err := f.svc.Import(t.Context(), f.store, f.issuer, []byte(join(sameName, renewed)), sameName.KeyPEM(t)); !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "same subject") {
+	if _, err := f.svc.Import(t.Context(), f.store, f.issuer, uuid.Nil, []byte(join(sameName, renewed)), sameName.KeyPEM(t)); !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "same subject") {
 		t.Errorf("another CA with the same subject: %v", err)
 	}
 
@@ -547,7 +547,7 @@ func TestImport_checks(t *testing.T) {
 		t.Errorf("%d roots after it expired, warning %q", len(b), warning())
 	}
 	f.must(f.store.DeleteAuthority(t.Context(), f.issuer.ID, a.ID, false, f.clock.t))
-	if _, err := f.svc.Import(t.Context(), f.store, f.issuer, []byte(join(good, root, middle)), []byte("SECRET")); err == nil || strings.Contains(err.Error(), "SECRET") {
+	if _, err := f.svc.Import(t.Context(), f.store, f.issuer, uuid.Nil, []byte(join(good, root, middle)), []byte("SECRET")); err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -610,7 +610,7 @@ func TestOfflineRoot_asDocumented(t *testing.T) {
 	needs(t, "openssl")
 	dir := t.TempDir()
 	runDocs(t, dir, "create-root", "offline secret")
-	a, err := f.svc.Request(t.Context(), f.store, f.issuer, Subject{CommonName: "Example Issuing CA 2026", Organization: "Example"}, "")
+	a, err := f.svc.Request(t.Context(), f.store, f.issuer, uuid.Nil, Subject{CommonName: "Example Issuing CA 2026", Organization: "Example"}, "")
 	f.must(err)
 	f.invalid(f.svc.Activate(t.Context(), f.store, a), "pending")
 	if _, err := f.signer().TrustBundle(t.Context()); err == nil {

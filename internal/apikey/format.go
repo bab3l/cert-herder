@@ -27,6 +27,12 @@ func Generate() (fullKey string, keyID string, secret string, err error) {
 	return prefix + keyID + "." + secret, keyID, secret, nil
 }
 
+// Prefix returns the public part of a full key, to which a secret can be added.
+func Prefix(fullKey string) string {
+	public, _, _ := strings.Cut(fullKey, ".")
+	return public + "."
+}
+
 // Parse splits a full key into keyID and secret. ok is false if malformed.
 func Parse(fullKey string) (keyID, secret string, ok bool) {
 	fullKey = strings.TrimSpace(fullKey)
