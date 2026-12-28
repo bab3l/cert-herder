@@ -52,7 +52,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
   server cannot hold up others; tell a dead mount from a dead server
 - [x] Master key replacement; login limits behind a proxy
 - [x] Web pages for certificates, import, failures, issuers, destinations, zones, profiles and the audit log
-- [ ] Tagged release and container image
+- [x] Tagged release and container image
 
 ### Phase 3: Internal CAs and client certificates
 
@@ -62,11 +62,23 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 - [ ] Warning when a renewed certificate has not been collected
 - [ ] CSR signing endpoint
 
-### Phase 4: Terraform
+### Phase 4: Go library and Terraform provider
 
-- [ ] Stable v1 API: paging, idempotency, structured errors
-- [ ] `go-cert-herder` client
-- [ ] Terraform provider: consumers first, then the remaining objects
+Two repositories of their own, built and released like `go-netbox` and `terraform-provider-netbox`.
+
+- [ ] Stable v1 API first: paging, idempotency, structured errors, and an OpenAPI document that is complete and
+      checked against the running service
+- [ ] `go-cert-herder`: Go library generated from the OpenAPI document, never edited by hand. Changes go through the
+      generator's inputs; CI generates again and compares; decoding tolerates fields of newer servers; credentials
+      never appear in debug output
+- [ ] `terraform-provider-certherder`, on the plugin framework: consumers and credentials first, then issuers,
+      profiles, DNS zones, destinations and certificates, each with import, drift detection and a data source
+- [ ] Private keys and secrets never enter state: write-only arguments, and an ephemeral resource to read a key
+- [ ] A check that warns when the server's version is not supported; one minor version of the provider for each
+      group of compatible servers
+- [ ] Acceptance tests against real cert-herder containers, on SQLite and PostgreSQL and on each supported version;
+      a guard against breaking schema changes; examples that are validated; generated documentation
+- [ ] Signed releases with GoReleaser, and publication on the Terraform Registry
 
 ### Phase 5: Full web interface and access control
 
