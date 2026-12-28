@@ -16,6 +16,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND credential_id = sqlc.arg(credential_id
 UPDATE idempotent_requests SET locked_by = sqlc.arg(locked_by), locked_until = sqlc.arg(locked_until)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND locked_by = sqlc.arg(former_holder) AND locked_until <= sqlc.arg(now) AND answer = '';
 
+-- name: SetIdempotentRequest :execrows
+UPDATE idempotent_requests SET request = sqlc.arg(request)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND locked_by = sqlc.arg(locked_by);
+
 -- name: AnswerIdempotentRequest :execrows
 UPDATE idempotent_requests SET answer = sqlc.arg(answer), locked_until = 0
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND locked_by = sqlc.arg(locked_by);

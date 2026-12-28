@@ -288,6 +288,47 @@ func TestIdempotency_failures(t *testing.T) {
 	}
 }
 
+// A job that waits already runs at once instead of a new one. A repeat must find it, also when it has ended.
+func TestIdempotency_waitingJob(t *testing.T) {
+	f, a, broken := newFaultyFixture(t)
+	path := "/api/v1/certificates/" + a.ids["/api/v1/certificates"]
+	job := func(header http.Header) string {
+		t.Helper()
+		w := f.send(a.key, "POST "+path+"/renew", "", header)
+		var out struct{ ID string }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusAccepted {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return out.ID
+	}
+	waiting := job(nil)
+	broken.answers.Store(true)
+	if got := job(once("k")); got != waiting {
+		t.Fatalf("got the job %s, not %s", got, waiting)
+	}
+	broken.answers.Store(false)
+	for {
+		j, err := f.st.ClaimJob(t.Context(), port.JobClaim{LockedBy: "w", Now: time.Now().Add(time.Second), Until: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j == nil {
+			break
+		}
+		j.State = domain.JobSucceeded
+		if ok, err := f.st.ReleaseJob(t.Context(), j); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	jobs := f.do(a.key, "GET "+path+"/jobs", "").Body.String()
+	if got := job(once("k")); got != waiting {
+		t.Errorf("repeated: got the job %s, not %s", got, waiting)
+	}
+	if after := f.do(a.key, "GET "+path+"/jobs", "").Body.String(); after != jobs || !strings.Contains(jobs, `"succeeded"`) {
+		t.Errorf("before %s, after %s", jobs, after)
+	}
+}
+
 func TestIdempotency_dryRunsAreNotKept(t *testing.T) {
 	f, a, _ := newFaultyFixture(t)
 	files, err := json.Marshal([]map[string]any{{"name": "x.pem", "content": certtest.Server(t, nil, "dry.test").PEM()}})

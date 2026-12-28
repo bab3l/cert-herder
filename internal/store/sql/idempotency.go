@@ -26,12 +26,8 @@ type storedRequest struct {
 }
 
 func (t *tenantStore) ClaimRequest(ctx context.Context, r domain.IdempotentRequest, now time.Time) (*domain.RequestClaim, error) {
-	claim := &domain.RequestClaim{ID: uuid.New(), Holder: uuid.NewString(), ObjectID: uuid.New(), APIKey: r.APIKey}
-	content, err := json.Marshal(storedRequest{r.Digest, claim.ObjectID, r.APIKey}) // #nosec G117 -- encrypted next
-	if err != nil {
-		return nil, err
-	}
-	sealed, err := t.sealKey(ctx, content, labelRequest, claim.ID.String())
+	claim := &domain.RequestClaim{ID: uuid.New(), Holder: uuid.NewString(), Digest: r.Digest, ObjectID: uuid.New(), APIKey: r.APIKey}
+	sealed, err := t.sealRequest(ctx, claim)
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +85,22 @@ func (t *tenantStore) ClaimRequest(ctx context.Context, r domain.IdempotentReque
 	return nil, port.ErrRequestRunning
 }
 
+func (t *tenantStore) sealRequest(ctx context.Context, c *domain.RequestClaim) (string, error) {
+	content, err := json.Marshal(storedRequest{c.Digest, c.ObjectID, c.APIKey}) // #nosec G117 -- encrypted next
+	if err != nil {
+		return "", err
+	}
+	return t.sealKey(ctx, content, labelRequest, c.ID.String())
+}
+
+func (t *tenantStore) SetRequestObject(ctx context.Context, c *domain.RequestClaim) error {
+	sealed, err := t.sealRequest(ctx, c)
+	if err != nil {
+		return err
+	}
+	return updated(t.q.SetIdempotentRequest(ctx, sqlcgen.SetIdempotentRequestParams{Request: sealed, TenantID: t.tenant, ID: c.ID.String(), LockedBy: c.Holder}))
+}
+
 // openRequest decrypts a row, and refuses it if it is about another request.
 func (t *tenantStore) openRequest(ctx context.Context, row sqlcgen.IdempotentRequest, digest []byte) (*domain.RequestClaim, error) {
 	id, err := uuid.Parse(row.ID)
@@ -102,7 +114,7 @@ func (t *tenantStore) openRequest(ctx context.Context, row sqlcgen.IdempotentReq
 	if !bytes.Equal(stored.Digest, digest) {
 		return nil, port.ErrOtherRequest
 	}
-	claim := &domain.RequestClaim{ID: id, ObjectID: stored.ObjectID, APIKey: stored.APIKey}
+	claim := &domain.RequestClaim{ID: id, Digest: stored.Digest, ObjectID: stored.ObjectID, APIKey: stored.APIKey}
 	if row.Answer != "" {
 		claim.Answer = &domain.StoredAnswer{}
 		if err := t.openJSON(ctx, row.Answer, labelAnswer, row.ID, claim.Answer); err != nil {

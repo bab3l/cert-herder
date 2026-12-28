@@ -585,7 +585,7 @@ func (h *Handlers) enqueueACME(kind domain.JobKind) func(*call) error {
 			if j, err = h.ACME.EnqueueAs(c.Context(), c.caller.TenantID, cert.ID, kind, c.newID()); err != nil {
 				return err
 			}
-			c.created()
+			c.createdAs(j.ID) // a job that was waiting already keeps its ID
 			_ = h.audit(c, domain.AuditJobRequest, resourceCertificate, cert.ID.String(), map[string]string{"kind": string(kind), "job_id": j.ID.String()})
 		}
 		c.w.Header().Set("Location", "/api/v1/jobs/"+j.ID.String())

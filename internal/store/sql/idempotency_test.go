@@ -101,8 +101,17 @@ func checkIdempotentRequests(t *testing.T, db *sqlx.DB, dialect string) {
 	must(s.ReleaseRequest(ctx, first))
 	refused(request, later, port.ErrRequestRunning)
 
+	object := uuid.New()
+	first.ObjectID, second.ObjectID = uuid.New(), object
+	if err := s.SetRequestObject(ctx, first); !errors.Is(err, port.ErrNotFound) {
+		t.Fatalf("the former holder's object: %v", err)
+	}
+	must(s.SetRequestObject(ctx, second))
 	must(s.ReleaseRequest(ctx, second))
 	third := race(later)
+	if third.ObjectID != object || third.APIKey != "first" {
+		t.Fatalf("%+v", third)
+	}
 	must(s.AnswerRequest(ctx, third, domain.StoredAnswer{Status: 201, Header: map[string][]string{"A": {"b"}}, Body: []byte("body")}))
 	must(s.ForgetRequest(ctx, third)) // too late
 	refused(other, later, port.ErrOtherRequest)

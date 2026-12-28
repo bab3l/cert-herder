@@ -225,6 +225,8 @@ type RequestRepository interface {
 	// [ErrOtherRequest] if the key was used with another digest. A new key is refused with a [domain.InvalidError]
 	// if the credential has [domain.RequestsKept] already.
 	ClaimRequest(ctx context.Context, r domain.IdempotentRequest, now time.Time) (*domain.RequestClaim, error)
+	// SetRequestObject stores the claim's ObjectID, which the caller has changed.
+	SetRequestObject(ctx context.Context, c *domain.RequestClaim) error
 	// AnswerRequest stores the answer for repeats. It returns [ErrNotFound] if another attempt took over.
 	AnswerRequest(ctx context.Context, c *domain.RequestClaim, a domain.StoredAnswer) error
 	// ReleaseRequest lets a repeat resume the request at once.

@@ -29,7 +29,9 @@ type IdempotentRequest struct {
 type RequestClaim struct {
 	ID     uuid.UUID
 	Holder string // this attempt
-	// ObjectID is for the object to create. All attempts have the same, so the database refuses a second object.
+	Digest []byte
+	// ObjectID is for the object to create. All attempts have the same, so the database refuses a second object. If
+	// the request turns out to be about an object that was there already, it is that one's.
 	ObjectID uuid.UUID
 	// APIKey is that of the first attempt.
 	APIKey string

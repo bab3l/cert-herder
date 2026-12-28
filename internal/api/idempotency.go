@@ -52,6 +52,18 @@ func (c *call) created() {
 	}
 }
 
+// createdAs is created for a request that may have found an object with another ID instead of creating one.
+func (c *call) createdAs(id uuid.UUID) {
+	c.created()
+	if c.attempt == nil || c.attempt.ObjectID == id {
+		return
+	}
+	c.attempt.ObjectID = id
+	if err := c.store.SetRequestObject(context.WithoutCancel(c.Context()), c.attempt.RequestClaim); err != nil {
+		slog.ErrorContext(c.Context(), "idempotency key: store the object's ID", "error", err)
+	}
+}
+
 // nothing notes that the request changes nothing, so that a repeat runs again.
 func (c *call) nothing() {
 	if c.attempt != nil {
