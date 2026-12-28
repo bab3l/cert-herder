@@ -48,6 +48,8 @@ var roles = map[string]string{
 	"GET /web/certificates/{id}/delete": "web", "POST /web/certificates/{id}/delete": "web",
 	"GET /web/certificates/{id}/versions/{version_id}/download":    "web",
 	"GET /web/certificates/{id}/versions/{version_id}/private-key": "web", "POST /web/certificates/{id}/versions/{version_id}/private-key": "web",
+	"GET /web/certificates/{id}/versions/{version_id}/bundle": "web", "POST /web/certificates/{id}/versions/{version_id}/bundle": "web",
+	"GET /web/certificates/{id}/versions/{version_id}/pfx": "web", "POST /web/certificates/{id}/versions/{version_id}/pfx": "web",
 	"GET /web/api-keys": "web", "POST /web/api-keys": "web",
 	"GET /web/api-keys/{id}/revoke": "web", "POST /web/api-keys/{id}/revoke": "web",
 	"GET /web/issuers": "web", "POST /web/issuers": "web", "GET /web/issuers/new": "web", "GET /web/issuers/{id}": "web",
@@ -175,7 +177,7 @@ func webForms(t *testing.T) map[string]struct{ list, form string } {
 		"POST /web/certificates":        {"/certificates", "source=manual&domains=a.test"},
 		"POST /web/certificates/import": {"/certificates", "pem=" + url.QueryEscape(selfSigned(t))},
 		"POST /web/api-keys":            {"/credentials", "role=viewer&expires_at=2099-01-01T00:00"},
-		"POST /web/issuers":             {"/issuers", "config.directory_url=https://ca.test/dir"},
+		"POST /web/issuers":             {"/issuers", "type=acme&config.directory_url=https://ca.test/dir"},
 		"POST /web/profiles":            {"/profiles", "usage=server&key_type=ec256&name_patterns=**"},
 		"POST /web/dns-zones":           {"/dns-zones", "domain=from-web.test&hosted_zone_id=Z1"},
 		"POST /web/destinations": {"/destinations", "config.address=https://vault.test&config.mount=kv&config.path_template={name}" +

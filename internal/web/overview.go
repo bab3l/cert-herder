@@ -23,6 +23,7 @@ var stateFilters = []struct{ value, text, heading string }{
 	{issueDelivery, "Not delivered", "Not delivered"},
 	{issueExpiring, "Expires soon without renewal", "Expires soon, and no renewal is on its way"},
 	{issueExposed, "Private key exposed", "Private key exposed"},
+	{issueUncollected, "Renewed, not collected", "Renewed, but not collected"},
 	{issueWaiting, "Waiting or in progress", "Waiting or in progress"},
 	{"valid", "No problems", ""},
 }
