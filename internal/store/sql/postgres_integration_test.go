@@ -288,3 +288,16 @@ func TestIntegration_Postgres_Overviews(t *testing.T) {
 	checkOverviews(t, newTestStore(db, dialectPostgres))
 	checkCollections(t, newTestStore(db, dialectPostgres))
 }
+
+func TestIntegration_Postgres_Authorities(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkAuthorities(t, newTestStore(db, dialectPostgres))
+	var replicas []testStore
+	for range 4 {
+		replicas = append(replicas, newTestStore(db, dialectPostgres))
+	}
+	checkAuthorityRaces(t, replicas)
+}
