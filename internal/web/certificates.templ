@@ -102,6 +102,9 @@ templ certificateDetails(v certificateView) {
 					@currentVersion(v)
 				</section>
 				@signingRequest(v)
+				if v.internal() && v.maySign {
+					<p><a href={ templ.SafeURL(v.certificate.path() + "/sign-csr") }>Sign a request (CSR) from a device that has its own key</a></p>
+				}
 			</div>
 			<section aria-labelledby="settings-h">
 				<h2 id="settings-h">Settings</h2>
@@ -158,6 +161,11 @@ templ currentVersion(v certificateView) {
 			<p>Nothing was issued yet.</p>
 		}
 	} else {
+		if v.current.RevokedAt != nil {
+			<p class="notice bad">
+				<strong>This version is revoked</strong> since { formatTime(*v.current.RevokedAt) }: { reasonText(v.current.RevocationReason) }. It must not be used any more. You can still download it.
+			</p>
+		}
 		<dl>
 			<dt>Issued by</dt>
 			<dd>{ v.current.Issuer }</dd>
@@ -186,8 +194,7 @@ templ currentVersion(v certificateView) {
 					if v.health.CollectedAt != nil {
 						@momentAnd(*v.health.CollectedAt, v.now)
 					} else {
-						Not yet
-						<span class="hint">It counts once its key is downloaded, or it is delivered to a destination.</span>
+						Nobody has downloaded its key yet, and it was not delivered to a destination
 					}
 				</dd>
 			}
@@ -198,6 +205,9 @@ templ currentVersion(v certificateView) {
 		</dl>
 		<h3>Download</h3>
 		@downloads(v, v.current.version)
+		if v.revocable(v.current.version) {
+			<p><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + v.current.ID + "/revoke") }>Revoke this version</a></p>
+		}
 	}
 }
 
@@ -383,6 +393,12 @@ templ history(v certificateView) {
 							{ strconv.FormatInt(n.Sequence, 10) }
 							if i == 0 {
 								<span class="hint">current</span>
+							}
+							if n.RevokedAt != nil {
+								@badge(bad, "Revoked")
+								<span class="hint">{ formatTime(*n.RevokedAt) }: { reasonText(n.RevocationReason) }</span>
+							} else if v.revocable(n) {
+								<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + n.ID + "/revoke") } aria-label={ "Revoke version " + strconv.FormatInt(n.Sequence, 10) }>Revoke</a>
 							}
 						</td>
 						<td role="cell" data-label="Valid from">

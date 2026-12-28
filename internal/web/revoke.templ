@@ -1,0 +1,38 @@
+package web
+
+templ reasonField(chosen string) {
+	<div class="field">
+		<label for="reason">Reason</label>
+		<select id="reason" name="reason" required>
+			<option value="">Choose one</option>
+			for _, r := range reasons {
+				<option value={ r.Path } selected?={ r.Path == chosen }>{ r.Text }</option>
+			}
+		</select>
+	</div>
+}
+
+templ revocationFields(reason string, canReplace, replace bool) {
+	@reasonField(reason)
+	if canReplace {
+		<label class="box"><input type="checkbox" name="replace" checked?={ replace }/> Replace it with a new certificate at once</label>
+		<p class="hint">With a new private key if the key was stolen.</p>
+	}
+}
+
+templ signCSRView(v signView) {
+	@layout(v.page) {
+		<p class="crumb"><a href={ templ.SafeURL(v.cert.path()) }>{ v.cert.Name }</a></p>
+		<h1>{ v.Title }</h1>
+		@problem(v.Error)
+		<p>For a device or program that makes its own private key: it sends a certificate signing request (CSR), and the CA signs it. Only the public key of the request counts; the names and lifetime are those of this certificate and its profile.</p>
+		<p>cert-herder does not get the private key, so it cannot renew the result. Send a new request in time.</p>
+		<form class="edit" method="post" action={ templ.SafeURL(v.cert.path() + "/sign-csr") } enctype="multipart/form-data">
+			@pemInput("csr", "Request (CSR)", "PEM text that starts with BEGIN CERTIFICATE REQUEST.", v.get("csr"))
+			<div class="actions">
+				<button class="primary" type="submit">Sign</button>
+				<a class="button" href={ templ.SafeURL(v.cert.path()) }>Cancel</a>
+			</div>
+		</form>
+	}
+}

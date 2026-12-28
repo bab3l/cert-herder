@@ -174,10 +174,10 @@ func TestRenewedButNotCollected(t *testing.T) {
 	}
 	path := "/web/certificates/" + id
 	first := add()
-	s.contains(s.get(path), "Not yet")
+	s.contains(s.get(path), "Nobody has downloaded its key yet")
 	s.lacks(s.get(path), "Nobody has collected")
 	s.post(http.StatusOK, path+"/versions/"+first+"/private-key", "confirm", "yes")
-	s.lacks(s.get(path), "Not yet", "Nobody has collected")
+	s.lacks(s.get(path), "Nobody has downloaded its key yet", "Nobody has collected")
 
 	second := add()
 	warned := []string{"Nobody has collected", "The old one, which is probably still in use, works until "}

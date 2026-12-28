@@ -123,6 +123,10 @@ func (h *Handlers) routes() []route {
 		{"POST", version + "/bundle", apiauth.PrivateKeysRead, downloadBundle},
 		{"GET", version + "/pfx", apiauth.PrivateKeysRead, pfxPage},
 		{"POST", version + "/pfx", apiauth.PrivateKeysRead, downloadPFX},
+		{"GET", version + "/revoke", apiauth.CertificatesWrite, revokePage},
+		{"POST", version + "/revoke", apiauth.CertificatesWrite, revokeVersion},
+		{"GET", cert + "/sign-csr", apiauth.CSRSign, signPage},
+		{"POST", cert + "/sign-csr", apiauth.CSRSign, signCSR},
 
 		{"GET", "/web/api-keys", apiauth.CredentialsManage, apiKeysPage},
 		{"POST", "/web/api-keys", apiauth.CredentialsManage, createAPIKey},
@@ -134,6 +138,7 @@ func (h *Handlers) routes() []route {
 	for _, k := range inventoryKinds {
 		list = append(list, k.routes()...)
 	}
+	list = append(list, authorityRoutes()...)
 	return list
 }
 

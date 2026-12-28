@@ -150,7 +150,10 @@ func vaultSecret(in object, _ *call) {
 	in.put("secrets."+name, secret)
 }
 
-var issuerName = field{name: "name", label: "Name", required: true, hint: "Letters, digits, dots, dashes and underscores, such as letsencrypt."}
+// issuerNameField has an example that fits the type.
+func issuerNameField(example string) field {
+	return field{name: "name", label: "Name", required: true, hint: "Letters, digits, dots, dashes and underscores, such as " + example + "."}
+}
 
 // vaultServer and vaultLogin are the same for destinations and Vault PKI issuers.
 var (
@@ -185,12 +188,12 @@ var inventoryKinds = []*kind{
 	{
 		path: "issuers", title: "Issuers", one: "issuer", name: "name",
 		intro:  "An issuer is a certificate authority (CA): a public one that supports ACME, with your account there, or a CA of your own.",
-		fields: []field{issuerName},
+		fields: []field{issuerNameField("letsencrypt")},
 		variants: []variant{
 			{
 				value: "acme", label: "ACME CA", about: "A public CA such as Let's Encrypt, or any other CA that supports ACME. For server certificates of domains that you own.",
 				fields: []field{
-					issuerName,
+					issuerNameField("letsencrypt"),
 					{name: "config.directory_url", label: "Directory address", required: true, standard: "https://acme-v02.api.letsencrypt.org/directory",
 						hint: "The CA's documentation has it. The address shown first is that of Let's Encrypt."},
 					{name: "config.contact_email", label: "Contact address", hint: "Optional. The CA may write to it about problems."},
@@ -208,19 +211,28 @@ var inventoryKinds = []*kind{
 			{
 				value: "vault_pki", label: "Vault PKI",
 				about: "Your own CA in HashiCorp Vault or OpenBao (the PKI secrets engine). For internal server certificates and client certificates.",
-				fields: slices.Concat([]field{issuerName}, vaultServer, vaultLogin, []field{
+				fields: slices.Concat([]field{issuerNameField("vault-servers")}, vaultServer, vaultLogin, []field{
 					{name: "config.mount", label: "PKI mount", required: true, standard: "pki", group: "Signing", hint: "The path of the PKI secrets engine in Vault."},
 					{name: "config.role", label: "Role", required: true,
 						hint: "The role that signs. Set use_csr_common_name and use_csr_sans to false on it, and use one issuer for each role."},
 				}),
 				finish: vaultSecret,
 			},
+			{
+				value: "builtin", label: "Built-in CA",
+				about: "A CA of your own that cert-herder runs itself. For internal server certificates and client certificates.",
+				fields: []field{
+					issuerNameField("home-ca"),
+					{name: "config.crl_base_url", label: "Address for revocation lists",
+						hint: "Optional, such as http://certs.home.example.com. Without it the public address of this service is used. Plain http:// is right for revocation lists."},
+				},
+			},
 		},
 		columns: []column{
 			{"Type", func(o object) string { return typeName(o.text("type")) }, false},
 			{"Address", func(o object) string { return cmp.Or(o.text("config.directory_url"), o.text("config.address")) }, true},
 		},
-		delete: "Certificates that were issued stay as they are.",
+		delete: "Certificates that were issued stay as they are. A built-in CA can be deleted only once it has no CAs.",
 	},
 	{
 		path: "profiles", title: "Profiles", one: "profile", name: "name",
@@ -273,7 +285,7 @@ var inventoryKinds = []*kind{
 }
 
 // issuerTypeNames are what the pages call the types of issuers.
-var issuerTypeNames = map[string]string{"acme": "ACME CA", "vault_pki": "Vault PKI"}
+var issuerTypeNames = map[string]string{"acme": "ACME CA", "vault_pki": "Vault PKI", "builtin": "Built-in CA"}
 
 // typeName names the type of an issuer.
 func typeName(typ string) string { return cmp.Or(issuerTypeNames[typ], typ) }
@@ -292,6 +304,7 @@ type inventoryForm struct {
 	item       object // nil for a new one
 	mayWrite   bool
 	loginError string
+	cas        *caList // of a built-in issuer
 }
 
 func (k *kind) base() string         { return "/web/" + k.path }
@@ -336,6 +349,12 @@ func (k *kind) form(c *call, status int, item object, f form) error {
 	title := "New " + k.one
 	if item != nil {
 		title, v.loginError = item.text(k.name), sentence(item.text("login_error"))
+		if item.text("type") == string(domain.IssuerBuiltin) {
+			var err error
+			if v.cas, err = c.authorities(item.text("id")); err != nil {
+				return err
+			}
+		}
 	}
 	v.page = c.page(title, k.base())
 	return c.render(status, inventoryFormView(v))
@@ -472,15 +491,19 @@ func (k *kind) create(c *call) error {
 			return domain.InvalidError("Choose the type of " + k.one + ".")
 		}
 	}
+	var created object
 	in, err := k.input(c)
 	if err == nil {
 		for name, v := range k.fixed {
 			in[name] = v
 		}
-		err = c.api(http.MethodPost, "/"+k.path, in, nil)
+		err = c.api(http.MethodPost, "/"+k.path, in, &created)
 	}
 	if err != nil {
 		return k.refused(c, nil, err)
+	}
+	if created.text("type") == string(domain.IssuerBuiltin) {
+		return c.done(k.of(created), "created") // where its CA is added next
 	}
 	return c.done(k.base(), "created")
 }

@@ -103,6 +103,10 @@ templ inventoryFormView(v inventoryForm) {
 		}
 		@problem(v.Error)
 		@changesTable(v.changes)
+		if v.cas != nil {
+			@authorityList(*v.cas)
+			<h2>Settings</h2>
+		}
 		<form class="edit" method="post" action={ v.action() }>
 			if v.item != nil {
 				<input type="hidden" name="revision" value={ v.get("revision") }/>
