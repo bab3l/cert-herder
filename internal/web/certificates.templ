@@ -164,6 +164,11 @@ templ currentVersion(v certificateView) {
 			<p>Nothing was issued yet.</p>
 		}
 	} else {
+		if v.current.RevocationPending {
+			<p class="notice bad">
+				<strong>The revocation is not finished.</strong> The CA has not confirmed it, so programs still accept this version. Repeat the revocation; that is safe.
+			</p>
+		}
 		if v.current.RevokedAt != nil {
 			<p class="notice bad">
 				<strong>This version is revoked</strong> since { formatTime(*v.current.RevokedAt) }: { reasonText(v.current.RevocationReason) }. It must not be used any more. You can still download it.
@@ -209,7 +214,15 @@ templ currentVersion(v certificateView) {
 		<h3>Download</h3>
 		@downloads(v, v.current.version)
 		if v.revocable(v.current.version) {
-			<p><a href={ templ.SafeURL(v.certificate.path() + "/versions/" + v.current.ID + "/revoke") }>Revoke this version</a></p>
+			<p>
+				<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + v.current.ID + "/revoke") }>
+					if v.current.RevocationPending {
+						Repeat the revocation
+					} else {
+						Revoke this version
+					}
+				</a>
+			</p>
 		}
 	}
 }
@@ -236,7 +249,7 @@ templ signingRequest(v certificateView) {
 }
 
 templ downloads(v certificateView, of version) {
-	if of.RevokedAt != nil {
+	if of.RevokedAt != nil || of.RevocationPending {
 		<p class="error">Revoked: do not install these files.</p>
 	}
 	<ul class="links">
@@ -403,6 +416,15 @@ templ history(v certificateView) {
 							if n.RevokedAt != nil {
 								@badge(bad, "Revoked")
 								<span class="hint">{ formatTime(*n.RevokedAt) }: { reasonText(n.RevocationReason) }</span>
+								if v.compromisable(n) {
+									{ " " }
+									<a class="hint" href={ templ.SafeURL(v.certificate.path() + "/versions/" + n.ID + "/revoke") } aria-label={ "Report the key of version " + strconv.FormatInt(n.Sequence, 10) + " as stolen" }>Was its key stolen?</a>
+								}
+							} else if n.RevocationPending {
+								@badge(bad, "Revocation not confirmed")
+								if v.revocable(n) {
+									<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + n.ID + "/revoke") } aria-label={ "Repeat the revocation of version " + strconv.FormatInt(n.Sequence, 10) }>Repeat</a>
+								}
 							} else if v.revocable(n) {
 								<a href={ templ.SafeURL(v.certificate.path() + "/versions/" + n.ID + "/revoke") } aria-label={ "Revoke version " + strconv.FormatInt(n.Sequence, 10) }>Revoke</a>
 							}
