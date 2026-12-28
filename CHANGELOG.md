@@ -13,6 +13,10 @@
 - Web pages for all of this: setting up and replacing CAs, exporting the root's key, revoking, and signing CSRs
 - The API shows when and why a version was revoked, and answers 502 or 503 when a CA fails or cannot be reached
 - Metrics and alerts for CAs that expire and CRLs that are not renewed
+- Imports no longer replace a certificate that was revoked
+- Fix: an IP address with a zone, such as `fe80::1%eth0`, was accepted as a name
+- Fix: Vault could lock a role out if wrong secrets for it were tried while a login with the right one was answered
+  slowly
 - Fix: a shorter configuration in an update of an issuer was stored damaged, and the issuer could not be read any more
 
 Upgrading migrates the database (009 and 010). Make a backup first: going back is refused once there are CAs.

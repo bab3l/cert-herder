@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -317,14 +318,17 @@ func TestGenerate_checks(t *testing.T) {
 		"without *":                  {Subject: Subject{CommonName: "a"}, PermittedDNSNames: []string{"*.a.test"}},
 		"must be domain names":       {Subject: Subject{CommonName: "a"}, PermittedDNSNames: []string{".a.test"}},
 		"must be domain names witho": {Subject: Subject{CommonName: "a"}, PermittedDNSNames: []string{"10.0.0.0"}},
-		"the same subject":           {Subject: Subject{CommonName: "One"}},
-		"has the same subject":       {Subject: Subject{CommonName: "One Root"}},
 	} {
 		_, err := f.svc.Generate(t.Context(), f.store, f.issuer, g)
 		f.invalid(err, text)
 	}
-	if _, err := f.svc.Request(t.Context(), f.store, f.issuer, Subject{CommonName: "One"}, ""); err == nil {
-		t.Error("a CSR for the same subject")
+	for _, name := range []string{"One", "ONE", "One Root"} {
+		if _, err := f.svc.Generate(t.Context(), f.store, f.issuer, Generated{Subject: Subject{CommonName: name}}); !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "same subject") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := f.svc.Request(t.Context(), f.store, f.issuer, Subject{CommonName: name}, ""); !errors.Is(err, port.ErrExists) {
+			t.Errorf("a CSR for %s: %v", name, err)
+		}
 	}
 	other := uuid.New()
 	if _, err := f.svc.Generate(t.Context(), f.store, f.issuer, Generated{Subject: Subject{CommonName: "a"}, SameRootAs: &other}); !errors.Is(err, port.ErrBadReference) {
@@ -512,6 +516,37 @@ func TestImport_checks(t *testing.T) {
 	if _, err := f.svc.Import(t.Context(), f.store, f.newIssuer("second"), []byte(join(good, root, middle)), good.KeyPEM(t)); !errors.Is(err, port.ErrExists) {
 		t.Errorf("imported twice: %v", err)
 	}
+	renewed := certtest.CA(t, nil, "good", limit(1), certtest.Valid(-1, 400))
+	sameName := certtest.CA(t, renewed, "good", limit(0), certtest.Valid(-1, 200))
+	if _, err := f.svc.Import(t.Context(), f.store, f.issuer, []byte(join(sameName, renewed)), sameName.KeyPEM(t)); !errors.Is(err, port.ErrExists) || !strings.Contains(err.Error(), "same subject") {
+		t.Errorf("another CA with the same subject: %v", err)
+	}
+
+	// It may have signed certificates elsewhere, which stay valid after the rotation.
+	f.must(f.svc.Activate(t.Context(), f.store, f.generate(Generated{})))
+	start := f.clock.t
+	f.clock.t = start.Add(DefaultLifetime + day)
+	warning := func() string {
+		t.Helper()
+		list, err := f.svc.List(t.Context(), f.store, f.issuer)
+		f.must(err)
+		return list[slices.IndexFunc(list, func(s Status) bool { return s.ID == a.ID })].Warning
+	}
+	if b := f.bundle(); len(b) != 2 || !strings.Contains(warning(), "was imported") {
+		t.Errorf("%d roots, warning %q", len(b), warning())
+	}
+	f.svc.poll(t.Context())
+	if crl := f.crl(a.ID); !crl.NextUpdate.After(f.clock.t) {
+		t.Errorf("the CRL expired on %s", crl.NextUpdate)
+	}
+	if err := f.store.DeleteAuthority(t.Context(), f.issuer.ID, a.ID, false, f.clock.t); !errors.Is(err, port.ErrInUse) || !strings.Contains(err.Error(), "imported") {
+		t.Errorf("deleted by accident: %v", err)
+	}
+	f.clock.t = start.Add(201 * day)
+	if b := f.bundle(); len(b) != 1 || warning() != "" {
+		t.Errorf("%d roots after it expired, warning %q", len(b), warning())
+	}
+	f.must(f.store.DeleteAuthority(t.Context(), f.issuer.ID, a.ID, false, f.clock.t))
 	if _, err := f.svc.Import(t.Context(), f.store, f.issuer, []byte(join(good, root, middle)), []byte("SECRET")); err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Errorf("got %v", err)
 	}
@@ -538,6 +573,10 @@ func TestRootKey(t *testing.T) {
 	}
 	file, err := export(password, nil)
 	f.must(err)
+	// As a DER integer, for the MAC, the certificate and the key.
+	if n := bytes.Count(file, []byte{2, 3, 0x09, 0x27, 0xc0}); n != 3 {
+		t.Errorf("600,000 iterations in %d of 3 places", n)
+	}
 	key, cert, err := pkcs12.Decode(file, password)
 	if err != nil || cert.Subject.CommonName != "Home Root" || key == nil {
 		t.Fatalf("%v %v", cert, err)
@@ -742,4 +781,107 @@ func runDocs(t *testing.T, dir, block, password string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v: %s", block, err, out)
 	}
+}
+
+func TestSign_compromisedKey(t *testing.T) {
+	f := newFixture(t)
+	f.active(Generated{})
+	csr, _, err := crypto.GenerateCSR(&domain.Certificate{Domains: []string{"x.test"}}, "ec256")
+	f.must(err)
+	sign := func() (*port.SignedCertificate, error) {
+		return f.signer().Sign(t.Context(), port.SignRequest{CSR: csr, CertificateID: uuid.New(), Names: []string{"a.test"}, Usage: domain.UsageServer})
+	}
+	first, err := sign()
+	f.must(err)
+	second, err := sign()
+	f.must(err)
+	f.must(f.signer().Revoke(t.Context(), first.CertificatePEM, domain.RevokedSuperseded))
+	if _, err := sign(); err != nil {
+		t.Errorf("only replaced: %v", err)
+	}
+	// Learned later, about a certificate that was already revoked.
+	f.must(f.signer().Revoke(t.Context(), first.CertificatePEM, domain.RevokedKeyCompromise))
+	_, err = sign()
+	f.invalid(err, "make a new one")
+	f.issuer = f.newIssuer("other")
+	f.active(Generated{})
+	_, err = sign()
+	f.invalid(err, "make a new one")
+	f.must(f.signer().Revoke(t.Context(), second.CertificatePEM, domain.RevokedKeyCompromise))
+	f.mustSign(domain.UsageServer, "a.test")
+}
+
+func TestRevokeAuthority_sharedRoot(t *testing.T) {
+	f := newFixture(t)
+	f.svc.PublicURL = ""
+	stolen := f.active(Generated{Lifetime: 100 * day})
+	next := f.active(Generated{SameRootAs: &stolen.ID})
+	warning := func(id uuid.UUID) string {
+		t.Helper()
+		list, err := f.svc.List(t.Context(), f.store, f.issuer)
+		f.must(err)
+		return list[slices.IndexFunc(list, func(s Status) bool { return s.ID == id })].Warning
+	}
+	f.must(f.svc.RevokeAuthority(t.Context(), f.store, stolen, domain.RevokedKeyCompromise))
+	if w := warning(stolen.ID); len(f.bundle()) != 1 || !strings.Contains(w, "still in the trust bundle") || !strings.Contains(w, "do not check the root's CRL") || warning(next.ID) != "" {
+		t.Errorf("warning %q", w)
+	}
+	// The root's last CRL still says it.
+	f.must(f.svc.DeleteRootKey(t.Context(), f.store, stolen, true))
+	if w := warning(stolen.ID); !strings.Contains(w, "do not check the root's CRL") {
+		t.Errorf("warning %q", w)
+	}
+	third, err := f.svc.Generate(t.Context(), f.store, f.issuer, Generated{Subject: Subject{CommonName: "third"}})
+	f.must(err)
+	f.must(f.svc.RevokeAuthority(t.Context(), f.store, next, domain.RevokedKeyCompromise))
+	if w := warning(next.ID); !strings.Contains(w, "does not know") || strings.Contains(w, "still in the trust bundle") {
+		t.Errorf("without the root's key: %q", w)
+	}
+	if w := warning(stolen.ID); w != "" || len(f.bundle()) != 1 {
+		t.Errorf("no other CA has the root: %q", w)
+	}
+	f.must(f.svc.RevokeAuthority(t.Context(), f.store, third, domain.RevokedSuperseded))
+	if b, err := f.signer().TrustBundle(t.Context()); !errors.Is(err, port.ErrNoTrustedCA) {
+		t.Errorf("%s %v", b, err)
+	}
+	f.clock.t = f.clock.t.Add(3650 * day)
+	if w := warning(next.ID); w != "" {
+		t.Errorf("after it expired: %q", w)
+	}
+}
+
+func TestExpiredCA(t *testing.T) {
+	f := newFixture(t)
+	a := f.active(Generated{Lifetime: 200 * day, RootLifetime: 300 * day})
+	l := f.mustSign(domain.UsageServer, "a.test")
+	f.clock.t = f.clock.t.Add(200*day + time.Hour)
+	_, err := f.sign(domain.UsageServer, 0, "a.test")
+	f.invalid(err, "too soon")
+	list, err := f.svc.List(t.Context(), f.store, f.issuer)
+	f.must(err)
+	if !strings.Contains(list[0].Warning, "has expired") {
+		t.Errorf("warning %q", list[0].Warning)
+	}
+	if b, err := f.signer().TrustBundle(t.Context()); !errors.Is(err, port.ErrNoTrustedCA) {
+		t.Errorf("trusted: %s %v", b, err)
+	}
+	_, err = f.svc.RevokeSerial(t.Context(), f.store, f.issuer.ID, l.SerialNumber.Text(16), domain.RevokedSuperseded)
+	f.invalid(err, "expired")
+	due, err := f.svc.CRLs.ListDueCRLs(t.Context(), f.clock.t)
+	if err != nil || len(due) != 1 || due[0].AuthorityID != *a.RootID {
+		t.Errorf("CRLs due: %v %v", due, err)
+	}
+	f.svc.poll(t.Context())
+	if n := f.crl(*a.RootID).NextUpdate; !n.After(f.clock.t) {
+		t.Errorf("the root's CRL expired on %s", n)
+	}
+
+	// A new one takes over, and only the root's key holds the old one.
+	next := f.active(Generated{})
+	f.mustSign(domain.UsageServer, "a.test")
+	if b := f.bundle(); len(b) != 1 || !b[0].Equal(mustParse(f, next).root()) {
+		t.Errorf("%d roots", len(b))
+	}
+	f.must(f.svc.DeleteRootKey(t.Context(), f.store, a, true))
+	f.must(f.store.DeleteAuthority(t.Context(), f.issuer.ID, a.ID, false, f.clock.t))
 }

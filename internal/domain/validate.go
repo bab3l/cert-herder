@@ -62,7 +62,8 @@ func NormalizeNames(names []string) ([]string, error) {
 	out := make([]string, len(names))
 	for i, n := range names {
 		n = strings.ToLower(strings.TrimSpace(n))
-		if _, err := netip.ParseAddr(n); err != nil && (len(n) > 253 || !hostName.MatchString(n)) {
+		// A zone names an interface of one computer, and a certificate cannot have it.
+		if a, err := netip.ParseAddr(n); a.Zone() != "" || err != nil && (len(n) > 253 || !hostName.MatchString(n)) {
 			return nil, invalidf("domains[%d] is not a host name or IP address", i)
 		}
 		out[i] = n

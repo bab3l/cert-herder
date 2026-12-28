@@ -109,7 +109,7 @@ func TestAPI_deliveries(t *testing.T) {
 	if err := store.ReserveLogin(t.Context(), refused, func([]domain.LoginAttempt) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.LoginRefused(t.Context(), refused.ID, "invalid secret id"); err != nil {
+	if err := store.LoginRefused(t.Context(), refused.ID, "invalid secret id", now); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := c.do("GET", "/destinations/"+dest, "", 200); got["login_error"] != "invalid secret id" {

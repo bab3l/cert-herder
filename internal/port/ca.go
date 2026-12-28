@@ -2,6 +2,7 @@ package port
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,9 +18,10 @@ type CARepository interface {
 	// GetAuthorityKey decrypts a CA's private key. It returns nil if there is none.
 	GetAuthorityKey(ctx context.Context, id uuid.UUID) ([]byte, error)
 	// CreateAuthorities stores CAs, the root before what it signed, and records the certificates that roots
-	// signed. It returns [ErrExists] if the tenant has a CA with the same key.
+	// signed. It returns [ErrExists] if there is a CA with the same key, or in the tenant one with the same subject.
 	CreateAuthorities(ctx context.Context, list []*domain.Authority, signed []domain.IssuedCertificate) error
-	// CompleteAuthority stores the certificate of a pending authority, which becomes ready.
+	// CompleteAuthority stores the certificate of a pending authority, which becomes ready. It returns [ErrExists] if
+	// another has the same subject.
 	CompleteAuthority(ctx context.Context, a *domain.Authority) error
 	// ActivateAuthority makes a ready authority the one that signs, and retires the present one. It returns
 	// [ErrChanged] if it is not ready.
@@ -42,7 +44,8 @@ type CARepository interface {
 	ListIssued(ctx context.Context, issuerID uuid.UUID, expireAfter time.Time) ([]domain.IssuedCertificate, error)
 	// FindIssued returns those of any issuer with the serial number.
 	FindIssued(ctx context.Context, serial string) ([]domain.IssuedCertificate, error)
-	// RevokeIssued also makes the CRL due. It returns false if the certificate was revoked before.
+	// RevokeIssued also makes the CRL due, and does what [CertificateRepository.MarkVersionRevoked] says. It returns
+	// false if the certificate was revoked before.
 	RevokeIssued(ctx context.Context, authorityID uuid.UUID, serial string, reason domain.RevocationReason, now time.Time) (bool, error)
 	// PublishCRL signs and stores the CRL if it is due, and reports whether it did. Only one replica at a time
 	// does so for an authority, and a number that sign was given is not given again once its CRL is stored.
@@ -51,6 +54,9 @@ type CARepository interface {
 
 // SignCRL makes the CRL that follows the one with the number last. It must not use the store.
 type SignCRL func(last int64, revoked []domain.IssuedCertificate) (*domain.SignedCRL, error)
+
+// ErrNoTrustedCA means that an issuer has no CA certificate that anybody should trust.
+var ErrNoTrustedCA = errors.New("the issuer has no CA to trust: none was added yet, or all were revoked, removed or have expired. Whoever has an older trust bundle must stop using it")
 
 // CRLSource finds CRLs across all tenants.
 type CRLSource interface {

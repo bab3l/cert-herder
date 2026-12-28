@@ -9,8 +9,12 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"maps"
 	"math/big"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +22,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/cert-herder/cert-herder/internal/apikey"
+	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 )
@@ -316,5 +321,160 @@ func TestStore_eachTenantHasItsOwnKey(t *testing.T) {
 	}
 	if _, err := b.GetIssuer(ctx, id); err == nil {
 		t.Fatal("read another tenant's secret")
+	}
+}
+
+func TestStore_upgradeFromV010(t *testing.T) {
+	db, err := Open(dialectSQLite, "file:"+filepath.Join(t.TempDir(), "old.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	checkUpgradeFromV010(t, db, dialectSQLite)
+}
+
+// checkUpgradeFromV010 fills a database as v0.1.0 did, with every kind of certificate in every state, then upgrades
+// it. Everything that was there must be there after it.
+func checkUpgradeFromV010(t *testing.T, db *sqlx.DB, dialect string) {
+	t.Helper()
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(migrateTo(ctx, db, dialect, 8))
+	type row = map[string]any
+	insert := func(table string, r row) {
+		t.Helper()
+		r["tenant_id"] = "default"
+		columns := slices.Sorted(maps.Keys(r))
+		_, err := db.NamedExec("INSERT INTO "+table+" ("+strings.Join(columns, ", ")+") VALUES (:"+strings.Join(columns, ", :")+")", r)
+		if err != nil {
+			t.Fatal(table, err)
+		}
+	}
+	const at, later = "2026-01-01T00:00:00.000000000Z", "2027-01-01T00:00:00.000000000Z"
+	id := uuid.NewString
+	profile, issuer, destination, consumer := id(), id(), id(), id()
+	insert("profiles", row{"id": profile, "name": "p", "usage": "both", "key_type": "ec256", "reuse_key": 1, "name_patterns_json": `["**"]`, "created_at": 1, "updated_at": 1})
+	insert("issuers", row{"id": issuer, "name": "i", "type": "acme", "config_json": `{"directory_url":"https://ca.test"}`, "secrets": "", "created_at": 1, "updated_at": 1})
+	insert("destinations", row{"id": destination, "name": "d", "type": "vault_kv", "config_json": "{}", "secrets": "", "created_at": 1, "updated_at": 1})
+	insert("consumers", row{"id": consumer, "name": "c", "name_patterns_json": `["**"]`, "created_at": 1, "updated_at": 1})
+	insert("consumer_profiles", row{"consumer_id": consumer, "profile_id": profile})
+	insert("consumer_issuers", row{"consumer_id": consumer, "issuer_id": issuer})
+	insert("audit_events", row{"id": id(), "actor": "a", "action": "cert.create", "resource_type": "certificate", "resource_id": "x", "created_at": at})
+	insert("acme_accounts", row{"id": id(), "directory_url": "https://ca.test", "eab_kid": "", "account_key_pem_enc": "key", "created_at": at, "updated_at": at})
+
+	leaf, fingerprint := testLeaf(t, 0xabc)
+	hashes := map[string]string{} // by version
+	kinds := map[string]row{
+		"provider": {"provider_kind": "acme", "acme_provider": "letsencrypt", "challenge_type": "http-01", "source": "acme"},
+		"custom":   {"provider_kind": "acme", "acme_provider": "custom", "custom_acme_url": "https://old.test/dir", "challenge_type": "dns-01", "source": "acme"},
+		"issuer":   {"provider_kind": "acme", "issuer_id": issuer, "profile_id": profile, "consumer_id": consumer, "challenge_type": "dns-01", "source": "acme"},
+		"manual":   {"provider_kind": "manual", "source": "manual"},
+		"imported": {"provider_kind": "manual", "source": "import"},
+	}
+	var certificates []string
+	for name, kind := range kinds {
+		for i, status := range []string{"draft", "pending_validation", "issued", "failed", "renewing", "revoked"} {
+			c := id()
+			certificates = append(certificates, c)
+			r := row{
+				"id": c, "name": name + "-" + status, "status": status, "domains_json": `["a.test"]`, "metadata_json": `{"k":"v"}`, "key_exposed": i % 2,
+				"renewal_enabled": 1, "sunset_at": later, "renewal_lead_seconds": 60, "renewal_failures": i, "created_at": at, "updated_at": at,
+			}
+			maps.Copy(r, kind)
+			insert("certificates", r)
+			insert("certificate_destinations", row{"certificate_id": c, "destination_id": destination, "path": c})
+			insert("jobs", row{"id": id(), "kind": "cert.renew", "subject_id": c, "state": "queued", "max_attempts": 3, "run_at": 5, "requested_by": "a", "created_at": 5, "updated_at": 5})
+			insert("manual_csrs", row{"certificate_id": c, "csr_pem": "csr", "private_key_pem": "csr-key", "updated_at": at})
+			insert("manual_certs", row{"certificate_id": c, "cert_pem": "cert", "chain_pem": "", "key_pem": "manual-key", "updated_at": at})
+			for sequence, text := range []string{"cannot be read", leaf} {
+				v := id()
+				r := row{
+					"id": v, "certificate_id": c, "sequence": sequence + 1, "not_before": at, "not_after": later, "leaf_pem": text, "chain_pem": "chain", "private_key_pem": "key-" + v,
+					"provider_kind": kind["provider_kind"], "acme_provider": kind["acme_provider"], "fingerprint": "", "serial": "", "renew_after": 7, "renew_check_at": 8, "created_at": at,
+				}
+				if text == leaf {
+					r["fingerprint"], r["serial"], hashes[v] = fingerprint, "abc", crypto.CertificateKeyHash([]byte(leaf))
+				}
+				insert("certificate_versions", r)
+				insert("deliveries", row{"id": id(), "version_id": v, "destination_id": destination, "state": "delivered", "revision": "1", "last_error": "", "delivered_at": 9, "path": "p", "created_at": 9, "updated_at": 9})
+			}
+		}
+	}
+
+	// content returns the rows of a table as text, with only the given columns or, without any, all.
+	content := func(table string, columns []string) ([]string, []string) {
+		t.Helper()
+		what := "*"
+		if columns != nil {
+			what = strings.Join(columns, ", ")
+		}
+		rows, err := db.Queryx("SELECT " + what + " FROM " + table)
+		must(err)
+		defer func() { _ = rows.Close() }()
+		columns, err = rows.Columns()
+		must(err)
+		var out []string
+		for rows.Next() {
+			values, err := rows.SliceScan()
+			must(err)
+			text := ""
+			for i, v := range values {
+				if b, ok := v.([]byte); ok {
+					v = string(b)
+				}
+				text += fmt.Sprintf("%s=%v ", columns[i], v)
+			}
+			out = append(out, text)
+		}
+		must(rows.Err())
+		slices.Sort(out)
+		return columns, out
+	}
+	tables := []string{
+		"tenants", "profiles", "issuers", "destinations", "consumers", "consumer_profiles", "consumer_issuers", "certificates", "certificate_versions",
+		"certificate_destinations", "deliveries", "manual_csrs", "manual_certs", "acme_accounts", "audit_events", "jobs",
+	}
+	columns, before := map[string][]string{}, map[string][]string{}
+	for _, table := range tables {
+		columns[table], before[table] = content(table, nil)
+	}
+	for range 2 { // the second start must change nothing
+		must(Migrate(ctx, db, dialect))
+	}
+	for _, table := range tables {
+		if _, after := content(table, columns[table]); len(after) == 0 || !slices.Equal(after, before[table]) {
+			t.Errorf("%s has changed:\n%s\n%s", table, strings.Join(before[table], "\n"), strings.Join(after, "\n"))
+		}
+	}
+
+	s := newTestStore(db, dialect)
+	for _, c := range certificates {
+		versions, err := s.ListVersions(ctx, uuid.MustParse(c))
+		must(err)
+		if len(versions) != 2 {
+			t.Fatalf("%d versions", len(versions))
+		}
+		for _, v := range versions {
+			if v.PublicKeyHash != hashes[v.ID.String()] || v.RevokedAt != nil || v.RevocationReason != "" {
+				t.Errorf("version %d: key %q, revoked %v", v.Sequence, v.PublicKeyHash, v.RevokedAt)
+			}
+		}
+	}
+	// What is revoked now counts for the versions from then.
+	must(s.MarkVersionRevoked(ctx, fingerprint, domain.RevokedKeyCompromise, time.Now()))
+	list, err := s.ListCertificates(ctx)
+	must(err)
+	if len(list) != len(certificates) {
+		t.Errorf("%d certificates", len(list))
+	}
+	for _, c := range list {
+		if c.Status != domain.StatusRevoked || !c.KeyExposed {
+			t.Errorf("%s: %s, exposed %v", c.Name, c.Status, c.KeyExposed)
+		}
 	}
 }

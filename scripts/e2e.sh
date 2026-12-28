@@ -194,6 +194,7 @@ revoked() {
 check "not revoked" "$(revoked)" ": OK"
 api POST "/certificates/$client/versions/current/revoke" '{"reason":"key_compromise"}' >/dev/null
 eventually "revoked in the CRL" revoked "certificate revoked"
+check "a revoked certificate is not renewed" "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "X-API-Key: $admin_key" "${replicas[0]}/api/v1/certificates/$client/renew")" 400
 
 # --- A replica is killed and Vault is lost
 

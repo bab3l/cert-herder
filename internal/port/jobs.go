@@ -19,6 +19,8 @@ type JobQueue interface {
 	// already waiting, that one takes over j's settings and is returned in j. It returns
 	// [ErrJobRunning] if one has started.
 	EnqueueJob(ctx context.Context, j *domain.Job) error
+	// EnqueueJobReopening is EnqueueJob for the job of a certificate, and in the same step ends its status revoked.
+	EnqueueJobReopening(ctx context.Context, j *domain.Job) error
 	// EnqueueJobIfNone stores j unless its subject and target have an unfinished job.
 	EnqueueJobIfNone(ctx context.Context, j *domain.Job) (bool, error)
 	GetJob(ctx context.Context, id uuid.UUID) (*domain.Job, error)

@@ -53,6 +53,8 @@ type fakeVault struct {
 	loginTime time.Duration
 	// lost means that logins are carried out, but their answers do not arrive in time.
 	lost bool
+	// answers says how long the answer to a login is on its way.
+	answers func(login) time.Duration
 	// takes says how long a server needs for an answer.
 	takes func(login) time.Duration
 	// healthy is what the server says about itself.
@@ -142,7 +144,12 @@ func (c *fakeClient) logIn() error {
 		c.loggedIn = false
 		err = fmt.Errorf("vault request: %w", context.DeadlineExceeded)
 	}
+	var late time.Duration
+	if c.answers != nil {
+		late = c.answers(c.login)
+	}
 	c.mu.Unlock()
+	time.Sleep(late)
 	if errors.Is(err, context.DeadlineExceeded) {
 		time.Sleep(30 * time.Second)
 	}
@@ -1086,6 +1093,30 @@ func TestDestinationsShareARole(t *testing.T) {
 		}
 		if f.vault.locked {
 			t.Errorf("Vault would have locked the role: %v", f.vault.logins)
+		}
+	})
+}
+
+// Vault still counts what it refused after a login that worked, also if the answer to that one came later.
+func TestRefusedBeforeTheAnswerToAGoodLogin(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.vault.refuse = func(l login) bool { return l.Secret != "good" }
+		f.vault.answers = func(l login) time.Duration {
+			if l.Secret == "good" {
+				return 5 * time.Second
+			}
+			return 0
+		}
+		good := f.at(appRole("https://vault.test", "r", "good"))
+		f.wait(time.Second)
+		for i := range 8 {
+			f.at(appRole("https://vault.test", "r", fmt.Sprint("bad", i)))
+			f.wait(time.Second)
+		}
+		f.wait(5 * time.Minute)
+		f.want(good, domain.DeliveryDelivered, "")
+		if n := len(f.vault.logins); n < 2 || f.vault.locked {
+			t.Errorf("%d refused, locked %v: %v", n, f.vault.locked, f.vault.logins)
 		}
 	})
 }

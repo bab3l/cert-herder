@@ -136,10 +136,15 @@ type CertificateVersion struct {
 	// NewKey is only for storing a version whose private key was made for it, and so is not exposed. The
 	// certificate's KeyExposed is cleared together with storing it.
 	NewKey bool
+	// Reopen is only for storing a version although the certificate is revoked, which only a person may decide.
+	Reopen bool
 	// Fingerprint is the lower-case hex SHA-256 of the leaf's DER bytes, and Serial its lower-case hex
 	// serial number. The store fills them in.
 	Fingerprint string
 	Serial      string
+	// PublicKeyHash is the lower-case hex SHA-256 of the public key, or empty if the certificate cannot be read.
+	// The store fills it in.
+	PublicKeyHash string
 	// Sequence numbers the versions of one certificate from 1. The store assigns it.
 	Sequence int64
 	// RenewAfter is when the CA suggests renewing (ARI), if it does.

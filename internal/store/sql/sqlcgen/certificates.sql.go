@@ -549,6 +549,22 @@ func (q *Queries) MarkCertificateIssued(ctx context.Context, arg MarkCertificate
 	return err
 }
 
+const reopenCertificate = `-- name: ReopenCertificate :exec
+UPDATE certificates SET status = 'pending_validation', updated_at = ?1
+WHERE tenant_id = ?2 AND id = ?3 AND status = 'revoked'
+`
+
+type ReopenCertificateParams struct {
+	UpdatedAt string
+	TenantID  string
+	ID        string
+}
+
+func (q *Queries) ReopenCertificate(ctx context.Context, arg ReopenCertificateParams) error {
+	_, err := q.db.ExecContext(ctx, reopenCertificate, arg.UpdatedAt, arg.TenantID, arg.ID)
+	return err
+}
+
 const repairAbandonedRenewals = `-- name: RepairAbandonedRenewals :execrows
 UPDATE certificates SET
     status = CASE
@@ -579,7 +595,7 @@ func (q *Queries) RepairAbandonedRenewals(ctx context.Context, arg RepairAbandon
 
 const setCertificateStatus = `-- name: SetCertificateStatus :execrows
 UPDATE certificates SET status = ?1, updated_at = ?2
-WHERE tenant_id = ?3 AND id = ?4
+WHERE tenant_id = ?3 AND id = ?4 AND (status <> 'revoked' OR ?1 = 'revoked')
 `
 
 type SetCertificateStatusParams struct {
@@ -589,6 +605,7 @@ type SetCertificateStatusParams struct {
 	ID        string
 }
 
+// Never ends the status 'revoked'.
 func (q *Queries) SetCertificateStatus(ctx context.Context, arg SetCertificateStatusParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setCertificateStatus,
 		arg.Status,
@@ -600,6 +617,22 @@ func (q *Queries) SetCertificateStatus(ctx context.Context, arg SetCertificateSt
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setKeyExposed = `-- name: SetKeyExposed :exec
+UPDATE certificates SET key_exposed = 1, revision = revision + 1
+WHERE tenant_id = ?1 AND id = ?2 AND key_exposed = 0
+`
+
+type SetKeyExposedParams struct {
+	TenantID string
+	ID       string
+}
+
+// Raises the revision, like ClearKeyExposed.
+func (q *Queries) SetKeyExposed(ctx context.Context, arg SetKeyExposedParams) error {
+	_, err := q.db.ExecContext(ctx, setKeyExposed, arg.TenantID, arg.ID)
+	return err
 }
 
 const tenantCertificateStats = `-- name: TenantCertificateStats :many

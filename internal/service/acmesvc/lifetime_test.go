@@ -84,7 +84,7 @@ func TestService_signCSRLifetimeTooLong(t *testing.T) {
 	}
 	csr, _, err := crypto.GenerateCSR(&domain.Certificate{Domains: []string{"acmesvc.test"}}, "ec256")
 	f.must(err)
-	if _, err := f.svc.SignCSR(t.Context(), domain.DefaultTenant, f.id, csr); err == nil || !strings.Contains(err.Error(), "longer than") {
+	if _, err := f.svc.SignCSR(t.Context(), domain.DefaultTenant, f.id, csr, false); err == nil || !strings.Contains(err.Error(), "longer than") {
 		t.Errorf("got %v", err)
 	}
 }

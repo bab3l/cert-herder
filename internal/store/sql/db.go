@@ -19,6 +19,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen"
@@ -134,10 +135,10 @@ func migrateTo(ctx context.Context, db *sqlx.DB, driver string, version int64) e
 	return goose.UpToContext(ctx, db.DB, ".", version)
 }
 
-// fillVersionIdentity computes what migration 007 could not. Certificates that cannot be parsed
+// fillVersionIdentity computes what migrations 007 and 009 could not. Certificates that cannot be parsed
 // are left alone.
 func (s *Store) fillVersionIdentity(ctx context.Context) error {
-	rows, err := s.q.ListVersionsWithoutFingerprint(ctx)
+	rows, err := s.q.ListVersionsWithoutIdentity(ctx)
 	if err != nil {
 		return err
 	}
@@ -147,7 +148,7 @@ func (s *Store) fillVersionIdentity(ctx context.Context) error {
 			continue
 		}
 		if err := s.q.SetVersionIdentity(ctx, sqlcgen.SetVersionIdentityParams{
-			Fingerprint: fingerprint, Serial: serial, TenantID: r.TenantID, ID: r.ID,
+			Fingerprint: fingerprint, Serial: serial, PublicKeyHash: crypto.CertificateKeyHash([]byte(r.LeafPem)), TenantID: r.TenantID, ID: r.ID,
 		}); err != nil {
 			return err
 		}

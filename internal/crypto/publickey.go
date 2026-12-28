@@ -106,6 +106,19 @@ func PublicKeyHash(pub crypto.PublicKey) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// CertificateKeyHash is [PublicKeyHash] for the key of a PEM certificate, or "" if that cannot be read.
+func CertificateKeyHash(certPEM []byte) string {
+	k := certificateKey(certPEM)
+	if k == nil {
+		return ""
+	}
+	hash, err := PublicKeyHash(k)
+	if err != nil {
+		return ""
+	}
+	return hash
+}
+
 // SameCertificateKey reports whether two PEM certificates are for the same key.
 func SameCertificateKey(a, b []byte) bool {
 	k := certificateKey(a)

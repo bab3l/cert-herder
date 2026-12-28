@@ -176,6 +176,7 @@ CREATE TABLE certificate_versions (
     renew_check_at BIGINT,
     key_read_at BIGINT,
     delivered_at BIGINT,
+    public_key_hash TEXT NOT NULL DEFAULT '',
     revoked_at BIGINT,
     revocation_reason TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (tenant_id, id),
@@ -322,7 +323,9 @@ CREATE TABLE ca_authorities (
     root INTEGER NOT NULL,
     root_id TEXT,
     state TEXT NOT NULL CHECK (state IN ('pending', 'ready', 'active', 'retired')),
-    public_key_hash TEXT NOT NULL,
+    public_key_hash TEXT NOT NULL UNIQUE,
+    subject TEXT NOT NULL,
+    imported INTEGER NOT NULL DEFAULT 0,
     private_key TEXT NOT NULL,
     csr_pem TEXT NOT NULL,
     certificate_pem TEXT NOT NULL,
@@ -341,7 +344,7 @@ CREATE TABLE ca_authorities (
     crl_next_update BIGINT,
     crl_due_at BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, id),
-    UNIQUE (tenant_id, public_key_hash),
+    UNIQUE (tenant_id, subject),
     FOREIGN KEY (tenant_id, issuer_id) REFERENCES issuers (tenant_id, id),
     FOREIGN KEY (tenant_id, root_id) REFERENCES ca_authorities (tenant_id, id)
 );
@@ -354,6 +357,7 @@ CREATE TABLE ca_issued (
     authority_id TEXT NOT NULL,
     serial TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
+    public_key_hash TEXT NOT NULL,
     certificate_id TEXT NOT NULL,
     names_json TEXT NOT NULL,
     not_before BIGINT NOT NULL,
@@ -365,3 +369,10 @@ CREATE TABLE ca_issued (
     FOREIGN KEY (tenant_id, authority_id) REFERENCES ca_authorities (tenant_id, id)
 );
 CREATE INDEX idx_ca_issued_serial ON ca_issued (tenant_id, serial);
+
+CREATE TABLE compromised_keys (
+    tenant_id TEXT NOT NULL REFERENCES tenants (id),
+    public_key_hash TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, public_key_hash)
+);

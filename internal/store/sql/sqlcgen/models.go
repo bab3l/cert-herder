@@ -42,6 +42,8 @@ type CaAuthority struct {
 	RootID           sql.NullString
 	State            string
 	PublicKeyHash    string
+	Subject          string
+	Imported         int64
 	PrivateKey       string
 	CsrPem           string
 	CertificatePem   string
@@ -66,6 +68,7 @@ type CaIssued struct {
 	AuthorityID      string
 	Serial           string
 	Fingerprint      string
+	PublicKeyHash    string
 	CertificateID    string
 	NamesJson        string
 	NotBefore        int64
@@ -131,8 +134,15 @@ type CertificateVersion struct {
 	RenewCheckAt     sql.NullInt64
 	KeyReadAt        sql.NullInt64
 	DeliveredAt      sql.NullInt64
+	PublicKeyHash    string
 	RevokedAt        sql.NullInt64
 	RevocationReason string
+}
+
+type CompromisedKey struct {
+	TenantID      string
+	PublicKeyHash string
+	CreatedAt     int64
 }
 
 type Consumer struct {

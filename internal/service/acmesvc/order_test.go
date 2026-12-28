@@ -442,3 +442,110 @@ func TestService_retryDelayFollowsExpiry(t *testing.T) {
 		t.Errorf("an hour before expiry, the next attempt is at %v, now %v", next, now)
 	}
 }
+
+func (f *orderFixture) revoke(reason domain.RevocationReason) {
+	f.Helper()
+	f.must(f.st.MarkVersionRevoked(f.Context(), f.latest().Fingerprint, reason, f.svc.now()))
+	if s := f.cert().Status; s != domain.StatusRevoked {
+		f.Fatalf("status %s", s)
+	}
+}
+
+func (f *orderFixture) refused(err error) {
+	f.Helper()
+	var invalid domain.InvalidError
+	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "revoked") {
+		f.Errorf("got %v, want an invalid error about the revocation", err)
+	}
+}
+
+// Nothing that happens by itself replaces a revoked certificate.
+func TestService_revokedStaysRevoked(t *testing.T) {
+	f := newOrderFixture(t)
+	ctx, tenant := t.Context(), domain.DefaultTenant
+	f.must(f.svc.IssueACME(ctx, tenant, f.id))
+	first := f.latest().ID
+	queued, err := f.svc.Enqueue(ctx, tenant, f.id, domain.JobCertRenew)
+	f.must(err)
+	f.revoke(domain.RevokedSuperseded)
+	if list, err := f.st.ListJobs(ctx, f.id); err != nil || len(list) != 0 {
+		t.Errorf("still waiting: %+v %v", list, err)
+	}
+
+	// A worker that took the job just before, or decided from an old list.
+	f.refused(f.svc.JobHandlers(time.Hour)[queued.Kind](ctx, queued))
+	f.must(f.svc.RenewACMEIfDue(ctx, tenant, f.id, 10*365*24*time.Hour))
+	f.refused(f.svc.RenewLater(ctx, tenant, f.id, f.svc.now()))
+	_, err = f.svc.Enqueue(ctx, tenant, f.id, domain.JobCertRenew)
+	f.refused(err)
+	if len(f.log.orders) != 1 || f.latest().ID != first || f.cert().Status != domain.StatusRevoked {
+		t.Errorf("%d orders, status %s", len(f.log.orders), f.cert().Status)
+	}
+
+	// A person can end it, by issuing or replacing.
+	for _, start := range []func() (*domain.Job, error){
+		func() (*domain.Job, error) { return f.svc.Enqueue(ctx, tenant, f.id, domain.JobCertIssue) },
+		func() (*domain.Job, error) { return f.svc.Replace(ctx, tenant, f.id) },
+	} {
+		before := f.latest().ID
+		j, err := start()
+		f.must(err)
+		if s := f.cert().Status; s != domain.StatusPending {
+			t.Errorf("status %s", s)
+		}
+		f.must(f.svc.JobHandlers(time.Hour)[j.Kind](ctx, j))
+		if f.latest().ID == before || f.cert().Status != domain.StatusIssued {
+			t.Errorf("not issued again: %s", f.cert().Status)
+		}
+		f.revoke(domain.RevokedSuperseded)
+	}
+}
+
+// What a CA signs while the certificate is revoked reaches nobody.
+func TestService_revokedDuringARenewal(t *testing.T) {
+	f := newOrderFixture(t)
+	ctx, tenant := t.Context(), domain.DefaultTenant
+	f.must(f.svc.IssueACME(ctx, tenant, f.id))
+	first, told := f.latest().ID, len(f.told)
+	j, err := f.svc.Enqueue(ctx, tenant, f.id, domain.JobCertRenew)
+	f.must(err)
+	claimed, err := f.st.ClaimJob(ctx, port.JobClaim{LockedBy: "w", Now: time.Now().Add(time.Second), Until: time.Now().Add(time.Hour)})
+	if err != nil || claimed == nil || claimed.ID != j.ID {
+		t.Fatal(claimed, err)
+	}
+	f.svc.Issuer = func(ctx context.Context, o Order) (port.Issuer, error) {
+		f.revoke(domain.RevokedSuperseded)
+		// Not even a request for a replacement keeps it, as that would need a new order.
+		if _, err := f.svc.Replace(ctx, tenant, f.id); !errors.Is(err, ErrInProgress) {
+			t.Errorf("replaced meanwhile: %v", err)
+		}
+		return f.log.build(ctx, o)
+	}
+	f.refused(f.svc.JobHandlers(time.Hour)[j.Kind](ctx, j))
+	if f.latest().ID != first || len(f.told) != told || f.cert().Status != domain.StatusRevoked {
+		t.Errorf("status %s, told %d times", f.cert().Status, len(f.told)-told)
+	}
+}
+
+func TestService_compromisedKeyIsNotUsedAgain(t *testing.T) {
+	f := newOrderFixture(t)
+	ctx, tenant := t.Context(), domain.DefaultTenant
+	profile := &domain.Profile{Name: "p", NamePatterns: []string{"**"}, KeyType: "ec256", ReuseKey: true}
+	f.must(f.st.CreateProfile(ctx, profile))
+	f.edit(func(c *domain.Certificate) { c.ProfileID = &profile.ID })
+	f.must(f.svc.IssueACME(ctx, tenant, f.id))
+	f.revoke(domain.RevokedKeyCompromise)
+	if !f.cert().KeyExposed {
+		t.Error("the key is not marked as exposed")
+	}
+	_, err := f.svc.Replace(ctx, tenant, f.id)
+	f.must(err)
+	f.edit(func(c *domain.Certificate) { c.KeyExposed = false }) // the record of the key counts more
+	// The CA answers with the same key again.
+	if err := f.svc.RenewACME(ctx, tenant, f.id); !errors.Is(err, port.ErrCompromisedKey) {
+		t.Errorf("stored a certificate for a key that others have: %v", err)
+	}
+	if o := f.log.orders[len(f.log.orders)-1]; o.Key != nil {
+		t.Error("ordered with the old key")
+	}
+}

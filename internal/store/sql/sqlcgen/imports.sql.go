@@ -27,7 +27,7 @@ func (q *Queries) CountVersionsByFingerprint(ctx context.Context, arg CountVersi
 }
 
 const listVersionsByFingerprint = `-- name: ListVersionsByFingerprint :many
-SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, revoked_at, revocation_reason FROM certificate_versions
+SELECT tenant_id, id, certificate_id, sequence, not_before, not_after, leaf_pem, chain_pem, private_key_pem, provider_kind, acme_provider, custom_acme_url, challenge_type, fingerprint, serial, renew_after, created_at, renew_check_at, key_read_at, delivered_at, public_key_hash, revoked_at, revocation_reason FROM certificate_versions
 WHERE tenant_id = ?1 AND fingerprint = ?2
 ORDER BY created_at, id
 `
@@ -67,6 +67,7 @@ func (q *Queries) ListVersionsByFingerprint(ctx context.Context, arg ListVersion
 			&i.RenewCheckAt,
 			&i.KeyReadAt,
 			&i.DeliveredAt,
+			&i.PublicKeyHash,
 			&i.RevokedAt,
 			&i.RevocationReason,
 		); err != nil {

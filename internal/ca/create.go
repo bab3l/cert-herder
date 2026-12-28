@@ -110,39 +110,6 @@ func permittedNames(names []string) ([]string, error) {
 	return out, nil
 }
 
-// newName refuses the name of another CA, because a CRL and a chain are found by name.
-func (s *Service) newName(ctx context.Context, store port.TenantStore, name pkix.Name, rootToo bool) error {
-	issuers, err := store.ListIssuers(ctx)
-	if err != nil {
-		return err
-	}
-	for _, i := range issuers {
-		if i.Type != domain.IssuerBuiltin {
-			continue
-		}
-		list, err := store.ListAuthorities(ctx, i.ID, s.now())
-		if err != nil {
-			return err
-		}
-		for n := range list {
-			if list[n].State == domain.AuthorityPending {
-				if csr, err := chcrypto.ParseCSR(list[n].CSRPEM); err == nil && csr.Subject.String() == name.String() {
-					return invalidf("another CA has the same subject; add a year or a number to common_name")
-				}
-				continue
-			}
-			a, err := parse(&list[n])
-			if err != nil {
-				return err
-			}
-			if got := a.cert.Subject.String(); got == name.String() || rootToo && got == rootName(name).String() {
-				return invalidf("another CA has the same subject; add a year or a number to common_name")
-			}
-		}
-	}
-	return nil
-}
-
 func rootName(name pkix.Name) pkix.Name {
 	const suffix = " Root"
 	cn := name.CommonName
@@ -174,9 +141,6 @@ func (s *Service) Generate(ctx context.Context, store port.TenantStore, i *domai
 	}
 	if g.SameRootAs != nil && g.RootLifetime != 0 {
 		return nil, invalidf("root_lifetime_seconds is only for a new root")
-	}
-	if err := s.newName(ctx, store, name, g.SameRootAs == nil); err != nil {
-		return nil, err
 	}
 	config, err := i.BuiltinConfig()
 	if err != nil {
@@ -242,7 +206,7 @@ func (s *Service) Generate(ctx context.Context, store port.TenantStore, i *domai
 	setCertificate(a, cert, rootCert)
 	fingerprint, serial := domain.LeafIdentity(a.CertificatePEM)
 	signed := domain.IssuedCertificate{
-		AuthorityID: root.ID, Serial: serial, Fingerprint: fingerprint, Names: []string{name.CommonName}, NotBefore: cert.NotBefore, NotAfter: cert.NotAfter, CreatedAt: now,
+		AuthorityID: root.ID, Serial: serial, Fingerprint: fingerprint, PublicKeyHash: a.PublicKeyHash, Names: []string{name.CommonName}, NotBefore: cert.NotBefore, NotAfter: cert.NotAfter, CreatedAt: now,
 	}
 	if err := store.CreateAuthorities(ctx, append(created, a), []domain.IssuedCertificate{signed}); err != nil {
 		return nil, err
@@ -327,15 +291,16 @@ func newAuthority(issuer uuid.UUID, pub crypto.PublicKey, keyPEM []byte, now tim
 func setCertificate(a *domain.Authority, cert *x509.Certificate, chain ...*x509.Certificate) {
 	a.CertificatePEM, a.ChainPEM = encode(cert), encode(chain...)
 	a.NotBefore, a.NotAfter = cert.NotBefore.UTC(), cert.NotAfter.UTC()
+	a.SubjectKey = subjectKey(cert.Subject)
 }
+
+// subjectKey is equal for names that programs may take for the same one, which ignores capitals.
+func subjectKey(name pkix.Name) string { return strings.ToLower(name.String()) }
 
 // Request makes a key and a CSR for an offline root to sign. The authority is pending.
 func (s *Service) Request(ctx context.Context, store port.TenantStore, i *domain.Issuer, subject Subject, keyType string) (*domain.Authority, error) {
 	name, err := subject.name()
 	if err != nil {
-		return nil, err
-	}
-	if err := s.newName(ctx, store, name, false); err != nil {
 		return nil, err
 	}
 	key, keyPEM, err := caKey(keyType)
@@ -350,6 +315,7 @@ func (s *Service) Request(ctx context.Context, store port.TenantStore, i *domain
 	if err != nil {
 		return nil, err
 	}
+	a.SubjectKey = subjectKey(name)
 	a.State, a.CSRPEM = domain.AuthorityPending, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 	a.NotBefore, a.NotAfter = time.UnixMilli(0).UTC(), time.UnixMilli(0).UTC()
 	return a, store.CreateAuthorities(ctx, []*domain.Authority{a}, nil)
@@ -399,7 +365,7 @@ func (s *Service) Import(ctx context.Context, store port.TenantStore, i *domain.
 	if err != nil {
 		return nil, err
 	}
-	a.State = domain.AuthorityReady
+	a.State, a.Imported = domain.AuthorityReady, true
 	setCertificate(a, cert, chain...)
 	if err := store.CreateAuthorities(ctx, []*domain.Authority{a}, nil); err != nil {
 		return nil, err

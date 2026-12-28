@@ -117,6 +117,16 @@ paths:
               schema: {type: string, format: binary}
         "404":
           description: No such CRL
+    head:
+      tags: [Built-in CA]
+      summary: Ask whether a CRL has changed
+      operationId: headCRL
+      security: []
+      responses:
+        "200":
+          description: The headers of the download
+        "404":
+          description: No such CRL
 
   /api/v1/stats:
     get:
@@ -361,7 +371,8 @@ paths:
       summary: Queue issuing of an ACME certificate
       operationId: issueCertificate
       description: |
-        Always makes a new private key. Gives 409 while a job is working on the certificate.
+        Always makes a new private key. Gives 409 while a job is working on the certificate. A revoked certificate gets the
+        status `pending_validation`.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -404,7 +415,7 @@ paths:
       operationId: renewCertificate
       description: |
         Makes a new private key, unless the certificate's profile has `reuse_key` and the key is not exposed.
-        Gives 409 while a job is working on the certificate.
+        Gives 409 while a job is working on the certificate, and 400 if the certificate is revoked: issue it instead.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -902,7 +913,9 @@ paths:
       operationId: revokeVersion
       description: |
         For certificates from an internal CA. Without `replace`, revoking the newest version gives the certificate the status
-        `revoked`, and it is not renewed any more until somebody issues it again.
+        `revoked`, its waiting jobs are cancelled, and it is not renewed any more until an operator issues it again.
+        After `key_compromise` the other versions with the same key are revoked too. If a renewal is running, `replace` gives
+        409 (`in_progress`) after the revocation; repeat it then.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -910,15 +923,18 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [reason], properties: {reason: {$ref: "#/components/schemas/RevocationReason"}, replace: {type: boolean, default: false, description: Renew the certificate at once. Only for the newest version}}}
+            schema: {type: object, required: [reason], properties: {reason: {$ref: "#/components/schemas/RevocationReason"}, replace: {type: boolean, default: false, description: Renew the certificate at once. Only if the newest version is among those revoked}}}
       responses:
-        "202":
-          description: Revoked, and a renewal is queued
+        "200":
+          description: Revoked
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/Job"}
-        "204":
-          description: Revoked
+              schema: {$ref: "#/components/schemas/Revoked"}
+        "202":
+          description: Revoked, and a renewal is queued. `Location` is the job
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Revoked"}
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1855,6 +1871,7 @@ paths:
       operationId: getTrustBundle
       description: |
         For issuers of the types `builtin` and `vault_pki`. Consumers can read it for the issuers that they may use.
+        409 with the code `no_trusted_ca` means that there is no CA to trust any more: stop using an older bundle.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1872,6 +1889,11 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: There is no CA to trust (`no_trusted_ca`)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
         "500":
           $ref: "#/components/responses/ServerError"
         "502":
@@ -3139,6 +3161,13 @@ components:
       properties:
         crl_base_url: {type: string, format: uri, description: "Start of the CRLs' addresses, if not CERT_HERDER_PUBLIC_URL. Plain HTTP is normal here"}
 
+    Revoked:
+      type: object
+      required: [revoked, still_valid]
+      properties:
+        revoked: {type: array, items: {type: string, format: uuid}, description: "Versions that this request revoked, the requested one first"}
+        still_valid: {type: array, items: {type: string, format: uuid}, description: Other versions of the certificate that programs still accept}
+        job: {$ref: "#/components/schemas/Job"}
     RevocationReason:
       type: string
       enum: [unspecified, key_compromise, affiliation_changed, superseded, cessation_of_operation, privilege_withdrawn]

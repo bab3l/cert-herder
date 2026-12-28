@@ -20,9 +20,16 @@ import (
 // errNeedsCSR refuses to renew what only the holder of the private key can.
 const errNeedsCSR = domain.InvalidError("the newest version was signed for a CSR, so its private key is not here: send a new CSR, or issue the certificate to have a new key made here")
 
+// errRevoked ends every job for a certificate that was revoked: only a person may decide to have a new one.
+const errRevoked = domain.InvalidError("the certificate is revoked; an operator can issue it again")
+
+// errRetired refuses consumers a certificate that is not to be used any more.
+const errRetired = domain.InvalidError("the certificate is past its sunset_at, so only an operator can have a CSR signed for it")
+
 // SignCSR stores a new version for the public key in the CSR, without a private key. Everything else that the
-// CSR asks for is ignored: names, usage and lifetime are those of the certificate and its profile.
-func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.UUID, csrPEM []byte) (v *domain.CertificateVersion, err error) {
+// CSR asks for is ignored: names, usage and lifetime are those of the certificate and its profile. Only an operator
+// can have one signed for a certificate that is revoked or out of use.
+func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.UUID, csrPEM []byte, operator bool) (v *domain.CertificateVersion, err error) {
 	csr, err := crypto.ParseCSR(csrPEM)
 	if err != nil {
 		return nil, err
@@ -60,6 +67,14 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.U
 	if cert.ProviderKind != domain.ProviderKindInternal {
 		return nil, domain.InvalidError("only an internal CA signs a CSR here, and this certificate has none as its issuer")
 	}
+	if !operator {
+		if cert.Status == domain.StatusRevoked {
+			return nil, errRevoked
+		}
+		if cert.SunsetAt != nil && !started.Before(*cert.SunsetAt) {
+			return nil, errRetired
+		}
+	}
 	profile, issuer, err := permitted(ctx, repo, cert)
 	if err != nil {
 		return nil, err
@@ -69,8 +84,16 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.U
 		return nil, err
 	}
 	newKey := latest == nil || !crypto.CertificateHasKey(latest.LeafPEM, csr.PublicKey)
-	if !newKey && cert.KeyExposed {
-		return nil, domain.InvalidError("others may have this private key; make a new one")
+	hash, err := crypto.PublicKeyHash(csr.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	compromised, err := repo.KeyCompromised(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	if compromised || !newKey && cert.KeyExposed {
+		return nil, domain.InvalidError(port.ErrCompromisedKey.Error())
 	}
 	r := port.SignRequest{CSR: csrPEM, CertificateID: id, Usage: domain.UsageServer}
 	if profile != nil {
@@ -112,10 +135,12 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.U
 	}
 	v = &domain.CertificateVersion{
 		CertificateID: id, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
-		NewKey: newKey, ProviderKind: cert.ProviderKind, CreatedAt: s.now(),
+		NewKey: newKey, Reopen: operator && cert.Status == domain.StatusRevoked, ProviderKind: cert.ProviderKind, CreatedAt: s.now(),
 	}
-	if err := repo.InsertCertificateVersion(ctx, v); err != nil {
-		return nil, err
+	if err := repo.InsertCertificateVersion(ctx, v); errors.Is(err, port.ErrCompromisedKey) {
+		return nil, domain.InvalidError(err.Error())
+	} else if err != nil {
+		return nil, orRevoked(err)
 	}
 	s.announce(ctx, cert)
 	_ = s.Audit.Log(ctx, tenant, domain.AuditEvent{

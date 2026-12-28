@@ -115,7 +115,7 @@ func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id
 		}
 		return notDue, nil
 	})
-	if errors.Is(err, ErrInProgress) {
+	if errors.Is(err, ErrInProgress) || errors.Is(err, errRevoked) {
 		return nil
 	}
 	return err
@@ -190,6 +190,9 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 			err = errors.Join(err, fmt.Errorf("release issuance lock: %w", ferr))
 		}
 	}()
+	if cert.Status == domain.StatusRevoked {
+		return errRevoked
+	}
 	if !cert.ProviderKind.Automatic() {
 		return ErrNotACME
 	}
@@ -234,6 +237,14 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 		return s.obtainSafely(ctx, repo, order, nil)
 	}
 	if profile != nil && profile.ReuseKey && !cert.KeyExposed && latest != nil {
+		// The key may have been revoked with another certificate.
+		compromised, err := repo.KeyCompromised(ctx, latest.PublicKeyHash)
+		if err != nil {
+			return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
+		}
+		if compromised {
+			return s.obtainSafely(ctx, repo, order, latest)
+		}
 		if order.Key, err = repo.GetVersionKey(ctx, id, latest.ID); err != nil {
 			return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
 		}
@@ -286,7 +297,7 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	id := cert.ID
 	prev := cert.Status
 	if err := repo.SetStatus(ctx, id, domain.StatusRenewing); err != nil {
-		return err
+		return orRevoked(err)
 	}
 
 	_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
@@ -340,8 +351,12 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		iss.ACMEProvider, iss.CustomACMEURL = domain.ACMECustom, issued.DirectoryURL
 	}
 	if err := repo.InsertCertificateVersion(ctx, iss); err != nil {
-		_ = repo.SetStatus(ctx, id, domain.StatusFailed)
-		return err
+		if errors.Is(err, port.ErrRevoked) {
+			slog.WarnContext(ctx, "discarded a new certificate, because the certificate was revoked while the CA signed it",
+				"tenant_id", cert.TenantID, "certificate_id", id, "serial", iss.Serial)
+		}
+		_ = s.recordFailure(ctx, repo, cert, err)
+		return orRevoked(err)
 	}
 	s.announce(ctx, cert)
 
@@ -362,6 +377,13 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		ResourceID:   id.String(),
 	})
 	return nil
+}
+
+func orRevoked(err error) error {
+	if errors.Is(err, port.ErrRevoked) {
+		return errRevoked
+	}
+	return err
 }
 
 // clockSkew is how far our clock may be behind the CA's.

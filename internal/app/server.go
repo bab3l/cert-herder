@@ -54,6 +54,7 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 	}
 	cas := newCA(cfg, data)
 	r.Get(ca.CRLPath+"{name}", serveCRL(data.GetCRL))
+	r.Head(ca.CRLPath+"{name}", serveCRL(data.GetCRL))
 	r.Get("/.well-known/acme-challenge/{token}", acmeChallenge(data.HTTP01Answer))
 
 	var apiRoutes http.Handler
