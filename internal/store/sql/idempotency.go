@@ -25,7 +25,7 @@ type storedRequest struct {
 
 func (t *tenantStore) ClaimRequest(ctx context.Context, r domain.IdempotentRequest, now time.Time) (*domain.RequestClaim, error) {
 	claim := &domain.RequestClaim{ID: uuid.New(), Holder: uuid.NewString(), ObjectID: uuid.New(), APIKey: r.APIKey}
-	content, err := json.Marshal(storedRequest{r.Digest, claim.ObjectID, r.APIKey})
+	content, err := json.Marshal(storedRequest{r.Digest, claim.ObjectID, r.APIKey}) // #nosec G117 -- encrypted next
 	if err != nil {
 		return nil, err
 	}
