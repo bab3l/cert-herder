@@ -7,14 +7,21 @@ default tenant.
   certificate's page says when it is renewed and why, and shows its deliveries, its requests with their errors,
   and its history.
 - **New certificate** requests one from an issuer, or prepares one that you get from a CA yourself. With a CA of
-  your own, such as [Vault PKI](vault.md), no proof of domain ownership is needed.
+  your own, such as the [built-in CA](internal-ca.md) or [Vault PKI](vault.md), no proof of domain ownership is needed.
 - **Import** takes PEM, DER and PFX files. For a new version of a certificate that you manage by hand, use
   “Upload new version” on its page.
 - **Issuers**, **Profiles**, **DNS zones** and **Destinations** hold what certificates refer to. An issuer is an
-  ACME CA or Vault PKI; choose the type when you create it. Client certificates, such as those of
+  ACME CA, Vault PKI or the built-in CA; choose the type when you create it. Client certificates, such as those of
   [monitoring checks](monitoring-checks.md), need a CA of your own. Stored secrets
   are never shown: leave the field empty to keep one. “Log in again now” on a destination ends the wait after a
   refused login.
+- A **Built-in CA** issuer's page lists its CAs, what each still does, their warnings and CRL addresses, and has the
+  trust bundle to download. **Add a CA** makes one (for home use), starts one for an offline root (download the
+  request, upload the signed certificate) or imports one. Activating, revoking, deleting, exporting the root's key
+  (once, with a password) and deleting it are confirmed on a page of their own; where something would be lost, a
+  second box says what. Only administrators can do these. See [internal-ca.md](internal-ca.md).
+- A certificate from your own CA can be **revoked** for a reason, version by version, and you can have a **CSR** of
+  a device with its own key signed (paste it or upload it).
 - **Private key**, **PEM bundle with key** and **PFX file** on a certificate's page ask for confirmation and are
   recorded in the **Audit log**. A PFX file is protected by a password that you choose (12 characters or more,
   entered twice); it is not stored. Use the legacy format only for software that cannot read the modern one,

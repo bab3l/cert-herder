@@ -13,7 +13,7 @@ templ authorityList(l caList) {
 		if len(l.items) == 0 {
 			<p class="empty">This issuer has no CA yet, so it can issue nothing. Add one and activate it.</p>
 		}
-		if l.mayRead && l.trusted() {
+		if l.trusted() {
 			<p><a href={ templ.SafeURL(l.issuer + "/trust-bundle") } download>Download the trust bundle</a>: the root certificates that programs must trust. Fetch it again after you change a CA.</p>
 		}
 		for _, a := range l.items {

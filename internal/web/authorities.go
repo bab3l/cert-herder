@@ -103,7 +103,6 @@ type caList struct {
 	issuer   string // the issuer's page
 	items    []authority
 	mayWrite bool
-	mayRead  bool // the trust bundle
 	now      time.Time
 }
 
@@ -117,7 +116,7 @@ func (l *caList) trusted() bool {
 func (c *call) authorities(issuerID string) (*caList, error) {
 	items, err := get[[]authority](c, "/issuers/"+issuerID+"/authorities")
 	return &caList{
-		issuer: "/web/issuers/" + issuerID, items: items, mayWrite: c.may(apiauth.CAManage), mayRead: c.may(apiauth.CertificatesRead), now: c.now,
+		issuer: "/web/issuers/" + issuerID, items: items, mayWrite: c.may(apiauth.CAManage), now: c.now,
 	}, err
 }
 
@@ -166,7 +165,7 @@ func authorityRoutes() []route {
 		one    = issuer + "/authorities/{authority_id}"
 	)
 	list := []route{
-		{"GET", issuer + "/trust-bundle", apiauth.CertificatesRead, downloadTrustBundle},
+		{"GET", issuer + "/trust-bundle", apiauth.InventoryRead, downloadTrustBundle},
 		{"GET", issuer + "/authorities/new", apiauth.CAManage, newAuthorityPage},
 		{"POST", issuer + "/authorities", apiauth.CAManage, createAuthority},
 		{"GET", one + "/csr", apiauth.CAManage, downloadCACSR},
