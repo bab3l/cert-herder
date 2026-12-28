@@ -354,7 +354,7 @@ func checkHeldDeliveries(t *testing.T, s testStore) {
 	login := func(d *domain.Destination, at time.Time) *domain.Job {
 		return &domain.Job{Kind: domain.JobDestinationLogin, SubjectID: d.ID, MaxAttempts: 9, RunAt: at, Baseline: fmt.Sprint(d.Revision)}
 	}
-	must(s.EnqueueJob(ctx, login(dead, now)))
+	must(s.EnqueueJob(ctx, login(dead, now.Add(-time.Second)))) // before the deliveries that an update wakes
 	must(s.EnqueueJob(ctx, login(refused, now.Add(time.Hour))))
 	held := []port.HeldDestination{{ID: dead.ID, Revision: dead.Revision}, {ID: busy.ID, Revision: busy.Revision}}
 	later := now.Add(time.Second)
@@ -376,9 +376,9 @@ func checkHeldDeliveries(t *testing.T, s testStore) {
 		t.Fatalf("got %+v, want the login", j)
 	}
 	want(dead)
-	must(s.UpdateDestination(ctx, refused))
 	want(dead)
 	want(dead)
+	must(s.UpdateDestination(ctx, refused)) // not before, as both could get the same time
 	want(refused)
 	want(refused)
 	want(refused)
