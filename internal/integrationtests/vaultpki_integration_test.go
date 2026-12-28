@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -291,5 +292,76 @@ func TestIntegration_VaultPKI_Refusals(t *testing.T) {
 	}
 	if err != nil && (strings.Contains(err.Error(), s.secretID) || strings.Contains(err.Error(), "BEGIN")) {
 		t.Errorf("a secret in %v", err)
+	}
+}
+
+func TestIntegration_VaultPKI_SeveralIssuers(t *testing.T) {
+	SkipUnlessEnabled(t)
+	s := newPKI(t)
+	admin := s.admin
+	signer := func() port.Signer { return s.signer(t, "cert-herder-client") }
+	issue := func() (*x509.Certificate, *port.IssuedCertificate) {
+		t.Helper()
+		leaf, out, err := issueFromVault(t, signer(), domain.UsageClient, time.Hour, "a.checks.internal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leaf, out
+	}
+
+	// A second intermediate of the same root, and a root of the mount's own.
+	var csr struct{ CSR string }
+	vaultDo(t, admin, http.MethodPost, s.int+"/intermediate/generate/internal", map[string]string{"common_name": "Second Issuing CA"}, &csr)
+	var signed struct{ Certificate string }
+	vaultDo(t, admin, http.MethodPost, s.root+"/root/sign-intermediate", map[string]string{"csr": csr.CSR, "ttl": "43800h"}, &signed)
+	var imported struct {
+		Issuers []string `json:"imported_issuers"`
+	}
+	vaultDo(t, admin, http.MethodPost, s.int+"/intermediate/set-signed", map[string]string{"certificate": signed.Certificate}, &imported)
+	vaultDo(t, admin, http.MethodPost, s.int+"/root/generate/internal", map[string]string{"common_name": "Own Root", "ttl": "87600h"}, nil)
+	if len(imported.Issuers) != 1 {
+		t.Fatalf("imported %v", imported.Issuers)
+	}
+
+	bundle, err := signer().TrustBundle(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for rest := bundle; ; {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			break
+		}
+		c, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, c.Subject.CommonName)
+	}
+	// Roots first.
+	if len(names) != 4 || !slices.Contains(names[:2], "Example Root") || !slices.Contains(names[:2], "Own Root") ||
+		!slices.Contains(names[2:], "Example Issuing CA") || !slices.Contains(names[2:], "Second Issuing CA") {
+		t.Errorf("trust bundle: %v", names)
+	}
+
+	// Whichever issuer is the default, the chain passes the check.
+	for _, want := range []string{"Example Issuing CA", "Second Issuing CA"} {
+		leaf, out := issue()
+		if leaf.Issuer.CommonName != want || strings.Count(string(out.ChainPEM), "BEGIN") != 1 {
+			t.Errorf("signed by %s, chain %s", leaf.Issuer.CommonName, out.ChainPEM)
+		}
+		vaultDo(t, admin, http.MethodPost, s.int+"/config/issuers", map[string]string{"default": imported.Issuers[0]}, nil)
+	}
+
+	// A role with a fixed end takes no lifetime from us.
+	role := documentedRole(t, "cert-herder-client")
+	role["not_after"] = time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	delete(role, "ttl")
+	vaultDo(t, admin, http.MethodPost, s.int+"/roles/cert-herder-client", role, nil)
+	_, _, err = issueFromVault(t, signer(), domain.UsageClient, time.Hour, "a.checks.internal")
+	var invalid domain.InvalidError
+	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "fixed not_after") {
+		t.Errorf("got %v", err)
 	}
 }

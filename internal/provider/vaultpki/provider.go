@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -34,13 +35,19 @@ type Provider struct {
 
 	mu      sync.Mutex // guards the maps and what they refer to
 	clients map[clientKey]*shared
-	down    map[clientKey]*pause
+	down    map[serverKey]*pause
 }
 
 // clientKey is by issuer, which also keeps tenants apart.
 type clientKey struct {
 	issuer uuid.UUID
 	login  vaultlogin.Login
+}
+
+// serverKey is what a tenant's issuers at one host have in common: if it does not answer, none of them can use it.
+type serverKey struct {
+	tenant domain.TenantID
+	host   string
 }
 
 type shared struct {
@@ -55,7 +62,7 @@ type pause struct{ since, until time.Time }
 func New(now func() time.Time, wake func(), allowHTTP bool) *Provider {
 	return &Provider{
 		allowHTTP: allowHTTP, gate: vaultlogin.Gate{Now: now, Wake: wake},
-		clients: map[clientKey]*shared{}, down: map[clientKey]*pause{},
+		clients: map[clientKey]*shared{}, down: map[serverKey]*pause{},
 	}
 }
 
@@ -72,7 +79,6 @@ func (p *Provider) Signer(_ context.Context, store port.TenantStore, issuer *dom
 	for key, s := range p.clients {
 		if now.Sub(s.used) > clientIdle {
 			delete(p.clients, key)
-			delete(p.down, key)
 		}
 	}
 	key := clientKey{issuer.ID, l}
@@ -86,7 +92,17 @@ func (p *Provider) Signer(_ context.Context, store port.TenantStore, issuer *dom
 		p.clients[key] = s
 	}
 	s.used = now
-	return &signer{provider: p, client: s.client, key: key, changed: issuer.UpdatedAt, mount: c.Mount, role: c.Role}, nil
+	// Pauses that ended long ago are forgotten, so that removed servers leave nothing behind.
+	for k, d := range p.down {
+		if now.Sub(d.until) > clientIdle {
+			delete(p.down, k)
+		}
+	}
+	host := l.Address
+	if u, err := url.Parse(l.Address); err == nil {
+		host = u.Host
+	}
+	return &signer{provider: p, client: s.client, server: serverKey{store.TenantID(), host}, changed: issuer.UpdatedAt, mount: c.Mount, role: c.Role}, nil
 }
 
 // do is [vaultclient.Client.Do], but fails at once while the server is known not to answer.
@@ -95,7 +111,7 @@ func (s *signer) do(ctx context.Context, method, path string, body, out any) err
 	start := p.gate.Now()
 	p.mu.Lock()
 	// Whoever changed the issuer since may have repaired the server.
-	if d := p.down[s.key]; d != nil && !s.changed.After(d.since) {
+	if d := p.down[s.server]; d != nil && !s.changed.After(d.since) {
 		if start.Before(d.until) {
 			p.mu.Unlock()
 			return errPaused
@@ -112,9 +128,9 @@ func (s *signer) do(ctx context.Context, method, path string, body, out any) err
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if down {
-		p.down[s.key] = &pause{since: start, until: p.gate.Now().Add(downPause)}
-	} else if d := p.down[s.key]; d != nil && !start.Before(d.since) {
-		delete(p.down, s.key)
+		p.down[s.server] = &pause{since: start, until: p.gate.Now().Add(downPause)}
+	} else if d := p.down[s.server]; d != nil && !start.Before(d.since) {
+		delete(p.down, s.server)
 	}
 	return err
 }

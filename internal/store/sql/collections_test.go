@@ -115,6 +115,12 @@ func checkCollections(t *testing.T, s testStore) {
 		t.Errorf("delivered: %+v", c)
 	}
 
+	// Removing a destination deletes its deliveries, but what was delivered there stays collected.
+	must(s.DeleteDestination(ctx, d.ID))
+	if c := of(delivered); c.UncollectedSince != nil || c.CollectedAt == nil || !c.CollectedAt.Equal(later) {
+		t.Errorf("after the destination was removed: %+v", c)
+	}
+
 	// Another tenant sees and changes nothing.
 	other := &domain.Tenant{Name: "collections"}
 	must(all.CreateTenant(ctx, other))

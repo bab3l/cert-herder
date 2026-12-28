@@ -119,8 +119,8 @@ const (
 // ExportRootKey returns the root that signed a, with its key, as a PKCS#12 file. That works only once. record
 // is called before.
 func (s *Service) ExportRootKey(ctx context.Context, store port.TenantStore, a *domain.Authority, password string, record func() error) ([]byte, error) {
-	if n := utf8.RuneCountInString(password); n < minExportPassword || n > 128 || !utf8.ValidString(password) {
-		return nil, invalidf("password must have %d to 128 characters", minExportPassword)
+	if n := utf8.RuneCountInString(password); n < minExportPassword || n > 128 || !domain.PFXPassword(password) {
+		return nil, invalidf("password must have %d to 128 ASCII characters", minExportPassword)
 	}
 	root, err := s.rootOf(ctx, store, a)
 	if err != nil {

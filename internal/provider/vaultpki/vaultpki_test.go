@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -40,9 +41,11 @@ type fakeVault struct {
 	root, ca *certtest.Cert
 	logins   int
 	requests []string
-	bodies   []map[string]any
-	refuse   bool // logins
-	hang     bool // closes every connection
+	// cas, if set, is the chain in the answer to a request to sign.
+	cas    []*certtest.Cert
+	bodies []map[string]any
+	refuse bool // logins
+	hang   bool // closes every connection
 	// answer, if set, replaces the answer to a request below the mount.
 	answer map[string]reply
 	// leaf changes the signed certificate.
@@ -52,6 +55,7 @@ type fakeVault struct {
 type reply struct {
 	status int
 	body   any
+	page   string // sent as it is, in place of body
 }
 
 func newFakeVault(t *testing.T) *fakeVault {
@@ -102,6 +106,9 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(http.StatusOK, map[string]any{"auth": map[string]any{"client_token": "the-token", "lease_duration": 3600}})
 	case path == "sys/internal/ui/mounts":
 		data(map[string]any{})
+	case f.answer[path].page != "":
+		w.WriteHeader(f.answer[path].status)
+		_, _ = io.WriteString(w, f.answer[path].page)
 	case f.answer[path].status != 0:
 		send(f.answer[path].status, f.answer[path].body)
 	case path == "pki/sign/web":
@@ -144,10 +151,14 @@ func (f *fakeVault) sign(body map[string]any) map[string]any {
 			f.leaf(c)
 		}
 	}), certtest.WithKey(&publicOnly{csr.PublicKey}))
-	return map[string]any{
-		"certificate": string(leaf.PEM()), "issuing_ca": string(f.ca.PEM()),
-		"ca_chain": []string{string(f.ca.PEM()), string(f.root.PEM())},
+	cas := []string{string(f.ca.PEM()), string(f.root.PEM())}
+	if f.cas != nil {
+		cas = nil
+		for _, c := range f.cas {
+			cas = append(cas, string(c.PEM()))
+		}
 	}
+	return map[string]any{"certificate": string(leaf.PEM()), "issuing_ca": string(f.ca.PEM()), "ca_chain": cas}
 }
 
 // publicOnly lets certtest certify a public key.
@@ -161,6 +172,7 @@ func (p *publicOnly) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) 
 
 type fixture struct {
 	t        *testing.T
+	all      *sqlstore.Store
 	store    port.TenantStore
 	vault    *fakeVault
 	provider *Provider
@@ -177,7 +189,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	sqltest.Migrate(t, db, sqlstore.Migrate)
-	f := &fixture{t: t, store: sqlstore.New(db, "sqlite").Tenant(domain.DefaultTenant), vault: newFakeVault(t), now: time.Now()}
+	all := sqlstore.New(db, "sqlite")
+	f := &fixture{t: t, all: all, store: all.Tenant(domain.DefaultTenant), vault: newFakeVault(t), now: time.Now()}
 	f.provider = New(f.clock, nil, true)
 	f.issuer = &domain.Issuer{Name: "pki", Type: domain.IssuerVaultPKI, Secrets: domain.Secrets{domain.SecretVaultSecretID: secretID}}
 	if err := f.issuer.ValidateVaultPKI(domain.VaultPKIConfig{
@@ -281,7 +294,7 @@ func TestSignRejectsBadRequests(t *testing.T) {
 
 func TestSignRefusals(t *testing.T) {
 	vaultSays := func(status int, message string) reply {
-		return reply{status, map[string]any{"errors": []string{message}}}
+		return reply{status: status, body: map[string]any{"errors": []string{message}}}
 	}
 	f := newFixture(t)
 	for _, c := range []struct {
@@ -424,7 +437,7 @@ func TestTrustBundle(t *testing.T) {
 	f := newFixture(t)
 	second := certtest.CA(t, nil, "second root")
 	expired := certtest.CA(t, nil, "expired", certtest.Valid(-10, -1))
-	ok := func(v any) reply { return reply{200, map[string]any{"data": v}} }
+	ok := func(v any) reply { return reply{status: 200, body: map[string]any{"data": v}} }
 	f.vault.answer = map[string]reply{
 		"pki/cert/ca_chain":      ok(map[string]any{"certificate": string(f.vault.ca.PEM()), "ca_chain": string(f.vault.ca.PEM())}),
 		"pki/issuers":            ok(map[string]any{"keys": []string{"a", "b"}}),
@@ -457,7 +470,7 @@ func TestTrustBundle(t *testing.T) {
 
 	// Without the list, the default issuer's chain, and its certificate for the root.
 	f.vault.set(func() {
-		f.vault.answer["pki/issuers"] = reply{403, map[string]any{"errors": []string{"permission denied"}}}
+		f.vault.answer["pki/issuers"] = reply{status: 403, body: map[string]any{"errors": []string{"permission denied"}}}
 	})
 	want(f.vault.root, f.vault.ca)
 }
@@ -474,7 +487,7 @@ func TestRevoke(t *testing.T) {
 		t.Errorf("sent %v", got)
 	}
 	f.vault.set(func() {
-		f.vault.answer["pki/revoke"] = reply{403, map[string]any{"errors": []string{"permission denied"}}}
+		f.vault.answer["pki/revoke"] = reply{status: 403, body: map[string]any{"errors": []string{"permission denied"}}}
 	})
 	err := f.signer().Revoke(t.Context(), leaf.PEM(), domain.RevokedUnspecified)
 	var invalid domain.InvalidError
@@ -494,5 +507,115 @@ func TestIdleClientsAreDropped(t *testing.T) {
 	}
 	if len(f.provider.clients) != 1 {
 		t.Errorf("%d clients", len(f.provider.clients))
+	}
+}
+
+// Issuers at one server share what is known about it, but tenants do not.
+func TestPauseIsPerTenantAndServer(t *testing.T) {
+	f := newFixture(t)
+	other := *f.issuer
+	other.ID, other.Name = uuid.Nil, "second"
+	if err := f.store.CreateIssuer(t.Context(), &other); err != nil {
+		t.Fatal(err)
+	}
+	f.vault.set(func() { f.vault.hang = true })
+	if _, err := f.signer().Sign(t.Context(), request(t, "a.test")); err == nil {
+		t.Fatal("no answer")
+	}
+	other.UpdatedAt = f.clock().Add(-time.Hour) // not changed since
+	s, err := f.provider.Signer(t.Context(), f.store, &other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Sign(t.Context(), request(t, "a.test")); !errors.Is(err, errPaused) {
+		t.Errorf("another issuer at the same server: %v", err)
+	}
+	theirs := f.all.Tenant(f.tenant(t))
+	their := *f.issuer
+	their.ID = uuid.Nil
+	if err := theirs.CreateIssuer(t.Context(), &their); err != nil {
+		t.Fatal(err)
+	}
+	their.UpdatedAt = other.UpdatedAt
+	if s, err = f.provider.Signer(t.Context(), theirs, &their); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Sign(t.Context(), request(t, "a.test")); errors.Is(err, errPaused) {
+		t.Errorf("another tenant: %v", err)
+	}
+}
+
+func (f *fixture) tenant(t *testing.T) domain.TenantID {
+	t.Helper()
+	tenant := &domain.Tenant{Name: "other"}
+	if err := f.all.CreateTenant(t.Context(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	return tenant.ID
+}
+
+func TestChainMustHaveSigned(t *testing.T) {
+	f := newFixture(t)
+	stranger := certtest.CA(t, nil, "stranger")
+	between := certtest.CA(t, stranger, "not ours")
+	answer := func(cas ...*certtest.Cert) {
+		f.vault.set(func() { f.vault.cas = cas })
+	}
+	for name, cas := range map[string][]*certtest.Cert{
+		"unrelated":           {stranger},
+		"unrelated after":     {f.vault.ca, between},
+		"unrelated root":      {f.vault.ca, stranger},
+		"the wrong way round": {f.vault.root, f.vault.ca},
+	} {
+		answer(cas...)
+		_, err := f.signer().Sign(t.Context(), request(t, "a.test"))
+		var invalid domain.InvalidError
+		if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "did not sign") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	// A CA that two roots have signed has both certificates in the chain.
+	root2 := certtest.CA(t, nil, "second root")
+	cross := certtest.CA(t, root2, "issuing", certtest.WithKey(f.vault.ca.Key))
+	answer(f.vault.ca, f.vault.root, cross, root2)
+	got, err := f.signer().Sign(t.Context(), request(t, "a.test"))
+	if err != nil || string(got.ChainPEM) != string(f.vault.ca.PEM())+string(cross.PEM()) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Go says nothing about names of kinds that it does not know, such as a Windows user principal name.
+func TestSignRefusesOtherNames(t *testing.T) {
+	f := newFixture(t)
+	names := []asn1.RawValue{
+		{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte("a.test")},
+		{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: []byte{6, 1, 42, 160, 2, 5, 0}},
+	}
+	value, err := asn1.Marshal(names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.vault.set(func() {
+		f.vault.leaf = func(c *x509.Certificate) {
+			c.DNSNames = nil
+			c.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 17}, Value: value}}
+		}
+	})
+	got, err := f.signer().Sign(t.Context(), request(t, "a.test"))
+	if err == nil || !strings.Contains(err.Error(), "other names") {
+		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+// A proxy or firewall in front of Vault can answer for it, and that may pass.
+func TestPageFromSomethingElseIsNotPermanent(t *testing.T) {
+	f := newFixture(t)
+	for _, status := range []int{403, 404} {
+		f.vault.set(func() { f.vault.answer["pki/sign/web"] = reply{status: status, page: "<html>Forbidden</html>"} })
+		_, err := f.signer().Sign(t.Context(), request(t, "a.test"))
+		var invalid domain.InvalidError
+		if err == nil || errors.As(err, &invalid) || !strings.Contains(err.Error(), "not from Vault") {
+			t.Errorf("%d: got %v", status, err)
+		}
 	}
 }

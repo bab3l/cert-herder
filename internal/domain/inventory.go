@@ -61,6 +61,8 @@ type Profile struct {
 	Revision     int64 // see Certificate.Revision
 }
 
+const minProfileLifetime = 60 * 60 // seconds
+
 // Validate normalizes the profile and checks it.
 func (p *Profile) Validate() error {
 	switch p.Usage {
@@ -75,6 +77,10 @@ func (p *Profile) Validate() error {
 	}
 	if err := checkSeconds("lifetime_seconds", p.LifetimeSeconds); err != nil {
 		return err
+	}
+	// Shorter certificates could expire before they are renewed. Older profiles with less still load.
+	if p.LifetimeSeconds != nil && *p.LifetimeSeconds < minProfileLifetime {
+		return invalidf("lifetime_seconds must be at least %d, which is one hour", minProfileLifetime)
 	}
 	if err := checkSeconds("renewal_lead_seconds", p.RenewalLeadSeconds); err != nil {
 		return err

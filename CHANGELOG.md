@@ -14,6 +14,7 @@
 - The API shows when and why a version was revoked, and answers 502 or 503 when a CA fails or cannot be reached
 - Metrics and alerts for CAs that expire and CRLs that are not renewed
 - Imports no longer replace a certificate that was revoked
+- Profiles must ask for a lifetime of at least one hour. Older ones with less keep working until they are changed
 - Fix: an IP address with a zone, such as `fe80::1%eth0`, was accepted as a name
 - Fix: Vault could lock a role out if wrong secrets for it were tried while a login with the right one was answered
   slowly

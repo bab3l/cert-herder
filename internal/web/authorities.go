@@ -593,7 +593,7 @@ func exportQuestion(l *caList, a authority) (confirmation, error) {
 			"Keep the file and the password apart and offline. Check that you can open the file, and then delete the key here. " +
 				"The export is recorded in the audit log with your name.",
 		},
-		Fields: passwordFields(maxRootPassword, "12 to 128 characters. It is all that protects the key in the file, and it is not stored."),
+		Fields: passwordFields(maxRootPassword, "12 to 128 ASCII characters (no accented letters). It is all that protects the key in the file, and it is not stored."),
 		Tick:   "I will keep the file and the password safe",
 	}, nil
 }

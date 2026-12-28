@@ -26,10 +26,8 @@ func (t *tenantStore) Collections(ctx context.Context, id *uuid.UUID) (map[uuid.
 		var p reader
 		certificate := p.id(r.CertificateID)
 		c := domain.Collection{CollectedAt: fromNullMillis(r.KeyReadAt)}
-		if r.DeliveredAt > 0 {
-			if at := fromMillis(r.DeliveredAt); c.CollectedAt == nil || at.After(*c.CollectedAt) {
-				c.CollectedAt = &at
-			}
+		if at := fromNullMillis(r.DeliveredAt); at != nil && (c.CollectedAt == nil || at.After(*c.CollectedAt)) {
+			c.CollectedAt = at
 		}
 		if r.UncollectedSince != "" {
 			since, expires := p.time(r.UncollectedSince), p.time(r.CollectedNotAfter)

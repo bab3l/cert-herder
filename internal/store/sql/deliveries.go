@@ -41,6 +41,11 @@ func (t *tenantStore) SaveDelivery(ctx context.Context, d *domain.Delivery) erro
 		}); err != nil {
 			return writeError(err)
 		}
+		if d.DeliveredAt != nil {
+			if err := q.SetVersionDelivered(ctx, sqlcgen.SetVersionDeliveredParams{DeliveredAt: nullMillis(d.DeliveredAt), TenantID: t.tenant, ID: version}); err != nil {
+				return err
+			}
+		}
 		if err := q.SupersedeDeliveries(ctx, sqlcgen.SupersedeDeliveriesParams{
 			UpdatedAt: now, TenantID: t.tenant, DestinationID: destination, CertificateID: certificate,
 		}); err != nil {

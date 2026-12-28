@@ -33,6 +33,8 @@ type Error struct {
 	Path   string
 	// Messages come from the server, with credentials removed.
 	Messages []string
+	// FromVault says that the body had Vault's form, so it is not the page of a proxy.
+	FromVault bool
 	// raw is only for Has: removing a short credential can garble a message.
 	raw []string
 }

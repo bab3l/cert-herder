@@ -427,7 +427,11 @@ A certificate with this issuer in `issuer_id` is issued and renewed like any oth
 - The names are those of the certificate. Of the certificate request only the public key counts.
 - The lifetime is `lifetime_seconds` of the profile, or the role's `ttl` without one. Above the role's `max_ttl`
   Vault **shortens it without an error**; cert-herder stores the shorter certificate and logs a warning. A
-  lifetime that ends after the CA certificate does is refused.
+  lifetime that ends after the CA certificate does is refused. A lifetime in a profile is at least one hour. A role
+  with a fixed `not_after` takes no lifetime, so it needs a profile without one.
+- A certificate that lasts longer than the profile asks for, beyond ten minutes, is refused: check the clocks.
+- Each certificate of the returned chain must have signed the one before it, and the names must all be DNS names or
+  IP addresses.
 - cert-herder stores the certificate and the intermediate CAs, without the root.
 - The trust bundle has the CA certificates of every issuer in the mount that has not expired, roots first.
 - Revoking puts the serial number on the mount's revocation list. Vault records no reason, and its revocation
@@ -447,8 +451,8 @@ sealed or busy, and 502 (`ca_failed`) if it refused the login or failed. The log
 A request that times out may still have been carried out. Vault then holds a certificate that nobody received.
 It stays valid until it expires.
 
-A server that does not answer is left alone for 30 seconds at a time, so that its certificates do not keep
-others waiting. Changing the issuer ends the wait.
+A server that does not answer is left alone for 30 seconds at a time, by all issuers of the tenant that use it,
+so that their certificates do not keep others waiting. Changing the issuer ends the wait.
 
 Logins to a role are counted as described under [When cert-herder delivers](#when-cert-herder-delivers), for
 issuers and destinations together.
@@ -463,6 +467,10 @@ issuers and destinations together.
 | `does not allow this kind of key` | Set `key_type=any` on the role |
 | `set require_cn=false` | No name of the certificate fits in a common name |
 | `the Vault policy does not allow update on` | Add the path to the policy |
+| `has a fixed not_after` | Remove `not_after` from the role, or `lifetime_seconds` from the profile |
+| `longer than the ... that the profile asks for` | Check the clocks of Vault and cert-herder |
+| `did not sign the one before it` | The chain of the mount's default issuer is wrong |
+| `the answer is not from Vault` | A proxy or firewall answered; cert-herder keeps trying |
 | `ends after the CA certificate does` | Shorten `lifetime_seconds` or the role's `ttl`, or renew the CA |
 | `Vault does not know the certificate` | The role had `no_store=true`, or the certificate was tidied away |
 | `vault login failed` | As under [Problems](#problems) |
