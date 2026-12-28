@@ -25,6 +25,10 @@ const (
 	CredentialsManage
 	// AuditRead covers the audit log, which names everyone who did something.
 	AuditRead
+	// CAManage covers the CAs of built-in issuers and their keys.
+	CAManage
+	// CSRSign is for having a CSR signed. CAs sign only for the certificate's own names.
+	CSRSign
 	// TenantsManage applies only in the default tenant.
 	TenantsManage
 )
@@ -34,10 +38,11 @@ const (
 var granted = map[domain.Role][]Permission{
 	domain.RoleAdmin: {
 		CertificatesRead, PrivateKeysRead, CertificatesWrite, InventoryRead, InventoryWrite, CredentialsManage, AuditRead, TenantsManage,
+		CAManage, CSRSign,
 	},
-	domain.RoleOperator: {CertificatesRead, CertificatesWrite, InventoryRead},
+	domain.RoleOperator: {CertificatesRead, CertificatesWrite, InventoryRead, CSRSign},
 	domain.RoleViewer:   {CertificatesRead, InventoryRead},
-	domain.RoleConsumer: {CertificatesRead, PrivateKeysRead},
+	domain.RoleConsumer: {CertificatesRead, PrivateKeysRead, CSRSign},
 }
 
 // Authorize returns the caller if it has the permission.

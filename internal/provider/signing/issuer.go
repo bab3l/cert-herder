@@ -28,17 +28,11 @@ var _ port.Issuer = (*Issuer)(nil)
 
 // Issue obtains a certificate with a new private key, unless i.Key is set.
 func (i *Issuer) Issue(ctx context.Context, cert *domain.Certificate) (*port.IssuedCertificate, error) {
-	// Older versions accepted names in Unicode, which certificates cannot contain.
-	names := make([]string, len(cert.Domains))
-	for i, n := range cert.Domains {
-		ascii, err := idna.ToASCII(n)
-		if err != nil {
-			return nil, domain.InvalidError(fmt.Sprintf("%q is not a host name", n))
-		}
-		names[i] = ascii
+	names, err := Names(cert)
+	if err != nil {
+		return nil, err
 	}
 	var csr []byte
-	var err error
 	key := i.Key
 	if key == nil {
 		csr, key, err = crypto.GenerateCSR(&domain.Certificate{Domains: names}, i.KeyType)
@@ -58,4 +52,18 @@ func (i *Issuer) Issue(ctx context.Context, cert *domain.Certificate) (*port.Iss
 // RenewReplacing is Issue, as these CAs do not need to know what is replaced.
 func (i *Issuer) RenewReplacing(ctx context.Context, cert *domain.Certificate, _ []byte) (*port.IssuedCertificate, error) {
 	return i.Issue(ctx, cert)
+}
+
+// Names returns the certificate's names as they are written in certificates.
+func Names(cert *domain.Certificate) ([]string, error) {
+	// Older versions accepted names in Unicode, which certificates cannot contain.
+	names := make([]string, len(cert.Domains))
+	for i, n := range cert.Domains {
+		ascii, err := idna.ToASCII(n)
+		if err != nil {
+			return nil, domain.InvalidError(fmt.Sprintf("%q is not a host name", n))
+		}
+		names[i] = ascii
+	}
+	return names, nil
 }

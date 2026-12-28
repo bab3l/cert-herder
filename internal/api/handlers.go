@@ -17,6 +17,7 @@ import (
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
 	"github.com/cert-herder/cert-herder/internal/audit"
+	"github.com/cert-herder/cert-herder/internal/ca"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
@@ -40,6 +41,7 @@ type Handlers struct {
 	DevMode bool
 	// Import stores certificates that were not issued here.
 	Import *importer.Service
+	CA     *ca.Service
 }
 
 // call is one authorized request. All data access goes through store, which is limited to the
@@ -103,6 +105,7 @@ func (h *Handlers) Routes() chi.Router {
 	routes = append(routes, zones.routes(h, "/dns-zones")...)
 	routes = append(routes, destinations.routes(h, "/destinations")...)
 	routes = append(routes, h.tenantZoneRoutes()...)
+	routes = append(routes, h.caRoutes()...)
 
 	r := chi.NewRouter()
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { apierr.Write(w, apierr.ErrNotFound) })
@@ -151,7 +154,8 @@ func toAPIError(r *http.Request, err error) *apierr.Error {
 		return apierr.New(http.StatusConflict, "in_use", err.Error())
 	case errors.Is(err, port.ErrJobRunning), errors.Is(err, acmesvc.ErrInProgress):
 		return apierr.New(http.StatusConflict, "in_progress", err.Error())
-	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver):
+	case errors.Is(err, acmesvc.ErrNotACME), errors.Is(err, manual.ErrNotManual), errors.Is(err, delivery.ErrNothingToDeliver),
+		errors.Is(err, port.ErrNotSupported):
 		return apierr.New(http.StatusBadRequest, "invalid", err.Error())
 	}
 	slog.ErrorContext(r.Context(), "API request failed", "method", r.Method, "path", r.URL.Path, "error", err)

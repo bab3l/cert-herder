@@ -31,6 +31,7 @@ type Source interface {
 	CountDueJobs(ctx context.Context, now time.Time) ([]domain.DueJobs, error)
 	CountByExpiry(ctx context.Context, now time.Time) ([]domain.ExpiryCount, error)
 	CountUncollected(ctx context.Context) (domain.UncollectedCount, error)
+	CountAuthorities(ctx context.Context) ([]domain.AuthorityCount, error)
 }
 
 // queued are the kinds of jobs that exist, so that each always has a value.
@@ -47,6 +48,7 @@ type snapshot struct {
 	deliveries   []domain.DeliveryCount
 	expiry       []domain.ExpiryCount
 	uncollected  domain.UncollectedCount
+	authorities  []domain.AuthorityCount
 }
 
 type reader struct {
@@ -131,6 +133,9 @@ func (r *reader) load(ctx context.Context) (*snapshot, error) {
 	if s.uncollected, err = r.source.CountUncollected(ctx); err != nil {
 		return nil, err
 	}
+	if s.authorities, err = r.source.CountAuthorities(ctx); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -167,6 +172,10 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 
 	uncollected := gauge("cert_herder.certificates_uncollected", "Certificates whose current version nobody has collected, although an older one was.")
 	remaining := seconds("cert_herder.uncollected.min_remaining", "Time until the first collected version of an uncollected certificate expires; negative once it has.")
+
+	caExpiry := seconds("cert_herder.ca.expiry.timestamp", "When a CA of a built-in issuer expires, as Unix time.")
+	caIssued := gauge("cert_herder.ca.certificates_signed", "Certificates that a CA of a built-in issuer has signed, including those that expired.")
+	crlExpiry := seconds("cert_herder.ca.crl_expiry.timestamp", "When the latest CRL of a CA expires, as Unix time. It is renewed days before.")
 
 	registration, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		s, err := r.read(ctx)
@@ -218,6 +227,18 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 		o.ObserveInt64(uncollected, s.uncollected.Total)
 		if s.uncollected.Total > 0 {
 			o.ObserveFloat64(remaining, s.uncollected.FirstExpiry.Sub(s.at).Seconds())
+		}
+		for _, a := range s.authorities {
+			role := "issuing"
+			if a.Root {
+				role = "root"
+			}
+			labels := set(attribute.String("authority_id", a.ID.String()), attribute.String("role", role), attribute.String("state", string(a.State)))
+			o.ObserveFloat64(caExpiry, float64(a.NotAfter.Unix()), labels)
+			o.ObserveInt64(caIssued, a.Issued, labels)
+			if a.CRLNextUpdate != nil && a.NotAfter.After(s.at) {
+				o.ObserveFloat64(crlExpiry, float64(a.CRLNextUpdate.Unix()), labels)
+			}
 		}
 		for _, d := range s.deliveries {
 			state := string(d.State)

@@ -24,6 +24,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/audit"
 	"github.com/cert-herder/cert-herder/internal/clock"
+	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/renewal"
 	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
@@ -34,7 +35,7 @@ import (
 // roles says who may use each route: a(dmin), o(perator), v(iewer), c(onsumer). "-" marks public
 // routes and "web" those for people who log in. A route missing here fails the tests below.
 var roles = map[string]string{
-	"GET /health": "-", "* /metrics": "-", "GET /.well-known/acme-challenge/{token}": "-",
+	"GET /health": "-", "* /metrics": "-", "GET /.well-known/acme-challenge/{token}": "-", "GET /crl/{name}": "-",
 	"GET /web/login": "-", "POST /web/login": "-", "POST /web/logout": "-",
 
 	// Which roles may use these is tested in internal/web.
@@ -79,6 +80,14 @@ var roles = map[string]string{
 	"GET /api/v1/profiles/{id}": "aov", "PATCH /api/v1/profiles/{id}": "a", "DELETE /api/v1/profiles/{id}": "a",
 	"GET /api/v1/issuers": "aov", "POST /api/v1/issuers": "a",
 	"GET /api/v1/issuers/{id}": "aov", "PATCH /api/v1/issuers/{id}": "a", "DELETE /api/v1/issuers/{id}": "a",
+	"GET /api/v1/issuers/{id}/authorities": "aov", "POST /api/v1/issuers/{id}/authorities": "a",
+	"GET /api/v1/issuers/{id}/authorities/{authority_id}": "aov", "DELETE /api/v1/issuers/{id}/authorities/{authority_id}": "a",
+	"POST /api/v1/issuers/{id}/authorities/{authority_id}/certificate": "a", "POST /api/v1/issuers/{id}/authorities/{authority_id}/activate": "a",
+	"POST /api/v1/issuers/{id}/authorities/{authority_id}/revoke": "a", "POST /api/v1/issuers/{id}/authorities/{authority_id}/root-key": "a",
+	"DELETE /api/v1/issuers/{id}/authorities/{authority_id}/root-key": "a",
+	"GET /api/v1/issuers/{id}/trust-bundle":                           "aovc", "GET /api/v1/issuers/{id}/issued": "aov",
+	"POST /api/v1/issuers/{id}/revoke": "ao", "POST /api/v1/issuers/{id}/renew-certificates": "ao",
+	"POST /api/v1/certificates/{id}/versions/{version_id}/revoke": "ao", "POST /api/v1/certificates/{id}/sign-csr": "aoc",
 	"GET /api/v1/dns-zones": "aov", "POST /api/v1/dns-zones": "a",
 	"GET /api/v1/dns-zones/{id}": "aov", "PATCH /api/v1/dns-zones/{id}": "a", "DELETE /api/v1/dns-zones/{id}": "a",
 	"GET /api/v1/destinations": "aov", "POST /api/v1/destinations": "a",
@@ -116,7 +125,9 @@ type accessFixture struct {
 func newAccessFixture(t *testing.T) *accessFixture {
 	cfg, st, cleanup := testAppDeps(t)
 	t.Cleanup(cleanup)
-	return &accessFixture{t, st, newRouter(cfg, checkOnce{st, map[string]*domain.Principal{}}, &audit.Logger{Repo: st}, &acmesvc.Service{Store: st}, delivery.New(st, nil, clock.Real{}, true), renewal.NewPolicy(cfg.ACME))}
+	issuers := newIssuers(cfg.ACME, st)
+	issuers.signers[domain.IssuerBuiltin] = newCA(cfg, st).Signer
+	return &accessFixture{t, st, newRouter(cfg, checkOnce{st, map[string]*domain.Principal{}}, &audit.Logger{Repo: st}, &acmesvc.Service{Store: st, Signer: issuers.signer}, delivery.New(st, nil, clock.Real{}, true), renewal.NewPolicy(cfg.ACME))}
 }
 
 // routes returns every route of the running program, and fails on one that is not in the table.
@@ -224,12 +235,21 @@ type objects struct {
 
 func (o objects) fill(route string) string {
 	method, path, _ := strings.Cut(route, " ")
+	if rest, ok := strings.CutPrefix(path, "/api/v1/issuers/{id}/"); ok {
+		path = "/api/v1/issuers/" + o.ids["builtin"] + "/" + rest
+	}
+	if strings.HasSuffix(path, "{version_id}/revoke") {
+		path = strings.Replace(path, "{version_id}", o.ids["internal-version"], 1)
+	}
+	if strings.HasSuffix(path, "/sign-csr") || strings.HasSuffix(path, "/revoke") {
+		path = strings.Replace(path, "/certificates/{id}", "/certificates/"+o.ids["internal"], 1)
+	}
 	for prefix, id := range o.ids {
 		if strings.HasPrefix(path, prefix+"/{id}") {
 			path = strings.Replace(path, "{id}", id, 1)
 		}
 	}
-	return method + " " + strings.NewReplacer("{version_id}", o.ids["version"], "{zone_id}", o.ids["/api/v1/dns-zones"]).Replace(path)
+	return method + " " + strings.NewReplacer("{version_id}", o.ids["version"], "{zone_id}", o.ids["/api/v1/dns-zones"], "{authority_id}", o.ids["authority"]).Replace(path)
 }
 
 // populate creates one of everything in a tenant, the certificate belonging to the consumer.
@@ -244,16 +264,20 @@ func (f *accessFixture) populate(tenant domain.TenantID, name string) objects {
 	}
 	profile := add("/profiles", `{"name":"`+name+`","usage":"server","key_type":"ec256","name_patterns":["**"]}`)
 	issuer := add("/issuers", `{"name":"`+name+`","type":"acme","config":{"directory_url":"https://ca.test/dir"}}`)
+	o.ids["builtin"] = f.create(o.key, "/issuers", `{"name":"`+name+`-ca","type":"builtin","config":{}}`)
+	o.ids["authority"] = f.create(o.key, "/issuers/"+o.ids["builtin"]+"/authorities", `{"method":"generate","subject":{"common_name":"`+name+`"},"activate":true}`)
 	zone := `{"provider":"route53","domain":"` + name + `.test","hosted_zone_id":"Z1"}`
 	o.bodies["/api/v1/dns-zones"] = zone
 	o.ids["/api/v1/dns-zones"] = f.create(f.key(domain.DefaultTenant, domain.RoleAdmin, nil), "/tenants/"+string(tenant)+"/dns-zones", zone)
 	dest := add("/destinations", `{"name":"`+name+`","type":"vault_kv","config":{"address":"https://vault.test","mount":"kv",`+
 		`"path_template":"{name}","auth":{"method":"token"}},"secrets":{"token":"t"}}`)
-	consumer := add("/consumers", `{"name":"`+name+`","name_patterns":["**"],"profile_ids":["`+profile+`"],"issuer_ids":["`+issuer+`"]}`)
+	consumer := add("/consumers", `{"name":"`+name+`","name_patterns":["**"],"profile_ids":["`+profile+`"],"issuer_ids":["`+issuer+`","`+o.ids["builtin"]+`"]}`)
 	add("/credentials", `{"name":"`+name+`","role":"consumer","consumer_id":"`+consumer+`","expires_at":"2099-01-01T00:00:00Z"}`)
 	cert := add("/certificates", `{"name":"`+name+`","provider_kind":"acme","acme_provider":"letsencrypt","domains":["a.test"],"consumer_id":"`+consumer+
 		`","profile_id":"`+profile+`","destination_ids":["`+dest+`"]}`)
 
+	o.ids["internal"] = f.create(o.key, "/certificates", `{"name":"`+name+`-internal","issuer_id":"`+o.ids["builtin"]+`","domains":["a.test"],"consumer_id":"`+consumer+`"}`)
+	o.ids["internal-version"] = f.create(o.key, "/certificates/"+o.ids["internal"]+"/sign-csr", csrBody(f.t))
 	o.bodies["/api/v1/certificates/import"] = `{"files":[{"name":"a","content":""}],"consumer_id":"` + consumer + `"}`
 
 	certID, now := uuid.MustParse(cert), time.Now()
@@ -289,7 +313,10 @@ func bodyFor(route string) string {
 	if strings.HasPrefix(route, "PATCH ") || strings.HasPrefix(route, "POST /api/v1/tenants") {
 		return "{}"
 	}
-	if strings.HasSuffix(route, "/pfx") {
+	if strings.HasSuffix(route, "/revoke") && !strings.Contains(route, "/credentials/") {
+		return `{"reason":"superseded"}`
+	}
+	if strings.HasSuffix(route, "/pfx") || strings.HasSuffix(route, "/root-key") && strings.HasPrefix(route, "POST") {
 		return `{"password":"a long enough password"}`
 	}
 	return ""
@@ -301,6 +328,13 @@ func TestAccess_tenantsAreIsolated(t *testing.T) {
 	f := newAccessFixture(t)
 	a := f.populate(f.tenant("a"), "a")
 	b := f.key(f.tenant("b"), domain.RoleAdmin, nil)
+	csr := csrBody(t)
+	body := func(route string) string {
+		if strings.HasSuffix(route, "/sign-csr") {
+			return csr
+		}
+		return bodyFor(route)
+	}
 	home, forms := f.key(domain.DefaultTenant, domain.RoleAdmin, nil), webForms(t)
 	leaks := func(route, body string) {
 		t.Helper()
@@ -323,7 +357,7 @@ func TestAccess_tenantsAreIsolated(t *testing.T) {
 				t.Errorf("%s: the test has no object for this route", route)
 				continue
 			}
-			if w := f.do(b, filled, bodyFor(route)); w.Code != http.StatusNotFound {
+			if w := f.do(b, filled, body(route)); w.Code != http.StatusNotFound {
 				t.Errorf("%s: status %d: %s", route, w.Code, w.Body)
 			}
 		case strings.HasPrefix(route, "GET "):
@@ -403,10 +437,24 @@ func TestAccess_tenantsAreIsolated(t *testing.T) {
 		if !strings.Contains(route, "{") || !strings.Contains(roles[route], "a") || strings.Contains(route, "/tenants/") {
 			continue
 		}
-		if w := f.do(a.key, a.fill(route), bodyFor(route)); w.Code == http.StatusNotFound || w.Code >= 500 {
+		if w := f.do(a.key, a.fill(route), body(route)); w.Code == http.StatusNotFound || w.Code >= 500 {
 			t.Errorf("owner, %s: status %d: %s", route, w.Code, w.Body)
 		}
 	}
+}
+
+// csrBody has a CSR for a new key and a name that no certificate here has.
+func csrBody(t *testing.T) string {
+	t.Helper()
+	csr, _, err := crypto.GenerateCSR(&domain.Certificate{Domains: []string{"ignored.test"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]string{"csr": string(csr)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func btoi(b bool) byte {
@@ -430,7 +478,7 @@ func TestAccess_roles(t *testing.T) {
 		if !strings.Contains(route, "/api/") {
 			continue
 		}
-		filled := strings.NewReplacer("{id}", uuid.NewString(), "{version_id}", uuid.NewString(), "{zone_id}", uuid.NewString()).Replace(route)
+		filled := strings.NewReplacer("{id}", uuid.NewString(), "{version_id}", uuid.NewString(), "{zone_id}", uuid.NewString(), "{authority_id}", uuid.NewString()).Replace(route)
 		if w := f.do("", filled, ""); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s without a key: %d", route, w.Code)
 		}
@@ -453,10 +501,14 @@ func TestAccess_consumerSeesOnlyItsCertificates(t *testing.T) {
 		if !strings.Contains(roles[route], "c") || !strings.Contains(route, "{") {
 			continue
 		}
-		if w := f.do(key, own.fill(route), bodyFor(route)); w.Code != http.StatusOK {
+		body, want := bodyFor(route), http.StatusOK
+		if strings.HasSuffix(route, "/sign-csr") {
+			body, want = csrBody(t), http.StatusCreated
+		}
+		if w := f.do(key, own.fill(route), body); w.Code != want {
 			t.Errorf("own, %s: status %d: %s", route, w.Code, w.Body)
 		}
-		if w := f.do(key, other.fill(route), bodyFor(route)); w.Code != http.StatusNotFound {
+		if w := f.do(key, other.fill(route), body); w.Code != http.StatusNotFound {
 			t.Errorf("other's, %s: status %d: %s", route, w.Code, w.Body)
 		}
 	}

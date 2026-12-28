@@ -74,3 +74,27 @@ func PublicKeyHash(pub crypto.PublicKey) (string, error) {
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:]), nil
 }
+
+// SameCertificateKey reports whether two PEM certificates are for the same key.
+func SameCertificateKey(a, b []byte) bool {
+	k := certificateKey(a)
+	return k != nil && CertificateHasKey(b, k)
+}
+
+// CertificateHasKey reports whether the PEM certificate is for the public key.
+func CertificateHasKey(certPEM []byte, pub crypto.PublicKey) bool {
+	k := certificateKey(certPEM)
+	return k != nil && SameKey(k, pub)
+}
+
+func certificateKey(certPEM []byte) crypto.PublicKey {
+	b, _ := pem.Decode(certPEM)
+	if b == nil {
+		return nil
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		return nil
+	}
+	return c.PublicKey
+}
