@@ -26,6 +26,7 @@ templ signCSRView(v signView) {
 		<h1>{ v.Title }</h1>
 		@problem(v.Error)
 		<p>For a device or program that makes its own private key: it sends a certificate signing request (CSR), and the CA signs it. Only the public key of the request counts; the names and lifetime are those of this certificate and its profile.</p>
+		<p>The key needs at least 2048 bits if it is RSA. With a profile it must also be at least as strong as the profile's type of key: for ECDSA P-256, P-256 or stronger, Ed25519, or RSA with 3072 bits; for P-384, P-384 or P-521, or RSA with 7680 bits.</p>
 		<p>cert-herder does not get the private key, so it cannot renew the result. Send a new request in time.</p>
 		<form class="edit" method="post" action={ templ.SafeURL(v.cert.path() + "/sign-csr") } enctype="multipart/form-data">
 			@pemInput("csr", "Request (CSR)", "PEM text that starts with BEGIN CERTIFICATE REQUEST.", v.get("csr"))

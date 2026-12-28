@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"software.sslmate.com/src/go-pkcs12"
 
+	"github.com/cert-herder/cert-herder/internal/certtest"
 	chcrypto "github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 	"github.com/cert-herder/cert-herder/internal/port"
@@ -177,7 +178,7 @@ func TestCA_offlineRootAndImport(t *testing.T) {
 	s.post(http.StatusSeeOther, add, "method", "csr", "common_name", "Work CA", "country", "de")
 	ca := s.casOf(id)[0]
 	one := add + "/" + ca.ID + "/"
-	s.contains(s.get(page), "Waiting for its certificate", one+"csr", one+"certificate", "never sees its key")
+	s.contains(s.get(page), "Work CA", "Waiting for its certificate", one+"csr", one+"certificate", "never sees its key")
 	s.lacks(s.get(page), one+"activate", one+"revoke", "trust-bundle")
 	w := s.send(httptest.NewRequest(http.MethodGet, one+"csr", nil))
 	if w.Header().Get("Content-Disposition") != `attachment; filename="work-ca.csr"` {
@@ -346,4 +347,19 @@ func TestCA_pages(t *testing.T) {
 			t.Errorf("%s from another site: %d", path, w.Code)
 		}
 	}
+}
+
+func TestRevoke_caUnavailable(t *testing.T) {
+	s := newSite(t)
+	vault := s.vaultIssuer("vault")
+	cert := s.idIn(s.post(http.StatusSeeOther, "/web/certificates", "name", "api", "domains", "a.test", "source", "issuer:"+vault))
+	leaf := certtest.Server(t, certtest.CA(t, nil, "Vault CA"), "a.test")
+	v := &domain.CertificateVersion{
+		CertificateID: uuid.MustParse(cert), NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, LeafPEM: leaf.PEM(), PrivateKeyPEM: leaf.KeyPEM(t),
+		ProviderKind: domain.ProviderKindInternal,
+	}
+	s.must(s.data.InsertCertificateVersion(t.Context(), v))
+	page := s.post(http.StatusServiceUnavailable, "/web/certificates/"+cert+"/versions/"+v.ID.String()+"/revoke", "confirm", "yes", "reason", "superseded").Body.String()
+	s.contains(page, "Vault cannot be reached", `role="alert"`)
+	s.lacks(page, "connection refused", vaultToken)
 }

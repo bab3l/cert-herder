@@ -12,6 +12,7 @@ import (
 
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
 	"github.com/cert-herder/cert-herder/internal/apiauth"
+	"github.com/cert-herder/cert-herder/internal/crypto"
 	"github.com/cert-herder/cert-herder/internal/domain"
 )
 
@@ -46,9 +47,12 @@ type authority struct {
 func (a *authority) pending() bool { return a.State == "pending" }
 func (a *authority) revoked() bool { return a.RevokedAt != nil }
 
-// name is what to call it. A CA that waits for its certificate has no subject yet.
+// name is what to call it. A CA that waits for its certificate has its name in the request only.
 func (a *authority) name() string {
 	if a.Subject == "" {
+		if csr, err := crypto.ParseCSR([]byte(a.CSRPEM)); err == nil && csr.Subject.CommonName != "" {
+			return csr.Subject.CommonName
+		}
 		return "CA requested on " + a.CreatedAt.UTC().Format("2006-01-02")
 	}
 	for part := range strings.SplitSeq(a.Subject, ",") {
@@ -533,7 +537,7 @@ var caActions = map[string]caAction{
 				lost = append(lost, "the key of its root is deleted with it")
 			}
 			if len(lost) > 0 {
-				q.Force = "Delete it anyway: " + strings.Join(lost, "; ")
+				q.Force = "Delete it anyway, and lose what is listed above"
 				for _, s := range lost {
 					q.Text = append(q.Text, "Would be lost: "+s+".")
 				}

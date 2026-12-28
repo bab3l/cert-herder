@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -59,6 +60,9 @@ func newSite(t testing.TB) *site {
 	cas := &ca.Service{Stores: st, CRLs: st, PublicURL: "https://certs.test", Clock: clock.Real{}}
 	// The built-in CA is real; other internal issuers would need their server.
 	signer := func(ctx context.Context, store port.TenantStore, i *domain.Issuer) (port.Signer, error) {
+		if i.Type != domain.IssuerBuiltin {
+			return brokenCA{}, nil
+		}
 		return cas.Signer(ctx, store, i)
 	}
 	a := &api.Handlers{
@@ -306,4 +310,11 @@ func many(n int) []string {
 		out[i] = fmt.Sprintf("host-%05d.example.com", i)
 	}
 	return out
+}
+
+// brokenCA is a CA whose server cannot be reached.
+type brokenCA struct{ port.Signer }
+
+func (brokenCA) Revoke(context.Context, []byte, port.RevocationReason) error {
+	return port.CAError{Unavailable: true, Text: "Vault cannot be reached", Err: errors.New("dial tcp: connection refused")}
 }
