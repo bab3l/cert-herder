@@ -96,6 +96,7 @@ func (h *Handlers) Routes() chi.Router {
 
 		{"GET", "/credentials", apiauth.CredentialsManage, h.listCredentials},
 		{"POST", "/credentials", apiauth.CredentialsManage, h.once(h.createCredential)},
+		{"GET", "/credentials/{id}", apiauth.CredentialsManage, h.getCredential},
 		{"POST", "/credentials/{id}/revoke", apiauth.CredentialsManage, h.revokeCredential},
 		{"DELETE", "/credentials/{id}", apiauth.CredentialsManage, h.deleteCredential},
 

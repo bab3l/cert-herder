@@ -59,6 +59,7 @@ type rootDTO struct {
 
 type authorityDTO struct {
 	ID                    string   `json:"id"`
+	IssuerID              string   `json:"issuer_id"`
 	State                 string   `json:"state"`
 	Subject               string   `json:"subject,omitempty"`
 	Issuer                string   `json:"issuer,omitempty"`
@@ -85,7 +86,7 @@ type authorityDTO struct {
 
 func toAuthorityDTO(s ca.Status) authorityDTO {
 	d := authorityDTO{
-		ID: s.ID.String(), State: string(s.State), Subject: s.Subject, Issuer: s.Issuer, PermittedDNSNames: s.PermittedDNSNames, ClientOnly: s.ClientOnly,
+		ID: s.ID.String(), IssuerID: s.IssuerID.String(), State: string(s.State), Subject: s.Subject, Issuer: s.Issuer, PermittedDNSNames: s.PermittedDNSNames, ClientOnly: s.ClientOnly,
 		CertificatePEM: string(s.CertificatePEM), ChainPEM: string(s.ChainPEM), CRLURL: s.CRLURL, CRLNumber: s.CRLNumber, CRLNextUpdate: formatTimePtr(s.CRLNextUpdate),
 		CertificatesIssued: s.Issued, CertificatesUnexpired: s.Unexpired, Warning: s.Warning, CreatedAt: formatTime(s.CreatedAt),
 		ActivatedAt: formatTimePtr(s.ActivatedAt), RetiredAt: formatTimePtr(s.RetiredAt), RevokedAt: formatTimePtr(s.RevokedAt), RevocationReason: string(s.RevocationReason),

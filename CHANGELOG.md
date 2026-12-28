@@ -10,6 +10,7 @@ of 0.1.0 and 0.2.0.
   certificates also by `consumer_id`
 - `Idempotency-Key` makes it safe to repeat a `POST` that creates something, for 24 hours
 - `POST /api/v1/credentials` and `/tenants/{id}/credentials` accept a `secret`, and then do not return the key
+- `GET /api/v1/credentials/{id}` returns one API key without its secret part, and CAs have their `issuer_id`
 - `api/openapi.yaml` is complete, better suited to code generators, and checked against real answers. Several
   operation IDs changed
 - Every error is JSON now, also after a crash in a request

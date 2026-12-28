@@ -75,6 +75,38 @@ func TestAPI_suppliedSecret(t *testing.T) {
 	}
 }
 
+func TestAPI_oneCredential(t *testing.T) {
+	f := newAccessFixture(t)
+	a := f.populate(domain.DefaultTenant, "a")
+	const path = "GET /api/v1/credentials"
+	get := func(route string, want int) string {
+		t.Helper()
+		w := f.do(a.key, route, "")
+		if w.Code != want {
+			t.Fatalf("%s: %d %s", route, w.Code, w.Body)
+		}
+		return strings.TrimSpace(w.Body.String())
+	}
+	id := a.ids["/api/v1/credentials"]
+	one := get(path+"/"+id, http.StatusOK)
+	if list := get(path+"?name=a", http.StatusOK); list != "["+one+"]" || !strings.Contains(one, id) || strings.Contains(one, `"key"`) {
+		t.Errorf("one %s, list %s", one, list)
+	}
+	get(path+"/"+a.ids["/api/v1/consumers"], http.StatusNotFound)
+	get(path+"/x", http.StatusBadRequest)
+}
+
+func TestAPI_authorityHasItsIssuer(t *testing.T) {
+	f := newAccessFixture(t)
+	a := f.populate(domain.DefaultTenant, "a")
+	list := "GET /api/v1/issuers/" + a.ids["builtin"] + "/authorities"
+	for _, route := range []string{list, list + "/" + a.ids["authority"]} {
+		if w := f.do(a.key, route, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"issuer_id":"`+a.ids["builtin"]+`"`) {
+			t.Errorf("%s: %d %s", route, w.Code, w.Body)
+		}
+	}
+}
+
 type panicking struct{ AppData }
 
 type panickingTenant struct{ port.TenantStore }

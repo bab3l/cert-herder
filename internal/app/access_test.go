@@ -109,7 +109,7 @@ var roles = map[string]string{
 	"GET /api/v1/destinations/{id}": "aov", "PATCH /api/v1/destinations/{id}": "a", "DELETE /api/v1/destinations/{id}": "a",
 
 	"GET /api/v1/credentials": "a", "POST /api/v1/credentials": "a",
-	"POST /api/v1/credentials/{id}/revoke": "a", "DELETE /api/v1/credentials/{id}": "a",
+	"GET /api/v1/credentials/{id}": "a", "POST /api/v1/credentials/{id}/revoke": "a", "DELETE /api/v1/credentials/{id}": "a",
 	"GET /api/v1/tenants": "a", "POST /api/v1/tenants": "a", "POST /api/v1/tenants/{id}/credentials": "a",
 	"GET /api/v1/tenants/{id}/dns-zones": "a", "POST /api/v1/tenants/{id}/dns-zones": "a",
 	"GET /api/v1/tenants/{id}/dns-zones/{zone_id}": "a", "PATCH /api/v1/tenants/{id}/dns-zones/{zone_id}": "a",

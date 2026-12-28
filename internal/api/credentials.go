@@ -70,6 +70,21 @@ func (h *Handlers) listCredentials(c *call) error {
 	return c.json(http.StatusOK, mapSlice(list, toCredentialDTO))
 }
 
+func (h *Handlers) getCredential(c *call) error {
+	id, err := c.id("id")
+	if err != nil {
+		return err
+	}
+	cred, err := findCredential(c, c.store, id)
+	if err != nil {
+		return err
+	}
+	if cred == nil {
+		return apierr.ErrNotFound
+	}
+	return c.json(http.StatusOK, toCredentialDTO(*cred))
+}
+
 func (h *Handlers) createCredential(c *call) error {
 	var in newCredentialInput
 	if err := c.decode(&in); err != nil {
