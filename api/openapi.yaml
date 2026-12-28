@@ -3013,7 +3013,7 @@ components:
     Cursor:
       name: cursor
       in: query
-      description: Where the page starts, from the `Link` header of the one before. Without `limit`, a page has 100 objects
+      description: Where the page starts, from the `Link` header of the one before, in the same list. Without `limit`, a page has 100 objects
       schema: {type: string}
     Name:
       name: name

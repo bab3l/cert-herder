@@ -21,7 +21,8 @@ const (
 
 // paged returns the page that the request asks for, and links to the next one, or the whole list in its own order
 // if it asks for none. key gives each object a different string, by which pages are sorted. A page starts after the
-// key in the cursor, so it does not matter whether that object still exists.
+// key in the cursor, so it does not matter whether that object still exists. The cursor also has the path of its list,
+// because other lists sort by other keys.
 func paged[T any](c *call, list []T, key func(*T) string) ([]T, error) {
 	query := c.URL.Query()
 	if !query.Has("limit") && !query.Has("cursor") {
@@ -36,10 +37,10 @@ func paged[T any](c *call, list []T, key func(*T) string) ([]T, error) {
 	}
 	if query.Has("cursor") {
 		b, err := base64.RawURLEncoding.DecodeString(query.Get("cursor"))
-		if err != nil || len(b) == 0 {
-			return nil, domain.InvalidError("cursor must come from the Link header of a page")
+		var ok bool
+		if after, ok = strings.CutPrefix(string(b), c.URL.Path+"\n"); err != nil || !ok || after == "" {
+			return nil, domain.InvalidError("cursor must come from the Link header of a page of this list")
 		}
-		after = string(b)
 	}
 	type item struct {
 		key   string
@@ -55,7 +56,7 @@ func paged[T any](c *call, list []T, key func(*T) string) ([]T, error) {
 	if len(rest) > limit {
 		rest = rest[:limit]
 		query.Set("limit", strconv.Itoa(limit))
-		query.Set("cursor", base64.RawURLEncoding.EncodeToString([]byte(rest[limit-1].key)))
+		query.Set("cursor", base64.RawURLEncoding.EncodeToString([]byte(c.URL.Path+"\n"+rest[limit-1].key)))
 		next := url.URL{Path: c.URL.Path, RawPath: c.URL.RawPath, RawQuery: query.Encode()}
 		c.w.Header().Set("Link", "<"+next.String()+`>; rel="next"`)
 	}

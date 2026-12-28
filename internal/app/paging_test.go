@@ -74,6 +74,12 @@ func TestPaging_everyList(t *testing.T) {
 			t.Fatal(ok, err)
 		}
 	}
+	const certificates = "/api/v1/certificates"
+	link := f.do(a.key, "GET "+certificates+"?limit=1", "").Header().Get("Link")
+	_, foreign, _ := strings.Cut(strings.TrimSuffix(link, `>; rel="next"`), "?")
+	if !strings.Contains(foreign, "cursor=") {
+		t.Fatalf("link %q", link)
+	}
 	for path, item := range f.doc.Paths.Map() {
 		if item.Get == nil || item.Get.Parameters.GetByInAndName("query", "limit") == nil {
 			continue
@@ -97,6 +103,9 @@ func TestPaging_everyList(t *testing.T) {
 			if w := f.do(a.key, "GET "+filled+"?"+query, ""); w.Code != http.StatusBadRequest {
 				t.Errorf("%s?%s: %d", path, query, w.Code)
 			}
+		}
+		if w := f.do(a.key, "GET "+filled+"?"+foreign, ""); path != certificates && w.Code != http.StatusBadRequest {
+			t.Errorf("%s with the cursor of another list: %d", path, w.Code)
 		}
 	}
 
