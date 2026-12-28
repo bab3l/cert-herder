@@ -30,6 +30,8 @@ func TestRoutes_permissions(t *testing.T) {
 		"POST " + cert: "ao", "GET " + cert + "/edit": "ao", "POST " + cert + "/issue": "ao", "POST " + cert + "/deliver": "ao", "POST " + cert + "/csr": "ao",
 		"GET " + cert + "/upload": "ao", "POST " + cert + "/upload": "ao", "GET " + cert + "/delete": "ao", "POST " + cert + "/delete": "ao",
 		"GET " + cert + "/versions/{version_id}/private-key": "ac", "POST " + cert + "/versions/{version_id}/private-key": "ac",
+		"GET " + cert + "/versions/{version_id}/bundle": "ac", "POST " + cert + "/versions/{version_id}/bundle": "ac",
+		"GET " + cert + "/versions/{version_id}/pfx": "ac", "POST " + cert + "/versions/{version_id}/pfx": "ac",
 		"GET /web/api-keys": "a", "POST /web/api-keys": "a", "GET /web/api-keys/{id}/revoke": "a", "POST /web/api-keys/{id}/revoke": "a", "GET /web/audit": "a",
 		"POST /web/destinations/{id}/retry": "a",
 	}
@@ -75,12 +77,30 @@ func TestRoutes_permissions(t *testing.T) {
 	s.lacks(s.get("/web/issuers/"+f.issuer), "Save", "/delete")
 }
 
+func TestRoutes_withoutLogin(t *testing.T) {
+	s := newSite(t)
+	f := s.fill()
+	for _, rt := range s.h.routes() {
+		var r *http.Request
+		if rt.method == http.MethodPost {
+			r = formRequest(f.path(rt.path), url.Values{"confirm": {"yes"}, "password": {pfxPassword}, "password_again": {pfxPassword}})
+		} else {
+			r = httptest.NewRequest(rt.method, f.path(rt.path), nil)
+		}
+		w := s.with(nil, r)
+		if w.Code != http.StatusSeeOther || !strings.HasPrefix(w.Header().Get("Location"), "/web/login") {
+			t.Errorf("%s %s without a login: status %d to %q", rt.method, rt.path, w.Code, w.Header().Get("Location"))
+		}
+		s.lacks(w.Body.String(), "PRIVATE KEY")
+	}
+}
+
 func TestPages_haveNoSecretsAndNoInlineCode(t *testing.T) {
 	s := newSite(t)
 	f := s.fill()
 	pages := s.pages(f)
 	// Forms that were refused are pages too.
-	pages["issuer again"] = s.post(400, "/web/issuers", "name", "x y", "config.directory_url", "https://ca.test", "secrets.eab_hmac", "typed-secret").Body.String()
+	pages["issuer again"] = s.post(400, "/web/issuers", "type", "acme", "name", "x y", "config.directory_url", "https://ca.test", "secrets.eab_hmac", "typed-secret").Body.String()
 	s.contains(pages["issuer again"], "https://ca.test", "x y", "Enter the secret again")
 	pages["destination again"] = s.save(400, "/web/destinations/"+f.destination, "name", "x y", "secret", "typed-secret").Body.String()
 	pages["import again"] = s.post(400, "/web/certificates/import", "name", "x y", "pem", "typed-secret", "password", "typed-secret").Body.String()

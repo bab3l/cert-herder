@@ -135,6 +135,9 @@ templ confirmationPage(p page, q confirmation) {
 			<p>{ t }</p>
 		}
 		<form method="post" action={ templ.SafeURL(q.Action) }>
+			if q.Fields != nil {
+				@q.Fields
+			}
 			if q.Tick != "" {
 				<label class="box"><input type="checkbox" name="confirm" value="yes" required/> { q.Tick }</label>
 			}
@@ -144,6 +147,26 @@ templ confirmationPage(p page, q confirmation) {
 			</div>
 		</form>
 	}
+}
+
+templ pfxFields(format string) {
+	<div class="field">
+		<label for="password">Password for the file</label>
+		<input id="password" class="medium" type="password" name="password" required minlength="12" maxlength="256" autocomplete="new-password" aria-describedby="password-h"/>
+		<p class="hint" id="password-h">12 to 256 characters. It is all that protects the key in the file, and it is not stored: keep it somewhere safe.</p>
+	</div>
+	<div class="field">
+		<label for="password_again">Password again</label>
+		<input id="password_again" class="medium" type="password" name="password_again" required autocomplete="new-password"/>
+	</div>
+	<div class="field">
+		<label for="format">Format</label>
+		<select id="format" name="format" aria-describedby="format-h">
+			<option value="modern" selected?={ format != "legacy" }>Modern (recommended)</option>
+			<option value="legacy" selected?={ format == "legacy" }>Legacy, weak encryption</option>
+		</select>
+		<p class="hint" id="format-h">Modern files are read by OpenSSL 1.1.1, Java 12 and Windows Server 2019 and later. <strong>Legacy encryption is weak:</strong> choose it only for software that cannot read modern files, and protect the file by other means.</p>
+	</div>
 }
 
 templ loginPage(v loginView) {

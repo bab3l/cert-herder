@@ -6,13 +6,22 @@ default tenant.
 - **Certificates** shows what needs attention first, then all certificates with search and filters. A
   certificate's page says when it is renewed and why, and shows its deliveries, its requests with their errors,
   and its history.
-- **New certificate** requests one from an issuer, or prepares one that you get from a CA yourself.
+- **New certificate** requests one from an issuer, or prepares one that you get from a CA yourself. With a CA of
+  your own, such as [Vault PKI](vault.md), no proof of domain ownership is needed.
 - **Import** takes PEM, DER and PFX files. For a new version of a certificate that you manage by hand, use
   “Upload new version” on its page.
-- **Issuers**, **Profiles**, **DNS zones** and **Destinations** hold what certificates refer to. Stored secrets
+- **Issuers**, **Profiles**, **DNS zones** and **Destinations** hold what certificates refer to. An issuer is an
+  ACME CA or Vault PKI; choose the type when you create it. Client certificates, such as those of
+  [monitoring checks](monitoring-checks.md), need a CA of your own. Stored secrets
   are never shown: leave the field empty to keep one. “Log in again now” on a destination ends the wait after a
   refused login.
-- **Private key** on a certificate's page asks for confirmation and is recorded in the **Audit log**.
+- **Private key**, **PEM bundle with key** and **PFX file** on a certificate's page ask for confirmation and are
+  recorded in the **Audit log**. A PFX file is protected by a password that you choose (12 characters or more,
+  entered twice); it is not stored. Use the legacy format only for software that cannot read the modern one,
+  because its encryption is weak.
+- A certificate's page shows when the current version was last collected: its key downloaded, or delivered to a
+  destination. If a renewed version was not collected although the one before was, the page and the list of what
+  needs attention say so, and until when the old one works.
 
 If someone else changed what you are editing, nothing is saved: the form shows what is stored now next to what you
 entered, and saving again replaces it.

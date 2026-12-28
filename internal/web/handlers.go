@@ -119,6 +119,10 @@ func (h *Handlers) routes() []route {
 		{"GET", version + "/download", apiauth.CertificatesRead, downloadVersion},
 		{"GET", version + "/private-key", apiauth.PrivateKeysRead, privateKeyPage},
 		{"POST", version + "/private-key", apiauth.PrivateKeysRead, downloadPrivateKey},
+		{"GET", version + "/bundle", apiauth.PrivateKeysRead, bundlePage},
+		{"POST", version + "/bundle", apiauth.PrivateKeysRead, downloadBundle},
+		{"GET", version + "/pfx", apiauth.PrivateKeysRead, pfxPage},
+		{"POST", version + "/pfx", apiauth.PrivateKeysRead, downloadPFX},
 
 		{"GET", "/web/api-keys", apiauth.CredentialsManage, apiKeysPage},
 		{"POST", "/web/api-keys", apiauth.CredentialsManage, createAPIKey},
@@ -217,7 +221,11 @@ func (c *call) done(path, notice string) error {
 
 // attachment sends a file to save.
 func (c *call) attachment(name string, content []byte) error {
-	c.w.Header().Set("Content-Type", "application/x-pem-file")
+	return c.file(name, "application/x-pem-file", content)
+}
+
+func (c *call) file(name, contentType string, content []byte) error {
+	c.w.Header().Set("Content-Type", contentType)
 	c.w.Header().Set("Content-Disposition", `attachment; filename="`+fileName(name)+`"`)
 	_, _ = c.w.Write(content) // #nosec G705 -- not HTML
 	return nil
