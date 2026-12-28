@@ -252,7 +252,7 @@ func (s *Store) RepairAbandonedRenewals(ctx context.Context, staleBefore time.Ti
 	return s.q.RepairAbandonedRenewals(ctx, sqlcgen.RepairAbandonedRenewalsParams{UpdatedAt: formatTime(time.Now()), StaleBefore: nullTime(&staleBefore)})
 }
 
-// ListRenewalCandidates returns the ACME certificates of every tenant with their latest expiry. One
+// ListRenewalCandidates returns the automatically issued certificates of every tenant with their latest expiry. One
 // that cannot be read must not stop the renewal of the others.
 func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCandidate, error) {
 	rows, err := s.q.ListRenewalCandidates(ctx)
@@ -264,12 +264,13 @@ func (s *Store) ListRenewalCandidates(ctx context.Context) ([]domain.RenewalCand
 		var p reader
 		c := domain.RenewalCandidate{
 			TenantID: domain.TenantID(r.TenantID), CertificateID: p.id(r.ID),
-			Status: domain.CertificateStatus(r.Status), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
+			Status: domain.CertificateStatus(r.Status), ProviderKind: domain.ProviderKind(r.ProviderKind), ACMEProvider: domain.ACMEProviderName(r.AcmeProvider.String),
 			CustomACMEURL: r.CustomAcmeUrl.String, IssuerID: p.nullID(r.IssuerID), SunsetAt: p.nullTime(r.SunsetAt),
 			RenewalLeadSeconds: fromNullInt(r.RenewalLeadSeconds), ProfileLeadSeconds: fromNullInt(r.ProfileLeadSeconds),
 			RenewalStartedAt: p.nullTime(r.RenewalStartedAt), NextAttemptAt: p.nullTime(r.RenewalNextAttemptAt),
 			VersionID: p.id(r.VersionID), NotBefore: p.time(r.NotBefore), NotAfter: p.time(r.NotAfter),
 			RenewAfter: fromNullMillis(r.RenewAfter), RenewCheckAt: fromNullMillis(r.RenewCheckAt),
+			VersionKind:     domain.ProviderKind(r.VersionKind),
 			VersionProvider: domain.ACMEProviderName(r.VersionProvider.String), VersionURL: r.VersionUrl.String,
 			VersionCreatedAt: p.time(r.VersionCreatedAt),
 		}

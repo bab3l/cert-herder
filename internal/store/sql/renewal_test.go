@@ -89,6 +89,16 @@ func checkRenewalCandidates(t *testing.T, s testStore) {
 	if exposed() {
 		t.Error("still marked after a version with a new key")
 	}
+	must(s.InsertCertificateVersion(ctx, &domain.CertificateVersion{
+		CertificateID: cert.ID, NotBefore: now, NotAfter: now.Add(time.Hour), ProviderKind: domain.ProviderKindInternal,
+	}))
+	current, err := s.GetCertificate(ctx, cert.ID)
+	must(err)
+	current.ProviderKind = domain.ProviderKindInternal
+	must(s.UpdateCertificate(ctx, current))
+	if got := candidate(); got == nil || got.ProviderKind != domain.ProviderKindInternal || got.VersionKind != domain.ProviderKindInternal {
+		t.Errorf("internal: got %+v", got)
+	}
 	// This update is based on the time before, when the key was exposed.
 	if err := s.UpdateCertificate(ctx, cert); !errors.Is(err, port.ErrChanged) {
 		t.Errorf("outdated update: %v", err)

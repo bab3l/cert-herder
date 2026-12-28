@@ -159,12 +159,35 @@ func (c *call) pathCertificate() (*domain.Certificate, error) {
 	return c.certificate(id)
 }
 
-// checkKind refuses an issuer that would never be used.
-func (in *certificateInput) checkKind() error {
+// checkKind picks the kind from the issuer if it is not given, and refuses an issuer that would never be used.
+func (in *certificateInput) checkKind(c *call) error {
+	if in.ProviderKind == "" && in.IssuerID != nil {
+		issuer, err := c.store.GetIssuer(c.Context(), *in.IssuerID)
+		if err != nil {
+			return err
+		}
+		if issuer == nil {
+			return port.ErrBadReference
+		}
+		in.ProviderKind = string(issuer.Type.ProviderKind())
+	}
 	if in.ProviderKind == string(domain.ProviderKindManual) && in.IssuerID != nil {
 		return domain.InvalidError("a certificate with an issuer_id cannot have the provider_kind manual")
 	}
 	return nil
+}
+
+// dropACME clears the settings that only ACME certificates have, as far as they are still those of cert.
+func (in *certificateInput) dropACME(cert *domain.Certificate) {
+	if in.ChallengeType == string(cert.ChallengeType) {
+		in.ChallengeType = ""
+	}
+	if in.ACMEProvider == string(cert.ACMEProvider) {
+		in.ACMEProvider = ""
+	}
+	if in.CustomACMEURL == cert.CustomACMEURL {
+		in.CustomACMEURL = ""
+	}
 }
 
 // apply checks the input and copies it to the certificate, which is new if it has no ID.
@@ -291,7 +314,7 @@ func (h *Handlers) createCertificate(c *call) error {
 	if err := c.decode(&in); err != nil {
 		return err
 	}
-	if err := in.checkKind(); err != nil {
+	if err := in.checkKind(c); err != nil {
 		return err
 	}
 	cert := domain.Certificate{Status: domain.StatusDraft}
@@ -355,15 +378,13 @@ func (h *Handlers) patchCertificate(c *call) error {
 	if !issuerGiven {
 		in.IssuerID = clonePtr(cert.IssuerID)
 	}
-	switch {
-	case in.ProviderKind != "":
-		if err := in.checkKind(); err != nil {
-			return err
-		}
-	case issuerGiven && in.IssuerID != nil:
-		in.ProviderKind = string(domain.ProviderKindACME)
-	default:
+	if in.ProviderKind == "" && (!issuerGiven || in.IssuerID == nil) {
 		in.ProviderKind = string(cert.ProviderKind)
+	} else if err := in.checkKind(c); err != nil {
+		return err
+	}
+	if in.ProviderKind == string(domain.ProviderKindInternal) && cert.ProviderKind != domain.ProviderKindInternal {
+		in.dropACME(cert)
 	}
 	if in.Metadata == nil {
 		in.Metadata = cert.Metadata
