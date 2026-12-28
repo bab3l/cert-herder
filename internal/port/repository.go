@@ -39,6 +39,8 @@ type Stores interface {
 // the ID, times and revision. Update methods return [ErrChanged] unless the object still has the
 // revision given.
 type TenantStore interface {
+	// TenantID says which tenant the store is for.
+	TenantID() domain.TenantID
 	CertificateRepository
 	JobQueue
 	ACMEAccountRepository
