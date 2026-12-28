@@ -30,3 +30,8 @@ SELECT tenant_id, id, leaf_pem FROM certificate_versions WHERE fingerprint = '' 
 -- name: SetVersionIdentity :exec
 UPDATE certificate_versions SET fingerprint = sqlc.arg(fingerprint), serial = sqlc.arg(serial)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: MarkVersionRevoked :exec
+-- Keeps the time and reason of the first revocation.
+UPDATE certificate_versions SET revoked_at = sqlc.arg(revoked_at), revocation_reason = sqlc.arg(revocation_reason)
+WHERE tenant_id = sqlc.arg(tenant_id) AND fingerprint = sqlc.arg(fingerprint) AND fingerprint <> '' AND revoked_at IS NULL;

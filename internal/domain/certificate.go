@@ -151,6 +151,9 @@ type CertificateVersion struct {
 	CustomACMEURL string
 	ChallengeType ChallengeType
 	CreatedAt     time.Time
+	// RevokedAt is set only if it was revoked here.
+	RevokedAt        *time.Time
+	RevocationReason RevocationReason
 }
 
 // NeedsCSR reports whether the version was signed for a CSR that somebody sent, so that only they can renew it.

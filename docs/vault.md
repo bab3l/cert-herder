@@ -431,7 +431,8 @@ A certificate with this issuer in `issuer_id` is issued and renewed like any oth
 - cert-herder stores the certificate and the intermediate CAs, without the root.
 - The trust bundle has the CA certificates of every issuer in the mount that has not expired, roots first.
 - Revoking puts the serial number on the mount's revocation list. Vault records no reason, and its revocation
-  list is the one that counts. Revoking twice is harmless.
+  list is the one that counts. Revoking twice is harmless. cert-herder shows the time and reason of the first
+  revocation that it asked for (`revoked_at`, `revocation_reason`), not those made in Vault itself.
 
 ## Errors
 

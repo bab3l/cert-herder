@@ -207,7 +207,7 @@ cert-herder remembers what it signed after a certificate is deleted. `GET …/is
     POST /api/v1/issuers/ISSUER_ID/revoke
     {"serial": "…", "reason": "superseded"}
 
-revokes by serial number.
+revokes by serial number. In the API a revoked version has `revoked_at` and `revocation_reason`.
 
 Each CA has a CRL at `/crl/….crl`, without login. A new one is published right after a revocation and otherwise
 daily, and is valid for 7 days. The address is in every certificate if cert-herder knows one: from

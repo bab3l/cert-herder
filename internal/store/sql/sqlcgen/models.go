@@ -111,25 +111,27 @@ type CertificateDestination struct {
 }
 
 type CertificateVersion struct {
-	TenantID      string
-	ID            string
-	CertificateID string
-	Sequence      int64
-	NotBefore     string
-	NotAfter      string
-	LeafPem       string
-	ChainPem      string
-	PrivateKeyPem string
-	ProviderKind  string
-	AcmeProvider  sql.NullString
-	CustomAcmeUrl sql.NullString
-	ChallengeType sql.NullString
-	Fingerprint   string
-	Serial        string
-	RenewAfter    sql.NullInt64
-	CreatedAt     string
-	RenewCheckAt  sql.NullInt64
-	KeyReadAt     sql.NullInt64
+	TenantID         string
+	ID               string
+	CertificateID    string
+	Sequence         int64
+	NotBefore        string
+	NotAfter         string
+	LeafPem          string
+	ChainPem         string
+	PrivateKeyPem    string
+	ProviderKind     string
+	AcmeProvider     sql.NullString
+	CustomAcmeUrl    sql.NullString
+	ChallengeType    sql.NullString
+	Fingerprint      string
+	Serial           string
+	RenewAfter       sql.NullInt64
+	CreatedAt        string
+	RenewCheckAt     sql.NullInt64
+	KeyReadAt        sql.NullInt64
+	RevokedAt        sql.NullInt64
+	RevocationReason string
 }
 
 type Consumer struct {
