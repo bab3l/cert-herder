@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (not released yet)
+## 0.3.0 (2026-12-29)
 
 For programs that use the HTTP API, such as the Go library and the Terraform provider. Clients of 0.1.0 and
 0.2.0 keep working; the one difference is that an import answers `names: []` in place of `null` for a certificate
