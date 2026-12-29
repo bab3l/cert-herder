@@ -15,6 +15,7 @@ without names.
 - `api/openapi.yaml` is complete, better suited to code generators, and checked against real answers. Several
   operation IDs changed
 - Every error is JSON now, also after a crash in a request
+- The image has the licences of everything in it, in `/licenses`
 
 Upgrading migrates the database (011), which adds one table.
 

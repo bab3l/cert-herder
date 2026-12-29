@@ -152,4 +152,4 @@ Consumers restrict who gets which names.
     make setup-dev   # Python environment and Git hooks
     make test        # unit tests with the race detector
 
-Licensed under the [Mozilla Public License 2.0](LICENSE.MPL2).
+Licensed under the [Mozilla Public License 2.0](LICENSE).
