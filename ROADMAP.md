@@ -66,7 +66,7 @@ Telemetry, tests and documentation are part of each phase, not a separate one.
 
 Two repositories of their own, built and released like `go-netbox` and `terraform-provider-netbox`.
 
-- [ ] Stable v1 API first: paging, idempotency, structured errors, and an OpenAPI document that is complete and
+- [x] Stable v1 API first: paging, idempotency, structured errors, and an OpenAPI document that is complete and
       checked against the running service
 - [ ] `go-cert-herder`: Go library generated from the OpenAPI document, never edited by hand. Changes go through the
       generator's inputs; CI generates again and compares; decoding tolerates fields of newer servers; credentials

@@ -68,7 +68,8 @@ Practise a restore now and then, with a copy and without access to your Vault, s
 
 ## Replace the master key
 
-The master key encrypts the data keys in the database, and those encrypt everything else. Replacing it
+The master key encrypts the data keys in the database, and those encrypt everything else, including the answers
+kept for a day for an `Idempotency-Key`. Replacing it
 encrypts the data keys anew, in one transaction when the service starts. If a key is missing or wrong, the
 service does not start and nothing is changed. An interrupted start can be repeated.
 

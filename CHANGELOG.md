@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0 (not released yet)
+
+For programs that use the HTTP API, such as the Go library and the Terraform provider. Clients of 0.1.0 and
+0.2.0 keep working; the one difference is that an import answers `names: []` in place of `null` for a certificate
+without names.
+
+- `GET /api/v1/version` returns the version of the server and of the API
+- Lists can be read in pages with `limit` and `cursor`, and filtered by exact `name`, zones by `domain` and
+  certificates also by `consumer_id`
+- `Idempotency-Key` makes it safe to repeat a `POST` that creates something, for 24 hours
+- `POST /api/v1/credentials` and `/tenants/{id}/credentials` accept a `secret`, and then do not return the key
+- `GET /api/v1/credentials/{id}` returns one API key without its secret part, and CAs have their `issuer_id`
+- `api/openapi.yaml` is complete, better suited to code generators, and checked against real answers. Several
+  operation IDs changed
+- Every error is JSON now, also after a crash in a request
+
+Upgrading migrates the database (011), which adds one table.
+
 ## 0.2.0 (2026-12-28)
 
 - **Built-in CA** (issuer type `builtin`): made here for home use, signed by an offline root, or imported; with

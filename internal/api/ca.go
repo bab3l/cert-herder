@@ -31,7 +31,7 @@ func (h *Handlers) caRoutes() []route {
 	)
 	return []route{
 		{"GET", issuer + "/authorities", apiauth.InventoryRead, h.listAuthorities},
-		{"POST", issuer + "/authorities", apiauth.CAManage, h.createAuthority},
+		{"POST", issuer + "/authorities", apiauth.CAManage, h.once(h.createAuthority)},
 		{"GET", one, apiauth.InventoryRead, h.getAuthority},
 		{"DELETE", one, apiauth.CAManage, h.deleteAuthority},
 		{"POST", one + "/certificate", apiauth.CAManage, h.completeAuthority},
@@ -46,7 +46,7 @@ func (h *Handlers) caRoutes() []route {
 		{"POST", issuer + "/renew-certificates", apiauth.CertificatesWrite, h.renewCertificates},
 
 		{"POST", cert + "/versions/{version_id}/revoke", apiauth.CertificatesWrite, h.revokeVersion},
-		{"POST", cert + "/sign-csr", apiauth.CSRSign, h.signCSR},
+		{"POST", cert + "/sign-csr", apiauth.CSRSign, h.once(h.signCSR, seesCertificate)},
 	}
 }
 
@@ -59,6 +59,7 @@ type rootDTO struct {
 
 type authorityDTO struct {
 	ID                    string   `json:"id"`
+	IssuerID              string   `json:"issuer_id"`
 	State                 string   `json:"state"`
 	Subject               string   `json:"subject,omitempty"`
 	Issuer                string   `json:"issuer,omitempty"`
@@ -85,7 +86,7 @@ type authorityDTO struct {
 
 func toAuthorityDTO(s ca.Status) authorityDTO {
 	d := authorityDTO{
-		ID: s.ID.String(), State: string(s.State), Subject: s.Subject, Issuer: s.Issuer, PermittedDNSNames: s.PermittedDNSNames, ClientOnly: s.ClientOnly,
+		ID: s.ID.String(), IssuerID: s.IssuerID.String(), State: string(s.State), Subject: s.Subject, Issuer: s.Issuer, PermittedDNSNames: s.PermittedDNSNames, ClientOnly: s.ClientOnly,
 		CertificatePEM: string(s.CertificatePEM), ChainPEM: string(s.ChainPEM), CRLURL: s.CRLURL, CRLNumber: s.CRLNumber, CRLNextUpdate: formatTimePtr(s.CRLNextUpdate),
 		CertificatesIssued: s.Issued, CertificatesUnexpired: s.Unexpired, Warning: s.Warning, CreatedAt: formatTime(s.CreatedAt),
 		ActivatedAt: formatTimePtr(s.ActivatedAt), RetiredAt: formatTimePtr(s.RetiredAt), RevokedAt: formatTimePtr(s.RevokedAt), RevocationReason: string(s.RevocationReason),
@@ -148,6 +149,9 @@ func (h *Handlers) listAuthorities(c *call) error {
 	if err != nil {
 		return err
 	}
+	if list, err = paged(c, list, func(s *ca.Status) string { return oldestFirst(s.CreatedAt, s.ID.String()) }); err != nil {
+		return err
+	}
 	return c.json(http.StatusOK, mapSlice(list, toAuthorityDTO))
 }
 
@@ -198,13 +202,16 @@ type authorityInput struct {
 	Activate            bool       `json:"activate"`
 }
 
+// authorityMethods has the ways to get a CA, with the fields that each uses.
+var authorityMethods = map[string][]string{
+	"generate": {"subject", "key_type", "lifetime_seconds", "root_lifetime_seconds", "same_root_as", "permitted_dns_names", "client_only", "activate"},
+	"csr":      {"subject", "key_type"},
+	"import":   {"certificate_pem", "private_key_pem", "activate"},
+}
+
 // check refuses fields that would have no effect, because that could go unnoticed.
 func (in *authorityInput) check() error {
-	allowed := map[string][]string{
-		"generate": {"subject", "key_type", "lifetime_seconds", "root_lifetime_seconds", "same_root_as", "permitted_dns_names", "client_only", "activate"},
-		"csr":      {"subject", "key_type"},
-		"import":   {"certificate_pem", "private_key_pem", "activate"},
-	}[in.Method]
+	allowed := authorityMethods[in.Method]
 	if allowed == nil {
 		return domain.InvalidError("method must be generate, csr or import")
 	}
@@ -251,33 +258,53 @@ func (h *Handlers) createAuthority(c *call) error {
 	if err := in.check(); err != nil {
 		return err
 	}
+	a, err := before(c, func(id uuid.UUID) (*domain.Authority, error) { return c.store.GetAuthority(c.Context(), id) })
+	if err != nil {
+		return err
+	}
+	if a == nil {
+		if a, err = h.newAuthority(c, i, in); err != nil {
+			return err
+		}
+	}
+	_ = h.auditCA(c, domain.AuditCACreate, a, map[string]string{"method": in.Method})
+	switch {
+	case in.Activate && a.State == domain.AuthorityReady:
+		if err := h.activate(c, a); err != nil {
+			return err
+		}
+	case in.Activate && a.State == domain.AuthorityActive: // by an earlier attempt
+		_ = h.auditCA(c, domain.AuditCAActivate, a, nil)
+	}
+	return h.sendAuthority(c, http.StatusCreated, i, a.ID)
+}
+
+func (h *Handlers) newAuthority(c *call, i *domain.Issuer, in authorityInput) (a *domain.Authority, err error) {
 	var subject ca.Subject
 	if in.Subject != nil {
 		subject = ca.Subject(*in.Subject)
 	}
-	var a *domain.Authority
 	switch in.Method {
 	case "generate":
 		a, err = h.CA.Generate(c.Context(), c.store, i, ca.Generated{
 			Subject: subject, KeyType: in.KeyType, Lifetime: time.Duration(in.LifetimeSeconds) * time.Second,
 			RootLifetime: time.Duration(in.RootLifetimeSeconds) * time.Second, SameRootAs: in.SameRootAs,
-			PermittedDNSNames: in.PermittedDNSNames, ClientOnly: in.ClientOnly,
+			PermittedDNSNames: in.PermittedDNSNames, ClientOnly: in.ClientOnly, ID: c.newID(),
 		})
 	case "csr":
-		a, err = h.CA.Request(c.Context(), c.store, i, subject, in.KeyType)
+		a, err = h.CA.Request(c.Context(), c.store, i, c.newID(), subject, in.KeyType)
 	default:
-		a, err = h.CA.Import(c.Context(), c.store, i, []byte(in.CertificatePEM), []byte(in.PrivateKeyPEM))
+		a, err = h.CA.Import(c.Context(), c.store, i, c.newID(), []byte(in.CertificatePEM), []byte(in.PrivateKeyPEM))
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_ = h.auditCA(c, domain.AuditCACreate, a, map[string]string{"method": in.Method})
-	if in.Activate {
-		if err := h.activate(c, a); err != nil {
-			return err
-		}
-	}
-	return h.sendAuthority(c, http.StatusCreated, i, a.ID)
+	c.created()
+	return a, nil
+}
+
+type authorityCertificateInput struct {
+	CertificatePEM string `json:"certificate_pem"`
 }
 
 func (h *Handlers) completeAuthority(c *call) error {
@@ -285,9 +312,7 @@ func (h *Handlers) completeAuthority(c *call) error {
 	if err != nil {
 		return err
 	}
-	var in struct {
-		CertificatePEM string `json:"certificate_pem"`
-	}
+	var in authorityCertificateInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -373,14 +398,16 @@ func (h *Handlers) deleteAuthority(c *call) error {
 	return c.noContent()
 }
 
+type rootKeyInput struct {
+	Password string `json:"password"`
+}
+
 func (h *Handlers) exportRootKey(c *call) error {
 	_, a, err := c.authority()
 	if err != nil {
 		return err
 	}
-	var in struct {
-		Password string `json:"password"`
-	}
+	var in rootKeyInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -479,7 +506,17 @@ func (h *Handlers) listIssued(c *call) error {
 	if err != nil {
 		return err
 	}
+	if list, err = paged(c, list, func(i *domain.IssuedCertificate) string {
+		return newestFirst(i.CreatedAt, i.Serial+" "+i.AuthorityID.String())
+	}); err != nil {
+		return err
+	}
 	return c.json(http.StatusOK, mapSlice(list, toIssuedDTO))
+}
+
+type serialRevocationInput struct {
+	revocationInput
+	Serial string `json:"serial"`
 }
 
 // revokeSerial is for certificates that may have been deleted here.
@@ -488,10 +525,7 @@ func (h *Handlers) revokeSerial(c *call) error {
 	if err != nil {
 		return err
 	}
-	var in struct {
-		revocationInput
-		Serial string `json:"serial"`
-	}
+	var in serialRevocationInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -546,6 +580,11 @@ type revokedDTO struct {
 	Job          *jobDTO       `json:"job,omitempty"`
 }
 
+type versionRevocationInput struct {
+	revocationInput
+	Replace bool `json:"replace"`
+}
+
 // revokeVersion decides first, in one step, and then tells the CAs. So a renewal that ends meanwhile is either part of
 // the answer or discarded, and the request can be repeated if a CA fails.
 func (h *Handlers) revokeVersion(c *call) error {
@@ -561,10 +600,7 @@ func (h *Handlers) revokeVersion(c *call) error {
 		}
 		version = &id
 	}
-	var in struct {
-		revocationInput
-		Replace bool `json:"replace"`
-	}
+	var in versionRevocationInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -675,14 +711,16 @@ func (h *Handlers) revokeAll(c *call, r *domain.Revocation, reason domain.Revoca
 
 const maxSpread = 30 * 24 * 60 * 60
 
+type renewCertificatesInput struct {
+	OverSeconds int64 `json:"over_seconds"`
+}
+
 func (h *Handlers) renewCertificates(c *call) error {
 	i, err := c.builtinIssuer()
 	if err != nil {
 		return err
 	}
-	in := struct {
-		OverSeconds int64 `json:"over_seconds"`
-	}{OverSeconds: 60 * 60}
+	in := renewCertificatesInput{OverSeconds: 60 * 60}
 	if c.ContentLength != 0 {
 		if err := c.decode(&in); err != nil {
 			return err
@@ -709,20 +747,32 @@ func (h *Handlers) renewCertificates(c *call) error {
 	}{len(due), noNil(manual)})
 }
 
+type signCSRInput struct {
+	CSR string `json:"csr"`
+}
+
 func (h *Handlers) signCSR(c *call) error {
 	cert, err := c.pathCertificate()
 	if err != nil {
 		return err
 	}
-	var in struct {
-		CSR string `json:"csr"`
-	}
+	var in signCSRInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
-	v, err := h.ACME.SignCSR(c.Context(), c.caller.TenantID, cert.ID, []byte(in.CSR), c.caller.Role != domain.RoleConsumer)
+	v, err := before(c, func(id uuid.UUID) (*domain.CertificateVersion, error) {
+		return c.store.GetVersion(c.Context(), cert.ID, id)
+	})
 	if err != nil {
 		return err
+	}
+	if v == nil {
+		if v, err = h.ACME.SignCSR(c.Context(), c.caller.TenantID, cert.ID, c.newID(), []byte(in.CSR), c.caller.Role != domain.RoleConsumer); err != nil {
+			return err
+		}
+		c.created()
+	} else {
+		h.ACME.LogSigned(c.Context(), c.caller.TenantID, v)
 	}
 	dto := toVersionDTO(*v)
 	dto.CertificatePEM, dto.ChainPEM = string(v.LeafPEM), string(v.ChainPEM)

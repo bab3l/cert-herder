@@ -343,7 +343,7 @@ func weakSignature(alg x509.SignatureAlgorithm) bool {
 }
 
 func names(c *x509.Certificate) []string {
-	var out []string
+	out := []string{} // not null in JSON
 	add := func(s string) {
 		if s = clean(s); s != "" && !slices.Contains(out, s) {
 			out = append(out, s)

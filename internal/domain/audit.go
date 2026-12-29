@@ -51,9 +51,15 @@ const (
 	ActorDelivery         = "delivery"
 )
 
+// AuditEventID returns the ID for an event that may be logged again after an interruption, so that it is stored only
+// once. subject is what the event can happen to only once.
+func AuditEventID(subject uuid.UUID, event string) uuid.UUID {
+	return uuid.NewSHA1(subject, []byte(event))
+}
+
 // AuditEvent is an append-only record for compliance and operations.
 type AuditEvent struct {
-	ID           uuid.UUID
+	ID           uuid.UUID // zero for a random one
 	Actor        string
 	Action       AuditAction
 	ResourceType string

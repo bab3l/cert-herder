@@ -315,16 +315,17 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (int64, er
 
 const listJobsForSubject = `-- name: ListJobsForSubject :many
 SELECT tenant_id, id, kind, subject_id, state, attempts, max_attempts, run_at, locked_by, locked_until, last_error, requested_by, trace_parent, baseline, created_at, updated_at, finished_at, target_id FROM jobs WHERE tenant_id = ?1 AND subject_id = ?2
-ORDER BY created_at DESC, id LIMIT 50
+ORDER BY created_at DESC, id LIMIT ?3
 `
 
 type ListJobsForSubjectParams struct {
 	TenantID  string
 	SubjectID string
+	MaxRows   int64
 }
 
 func (q *Queries) ListJobsForSubject(ctx context.Context, arg ListJobsForSubjectParams) ([]Job, error) {
-	rows, err := q.db.QueryContext(ctx, listJobsForSubject, arg.TenantID, arg.SubjectID)
+	rows, err := q.db.QueryContext(ctx, listJobsForSubject, arg.TenantID, arg.SubjectID, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

@@ -88,6 +88,7 @@ func newComposed(t *testing.T, zones map[string]string, env map[string]string) *
 	f.st = sqlstore.New(db, "sqlite")
 	var start func(context.Context) func()
 	f.h, start = Compose(cfg, f.st)
+	f.h = newDocumented(t, f.h)
 	ctx, cancel := context.WithCancel(context.Background())
 	wait := start(ctx)
 	t.Cleanup(func() { cancel(); wait() })

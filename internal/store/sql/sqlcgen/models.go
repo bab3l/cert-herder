@@ -240,6 +240,18 @@ type Http01Token struct {
 	CreatedAt int64
 }
 
+type IdempotentRequest struct {
+	TenantID       string
+	ID             string
+	CredentialID   string
+	IdempotencyKey string
+	Request        string
+	Answer         string
+	LockedBy       string
+	LockedUntil    int64
+	ExpiresAt      int64
+}
+
 type Issuer struct {
 	TenantID   string
 	ID         string

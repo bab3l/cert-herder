@@ -5,3 +5,4 @@ d142483ce5d5c70373a9847d906c1377f534ad8c:internal/storage/vault_kv_test.go:gener
 3ccf89c70673a85812793a2c33a0b8023bad734e:internal/web/site_test.go:generic-api-key:185
 3ccf89c70673a85812793a2c33a0b8023bad734e:internal/web/inventory_templ.go:generic-api-key:854
 ca06c1a7a932296987d16b690d5a13424983f538:internal/app/telemetry_test.go:generic-api-key:180
+41ca36e3f01b9b005751f312f85cada970da6cfb:internal/app/conformance_test.go:generic-api-key:237

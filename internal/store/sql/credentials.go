@@ -19,17 +19,25 @@ import (
 )
 
 func (t *tenantStore) CreateCredential(ctx context.Context, c *domain.Credential) (string, error) {
-	if err := c.Validate(time.Now()); err != nil {
-		return "", err
-	}
-	full, keyID, secret, err := apikey.Generate()
+	key, _, _, err := apikey.Generate()
 	if err != nil {
 		return "", err
 	}
-	if err := t.insertCredential(ctx, t.q, c, keyID, secret); err != nil {
+	if err := t.CreateCredentialWithKey(ctx, c, key); err != nil {
 		return "", err
 	}
-	return full, nil
+	return key, nil
+}
+
+func (t *tenantStore) CreateCredentialWithKey(ctx context.Context, c *domain.Credential, key string) error {
+	if err := c.Validate(time.Now()); err != nil {
+		return err
+	}
+	keyID, secret, ok := apikey.Parse(key)
+	if !ok {
+		return errors.New("malformed API key")
+	}
+	return t.insertCredential(ctx, t.q, c, keyID, secret)
 }
 
 func (t *tenantStore) insertCredential(ctx context.Context, q *sqlcgen.Queries, c *domain.Credential, keyID, secret string) error {
@@ -87,7 +95,7 @@ func (s *Store) ValidateCredential(ctx context.Context, raw string) (*domain.Pri
 		return nil, port.ErrInvalidCredential
 	}
 	return &domain.Principal{
-		TenantID: domain.TenantID(row.TenantID), Role: c.Role, ConsumerID: c.ConsumerID, Actor: "apikey:" + c.Name,
+		TenantID: domain.TenantID(row.TenantID), CredentialID: c.ID, Role: c.Role, ConsumerID: c.ConsumerID, Actor: "apikey:" + c.Name,
 	}, nil
 }
 

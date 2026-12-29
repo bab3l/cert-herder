@@ -69,19 +69,23 @@ func referred[T any](ctx context.Context, id *uuid.UUID, get func(context.Contex
 // Enqueue queues an issue or renewal requested by the caller. If one is already waiting, such as
 // for a retry, it runs now instead. It returns [ErrInProgress] if one has started. Issuing ends the status revoked.
 func (s *Service) Enqueue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, kind domain.JobKind) (*domain.Job, error) {
-	if kind == domain.JobCertIssue {
-		return s.enqueueReopening(ctx, tenant, id, kind)
-	}
-	return s.enqueue(ctx, tenant, id, kind, s.now(), false, func(q port.JobQueue, j *domain.Job) error { return q.EnqueueJob(ctx, j) })
+	return s.EnqueueAs(ctx, tenant, id, kind, uuid.Nil)
+}
+
+// EnqueueAs is Enqueue with the ID for the job, should it be a new one.
+func (s *Service) EnqueueAs(ctx context.Context, tenant domain.TenantID, id uuid.UUID, kind domain.JobKind, jobID uuid.UUID) (*domain.Job, error) {
+	return s.enqueue(ctx, tenant, id, kind, s.now(), kind == domain.JobCertIssue, func(q port.JobQueue, j *domain.Job) error {
+		j.ID = jobID
+		if kind == domain.JobCertIssue {
+			return q.EnqueueJobReopening(ctx, j)
+		}
+		return q.EnqueueJob(ctx, j)
+	})
 }
 
 // Replace queues a renewal of a certificate that was just revoked, to have another one instead.
 func (s *Service) Replace(ctx context.Context, tenant domain.TenantID, id uuid.UUID) (*domain.Job, error) {
-	return s.enqueueReopening(ctx, tenant, id, domain.JobCertRenew)
-}
-
-func (s *Service) enqueueReopening(ctx context.Context, tenant domain.TenantID, id uuid.UUID, kind domain.JobKind) (*domain.Job, error) {
-	return s.enqueue(ctx, tenant, id, kind, s.now(), true, func(q port.JobQueue, j *domain.Job) error { return q.EnqueueJobReopening(ctx, j) })
+	return s.enqueue(ctx, tenant, id, domain.JobCertRenew, s.now(), true, func(q port.JobQueue, j *domain.Job) error { return q.EnqueueJobReopening(ctx, j) })
 }
 
 // RenewLater queues a renewal for a later time, unless the certificate has an unfinished job.

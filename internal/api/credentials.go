@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+	"regexp"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/cert-herder/cert-herder/internal/api/apierr"
+	"github.com/cert-herder/cert-herder/internal/apikey"
 	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/cert-herder/cert-herder/internal/port"
 )
 
 const resourceCredential = "credential"
@@ -29,6 +32,25 @@ type credentialDTO struct {
 	Key string `json:"key,omitempty"`
 }
 
+// apiSecret is what the caller chose as the secret part of a new key, or nil. It must never be in an answer.
+type apiSecret struct {
+	Secret *string `json:"secret"`
+}
+
+type newCredentialInput struct {
+	credentialInput
+	apiSecret
+}
+
+var secretFormat = regexp.MustCompile(`^[A-Za-z0-9_-]{43,64}$`)
+
+func (s apiSecret) check() error {
+	if s.Secret != nil && !secretFormat.MatchString(*s.Secret) {
+		return domain.InvalidError("secret must have 43 to 64 characters, which can be letters, digits, _ and -")
+	}
+	return nil
+}
+
 func toCredentialDTO(c domain.Credential) credentialDTO {
 	return credentialDTO{
 		ID: c.ID.String(), credentialInput: credentialInput{c.Name, c.Role, c.ConsumerID, formatTime(c.ExpiresAt)},
@@ -41,15 +63,34 @@ func (h *Handlers) listCredentials(c *call) error {
 	if err != nil {
 		return err
 	}
+	list = only(c, "name", list, func(cred *domain.Credential) string { return cred.Name })
+	if list, err = paged(c, list, func(cred *domain.Credential) string { return newestFirst(cred.CreatedAt, cred.ID.String()) }); err != nil {
+		return err
+	}
 	return c.json(http.StatusOK, mapSlice(list, toCredentialDTO))
 }
 
+func (h *Handlers) getCredential(c *call) error {
+	id, err := c.id("id")
+	if err != nil {
+		return err
+	}
+	cred, err := findCredential(c, c.store, id)
+	if err != nil {
+		return err
+	}
+	if cred == nil {
+		return apierr.ErrNotFound
+	}
+	return c.json(http.StatusOK, toCredentialDTO(*cred))
+}
+
 func (h *Handlers) createCredential(c *call) error {
-	var in credentialInput
+	var in newCredentialInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
-	dto, err := h.newCredential(c, c.caller.TenantID, in)
+	dto, err := h.newCredential(c, c.caller.TenantID, in.credentialInput, in.apiSecret)
 	if err != nil {
 		return err
 	}
@@ -61,7 +102,10 @@ func sendNewCredential(c *call, dto credentialDTO) error {
 	return c.json(http.StatusCreated, dto)
 }
 
-func (h *Handlers) newCredential(c *call, tenant domain.TenantID, in credentialInput) (credentialDTO, error) {
+func (h *Handlers) newCredential(c *call, tenant domain.TenantID, in credentialInput, secret apiSecret) (credentialDTO, error) {
+	if err := secret.check(); err != nil {
+		return credentialDTO{}, err
+	}
 	expires, err := parseTime("expires_at", &in.ExpiresAt)
 	if err != nil {
 		return credentialDTO{}, err
@@ -69,21 +113,50 @@ func (h *Handlers) newCredential(c *call, tenant domain.TenantID, in credentialI
 	if expires == nil {
 		return credentialDTO{}, domain.InvalidError("expires_at is required")
 	}
-	cred := &domain.Credential{Name: in.Name, Role: in.Role, ConsumerID: in.ConsumerID, ExpiresAt: *expires}
-	key, err := h.Stores.Tenant(tenant).CreateCredential(c.Context(), cred)
-	if err != nil {
+	store := h.Stores.Tenant(tenant)
+	// done is for a credential that this or an earlier attempt has made.
+	done := func(cred *domain.Credential, key string) credentialDTO {
+		details := map[string]string{"name": cred.Name, "role": string(cred.Role)}
+		if cred.ConsumerID != nil {
+			details["consumer_id"] = cred.ConsumerID.String()
+		}
+		_ = h.auditIn(c, tenant, domain.AuditCredentialCreate, resourceCredential, cred.ID.String(), details)
+		dto := toCredentialDTO(*cred)
+		if secret.Secret == nil {
+			dto.Key = key
+		}
+		return dto
+	}
+	if cred, err := before(c, func(id uuid.UUID) (*domain.Credential, error) { return findCredential(c, store, id) }); err != nil {
+		return credentialDTO{}, err
+	} else if cred != nil {
+		return done(cred, c.attempt.APIKey), nil
+	}
+	var key string
+	if c.attempt != nil {
+		key = c.attempt.APIKey
+	} else if key, _, _, err = apikey.Generate(); err != nil {
 		return credentialDTO{}, err
 	}
-	details := map[string]string{"name": cred.Name, "role": string(cred.Role)}
-	if cred.ConsumerID != nil {
-		details["consumer_id"] = cred.ConsumerID.String()
+	if secret.Secret != nil {
+		key = apikey.Prefix(key) + *secret.Secret
 	}
-	_ = h.Audit.Log(c.Context(), tenant, domain.AuditEvent{
-		Actor: c.caller.Actor, Action: domain.AuditCredentialCreate, ResourceType: resourceCredential, ResourceID: cred.ID.String(), Details: details,
-	})
-	dto := toCredentialDTO(*cred)
-	dto.Key = key
-	return dto, nil
+	cred := &domain.Credential{ID: c.newID(), Name: in.Name, Role: in.Role, ConsumerID: in.ConsumerID, ExpiresAt: *expires}
+	if err := store.CreateCredentialWithKey(c.Context(), cred, key); err != nil {
+		return credentialDTO{}, err
+	}
+	c.created()
+	return done(cred, key), nil
+}
+
+func findCredential(c *call, store port.TenantStore, id uuid.UUID) (*domain.Credential, error) {
+	list, err := store.ListCredentials(c.Context())
+	for i := range list {
+		if list[i].ID == id {
+			return &list[i], nil
+		}
+	}
+	return nil, err
 }
 
 func (h *Handlers) revokeCredential(c *call) error {
@@ -129,34 +202,52 @@ func (h *Handlers) listTenants(c *call) error {
 	if err != nil {
 		return err
 	}
+	list = only(c, "name", list, func(t *domain.Tenant) string { return t.Name })
+	if list, err = paged(c, list, func(t *domain.Tenant) string { return oldestFirst(t.CreatedAt, string(t.ID)) }); err != nil {
+		return err
+	}
 	return c.json(http.StatusOK, mapSlice(list, toTenantDTO))
 }
 
+type tenantInput struct {
+	Name string `json:"name"`
+}
+
 func (h *Handlers) createTenant(c *call) error {
-	var in struct {
-		Name string `json:"name"`
-	}
+	var in tenantInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
 	if err := domain.CheckObjectName(in.Name); err != nil {
 		return err
 	}
-	t := &domain.Tenant{Name: in.Name}
-	if err := h.Tenants.CreateTenant(c.Context(), t); err != nil {
+	t, err := before(c, func(id uuid.UUID) (*domain.Tenant, error) {
+		return h.Tenants.GetTenant(c.Context(), domain.TenantID(id.String()))
+	})
+	if err != nil {
 		return err
+	}
+	if t == nil {
+		t = &domain.Tenant{ID: domain.TenantID(c.newID().String()), Name: in.Name}
+		if err := h.Tenants.CreateTenant(c.Context(), t); err != nil {
+			return err
+		}
+		c.created()
 	}
 	_ = h.audit(c, domain.AuditTenantCreate, "tenant", string(t.ID), map[string]string{"name": t.Name})
 	return c.json(http.StatusCreated, toTenantDTO(*t))
 }
 
+type tenantCredentialInput struct {
+	Name      string `json:"name"`
+	ExpiresAt string `json:"expires_at"`
+	apiSecret
+}
+
 // createTenantCredential creates an administrator key for another tenant. Only this and the routes in
 // tenant_zones.go take a tenant from the request, and only the default tenant's administrators may use it.
 func (h *Handlers) createTenantCredential(c *call) error {
-	var in struct {
-		Name      string `json:"name"`
-		ExpiresAt string `json:"expires_at"`
-	}
+	var in tenantCredentialInput
 	if err := c.decode(&in); err != nil {
 		return err
 	}
@@ -168,7 +259,7 @@ func (h *Handlers) createTenantCredential(c *call) error {
 	if t == nil {
 		return apierr.ErrNotFound
 	}
-	dto, err := h.newCredential(c, id, credentialInput{Name: in.Name, Role: domain.RoleAdmin, ExpiresAt: in.ExpiresAt})
+	dto, err := h.newCredential(c, id, credentialInput{Name: in.Name, Role: domain.RoleAdmin, ExpiresAt: in.ExpiresAt}, in.apiSecret)
 	if err != nil {
 		return err
 	}

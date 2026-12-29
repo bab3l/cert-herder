@@ -15,6 +15,8 @@ type Permission int
 
 const (
 	_ Permission = iota
+	// VersionRead is what every key may do.
+	VersionRead
 	// CertificatesRead covers certificates, their versions, deliveries and jobs, without private keys.
 	CertificatesRead
 	PrivateKeysRead
@@ -37,12 +39,12 @@ const (
 // certificates.
 var granted = map[domain.Role][]Permission{
 	domain.RoleAdmin: {
-		CertificatesRead, PrivateKeysRead, CertificatesWrite, InventoryRead, InventoryWrite, CredentialsManage, AuditRead, TenantsManage,
+		VersionRead, CertificatesRead, PrivateKeysRead, CertificatesWrite, InventoryRead, InventoryWrite, CredentialsManage, AuditRead, TenantsManage,
 		CAManage, CSRSign,
 	},
-	domain.RoleOperator: {CertificatesRead, CertificatesWrite, InventoryRead, CSRSign},
-	domain.RoleViewer:   {CertificatesRead, InventoryRead},
-	domain.RoleConsumer: {CertificatesRead, PrivateKeysRead, CSRSign},
+	domain.RoleOperator: {VersionRead, CertificatesRead, CertificatesWrite, InventoryRead, CSRSign},
+	domain.RoleViewer:   {VersionRead, CertificatesRead, InventoryRead},
+	domain.RoleConsumer: {VersionRead, CertificatesRead, PrivateKeysRead, CSRSign},
 }
 
 // Authorize returns the caller if it has the permission.

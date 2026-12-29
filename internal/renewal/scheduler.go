@@ -107,4 +107,7 @@ func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) 
 	if _, err := s.Jobs.DeleteFinishedJobs(ctx, now.Add(-jobRetention)); err != nil {
 		lg.Error("delete old jobs", "error", err)
 	}
+	if _, err := s.Repo.DeleteExpiredRequests(ctx, now); err != nil {
+		lg.Error("delete old idempotency keys", "error", err)
+	}
 }

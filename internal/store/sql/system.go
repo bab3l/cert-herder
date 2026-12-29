@@ -32,9 +32,12 @@ func tenantFromRow(r sqlcgen.Tenant) (domain.Tenant, error) {
 	return t, nil
 }
 
-// CreateTenant fills in the ID and time. The tenant's data key is created when first needed.
+// CreateTenant implements [port.TenantRepository]. The tenant's data key is created when first needed.
 func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
-	t.ID, t.CreatedAt = domain.TenantID(uuid.NewString()), fromMillis(time.Now().UnixMilli())
+	if t.ID == "" {
+		t.ID = domain.TenantID(uuid.NewString())
+	}
+	t.CreatedAt = fromMillis(time.Now().UnixMilli())
 	return writeError(s.q.InsertTenant(ctx, sqlcgen.InsertTenantParams{ID: string(t.ID), Name: t.Name, CreatedAt: t.CreatedAt.UnixMilli()}))
 }
 

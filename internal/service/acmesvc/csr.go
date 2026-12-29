@@ -28,8 +28,8 @@ const errRetired = domain.InvalidError("the certificate is past its sunset_at, s
 
 // SignCSR stores a new version for the public key in the CSR, without a private key. Everything else that the
 // CSR asks for is ignored: names, usage and lifetime are those of the certificate and its profile. Only an operator
-// can have one signed for a certificate that is revoked or out of use.
-func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.UUID, csrPEM []byte, operator bool) (v *domain.CertificateVersion, err error) {
+// can have one signed for a certificate that is revoked or out of use. versionID can be the zero UUID for a random one.
+func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id, versionID uuid.UUID, csrPEM []byte, operator bool) (v *domain.CertificateVersion, err error) {
 	csr, err := crypto.ParseCSR(csrPEM)
 	if err != nil {
 		return nil, err
@@ -134,7 +134,7 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.U
 		return nil, err
 	}
 	v = &domain.CertificateVersion{
-		CertificateID: id, OrderedNames: cert.Domains, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
+		ID: versionID, CertificateID: id, OrderedNames: cert.Domains, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
 		NewKey: newKey, Reopen: operator && cert.Status == domain.StatusRevoked, ProviderKind: cert.ProviderKind, IssuerID: cert.IssuerID, CreatedAt: s.now(),
 	}
 	if err := repo.InsertCertificateVersion(ctx, v); errors.Is(err, port.ErrCompromisedKey) {
@@ -143,9 +143,14 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id uuid.U
 		return nil, orRevoked(err)
 	}
 	s.announce(ctx, cert)
+	s.LogSigned(ctx, tenant, v)
+	return v, nil
+}
+
+// LogSigned records in the audit log, once for each version, that it was signed for a CSR.
+func (s *Service) LogSigned(ctx context.Context, tenant domain.TenantID, v *domain.CertificateVersion) {
 	_ = s.Audit.Log(ctx, tenant, domain.AuditEvent{
-		Actor: auth.Actor(ctx), Action: domain.AuditCSRSign, ResourceType: "certificate", ResourceID: id.String(),
+		ID: domain.AuditEventID(v.ID, string(domain.AuditCSRSign)), Actor: auth.Actor(ctx), Action: domain.AuditCSRSign, ResourceType: "certificate", ResourceID: v.CertificateID.String(),
 		Details: map[string]string{"version_id": v.ID.String(), "serial": v.Serial, "not_after": v.NotAfter.Format(time.RFC3339)},
 	})
-	return v, nil
 }

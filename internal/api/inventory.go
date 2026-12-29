@@ -39,6 +39,10 @@ type resource[T, In any] struct {
 	apply func(In, *T, bool) error
 	// meta returns the fields that every object has.
 	meta func(*T) (id uuid.UUID, name string, created, updated time.Time)
+	// setID gives a new object its ID.
+	setID func(*T, uuid.UUID)
+	// nameParam is the query parameter that filters by name, or empty for "name".
+	nameParam string
 	// revisions returns the one sent with an update, and the object's; see checkRevision.
 	revisions func(In, *T) (sent, read int64)
 	// secrets is nil if the object has none.
@@ -82,7 +86,7 @@ func (d inventoryDTO[In]) MarshalJSON() ([]byte, error) {
 func (rs *resource[T, In]) routes(h *Handlers, path string) []route {
 	return []route{
 		{"GET", path, apiauth.InventoryRead, rs.handleList},
-		{"POST", path, apiauth.InventoryWrite, func(c *call) error { return rs.handleCreate(h, c) }},
+		{"POST", path, apiauth.InventoryWrite, h.once(func(c *call) error { return rs.handleCreate(h, c) })},
 		{"GET", path + "/{id}", apiauth.InventoryRead, rs.handleGet},
 		{"PATCH", path + "/{id}", apiauth.InventoryWrite, func(c *call) error { return rs.handleUpdate(h, c) }},
 		{"DELETE", path + "/{id}", apiauth.InventoryWrite, func(c *call) error { return rs.handleDelete(h, c) }},
@@ -146,9 +150,7 @@ func (rs *resource[T, In]) log(h *Handlers, c *call, action string, v *T) {
 	id, name, _, _ := rs.meta(v)
 	details := map[string]string{"name": name}
 	if c.onBehalfOf != "" {
-		_ = h.Audit.Log(c.Context(), c.onBehalfOf, domain.AuditEvent{
-			Actor: c.caller.Actor, Action: domain.AuditAction(rs.kind + "." + action), ResourceType: rs.kind, ResourceID: id.String(), Details: details,
-		})
+		_ = h.auditIn(c, c.onBehalfOf, domain.AuditAction(rs.kind+"."+action), rs.kind, id.String(), details)
 		if c.onBehalfOf == c.caller.TenantID {
 			return
 		}
@@ -160,6 +162,16 @@ func (rs *resource[T, In]) log(h *Handlers, c *call, action string, v *T) {
 func (rs *resource[T, In]) handleList(c *call) error {
 	list, err := rs.list(c.store, c.Context())
 	if err != nil {
+		return err
+	}
+	list = only(c, cmp.Or(rs.nameParam, "name"), list, func(v *T) string {
+		_, name, _, _ := rs.meta(v)
+		return name
+	})
+	if list, err = paged(c, list, func(v *T) string {
+		id, name, _, _ := rs.meta(v)
+		return byName(name, id)
+	}); err != nil {
 		return err
 	}
 	out, err := rs.dtos(c, list)
@@ -185,15 +197,23 @@ func (rs *resource[T, In]) handleCreate(h *Handlers, c *call) error {
 			return err
 		}
 	}
+	if v, err := before(c, func(id uuid.UUID) (*T, error) { return rs.get(c.store, c.Context(), id) }); err != nil {
+		return err
+	} else if v != nil {
+		rs.log(h, c, "create", v)
+		return rs.send(c, http.StatusCreated, v)
+	}
 	if err := c.decode(&in); err != nil {
 		return err
 	}
 	if err := rs.apply(in, &v, h.DevMode); err != nil {
 		return err
 	}
+	rs.setID(&v, c.newID())
 	if err := rs.create(c.store, c.Context(), &v); err != nil {
 		return err
 	}
+	c.created()
 	rs.log(h, c, "create", &v)
 	return rs.send(c, http.StatusCreated, &v)
 }
@@ -287,6 +307,7 @@ var consumers = &resource[domain.Consumer, consumerInput]{
 		return c.Validate()
 	},
 	revisions: func(in consumerInput, c *domain.Consumer) (int64, int64) { return in.Revision, c.Revision },
+	setID:     func(c *domain.Consumer, id uuid.UUID) { c.ID = id },
 	meta: func(c *domain.Consumer) (uuid.UUID, string, time.Time, time.Time) {
 		return c.ID, c.Name, c.CreatedAt, c.UpdatedAt
 	},
@@ -318,6 +339,7 @@ var profiles = &resource[domain.Profile, profileInput]{
 		return p.Validate()
 	},
 	revisions: func(in profileInput, p *domain.Profile) (int64, int64) { return in.Revision, p.Revision },
+	setID:     func(p *domain.Profile, id uuid.UUID) { p.ID = id },
 	meta: func(p *domain.Profile) (uuid.UUID, string, time.Time, time.Time) {
 		return p.ID, p.Name, p.CreatedAt, p.UpdatedAt
 	},
@@ -375,6 +397,7 @@ var issuers = &resource[domain.Issuer, issuerInput]{
 		return apply(i, in.Config, in.Secrets, dev)
 	},
 	revisions: func(in issuerInput, i *domain.Issuer) (int64, int64) { return in.Revision, i.Revision },
+	setID:     func(i *domain.Issuer, id uuid.UUID) { i.ID = id },
 	meta: func(i *domain.Issuer) (uuid.UUID, string, time.Time, time.Time) {
 		return i.ID, i.Name, i.CreatedAt, i.UpdatedAt
 	},
@@ -421,6 +444,7 @@ var destinations = &resource[domain.Destination, destinationInput]{
 		return d.ValidateVaultKV(in.Config, dev)
 	},
 	revisions: func(in destinationInput, d *domain.Destination) (int64, int64) { return in.Revision, d.Revision },
+	setID:     func(d *domain.Destination, id uuid.UUID) { d.ID = id },
 	meta: func(d *domain.Destination) (uuid.UUID, string, time.Time, time.Time) {
 		return d.ID, d.Name, d.CreatedAt, d.UpdatedAt
 	},
@@ -439,7 +463,7 @@ type zoneInput struct {
 }
 
 var zones = &resource[domain.DNSZone, zoneInput]{
-	kind: "dns_zone", mayWrite: ownZonesOnly,
+	kind: "dns_zone", mayWrite: ownZonesOnly, nameParam: "domain",
 	list: port.TenantStore.ListDNSZones, get: port.TenantStore.GetDNSZone,
 	create: port.TenantStore.CreateDNSZone, update: port.TenantStore.UpdateDNSZone, remove: port.TenantStore.DeleteDNSZone,
 	input: func(z *domain.DNSZone) (zoneInput, error) {
@@ -450,6 +474,7 @@ var zones = &resource[domain.DNSZone, zoneInput]{
 		return z.Validate()
 	},
 	revisions: func(in zoneInput, z *domain.DNSZone) (int64, int64) { return in.Revision, z.Revision },
+	setID:     func(z *domain.DNSZone, id uuid.UUID) { z.ID = id },
 	meta: func(z *domain.DNSZone) (uuid.UUID, string, time.Time, time.Time) {
 		return z.ID, z.Domain, z.CreatedAt, z.UpdatedAt
 	},

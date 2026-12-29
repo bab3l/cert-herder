@@ -24,7 +24,7 @@ SELECT * FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: ListJobsForSubject :many
 SELECT * FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id)
-ORDER BY created_at DESC, id LIMIT 50;
+ORDER BY created_at DESC, id LIMIT sqlc.arg(max_rows);
 
 -- name: DeleteQueuedJobs :exec
 DELETE FROM jobs WHERE tenant_id = sqlc.arg(tenant_id) AND subject_id = sqlc.arg(subject_id) AND state = 'queued';

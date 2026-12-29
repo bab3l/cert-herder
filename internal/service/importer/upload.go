@@ -70,6 +70,9 @@ func (s *Service) Upload(ctx context.Context, caller Caller, cert *domain.Certif
 		return nil, err
 	}
 	if latest != nil && latest.Fingerprint == c.Fingerprint && (latest.HasPrivateKey || !c.HasKey) && keyExposed == cert.KeyExposed {
+		if caller.Resumed {
+			s.logStored(ctx, caller, domain.AuditManualUpload, cert, latest, map[string]string{})
+		}
 		return &Uploaded{Version: *latest, Existing: true, Findings: c.Findings}, nil
 	}
 	if !up.Force {

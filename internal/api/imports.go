@@ -38,12 +38,13 @@ func bodyLimit(path string) int64 {
 func (h *Handlers) importRoutes() []route {
 	slots := fairslots.New(maxUploads, maxUploadsTenant)
 	return []route{
-		{"POST", importPath, apiauth.CertificatesWrite, withSlot(slots, h.importCertificates)},
-		{"POST", "/certificates/{id}/versions", apiauth.CertificatesWrite, withSlot(slots, h.uploadVersion)},
+		{"POST", importPath, apiauth.CertificatesWrite, withSlot(slots, h.once(h.importCertificates))},
+		{"POST", "/certificates/{id}/versions", apiauth.CertificatesWrite, withSlot(slots, h.once(h.uploadVersion, seesCertificate))},
 	}
 }
 
-// withSlot runs the handler when there is room for the tenant in slots, for which it waits a little.
+// withSlot runs the handler when there is room for the tenant in slots, for which it waits a little. Clients hold one
+// of the few places while they send, so they have less time than others.
 func withSlot(slots *fairslots.Slots, handle func(*call) error) func(*call) error {
 	return func(c *call) error {
 		wait, cancel := context.WithTimeout(c.Context(), uploadWait)
@@ -57,16 +58,11 @@ func withSlot(slots *fairslots.Slots, handle func(*call) error) func(*call) erro
 			return apierr.New(http.StatusServiceUnavailable, "busy", "too many uploads at the moment; try again later")
 		}
 		defer release()
+		// The server lifts the deadline once the body has arrived. Not every ResponseWriter has deadlines; those of the
+		// server do.
+		_ = http.NewResponseController(c.w).SetReadDeadline(time.Now().Add(uploadTime))
 		return handle(c)
 	}
-}
-
-// decodeUpload is decode for clients that hold one of the few places while they send, so they have less time.
-// The server lifts the deadline once the body has arrived.
-func (c *call) decodeUpload(v any) error {
-	// Not every ResponseWriter has deadlines; those of the server do.
-	_ = http.NewResponseController(c.w).SetReadDeadline(time.Now().Add(uploadTime))
-	return c.decode(v)
 }
 
 type fileInput struct {
@@ -97,10 +93,17 @@ type importInput struct {
 	KeyExposed     *bool       `json:"key_exposed"`
 }
 
+func (c *call) importer() importer.Caller {
+	return importer.Caller{Principal: c.caller, Store: c.store, Resumed: c.attempt != nil && c.attempt.Resumed}
+}
+
 func (h *Handlers) importCertificates(c *call) error {
 	var in importInput
-	if err := c.decodeUpload(&in); err != nil {
+	if err := c.decode(&in); err != nil {
 		return err
+	}
+	if in.DryRun {
+		c.nothing()
 	}
 	if len(in.Files) == 0 {
 		return domain.InvalidError("files must have at least one entry")
@@ -115,7 +118,7 @@ func (h *Handlers) importCertificates(c *call) error {
 		ConsumerID: in.ConsumerID, ProfileID: in.ProfileID, KeyExposed: in.KeyExposed, WithKey: in.WithKey,
 		SetDestinations: func(cert *domain.Certificate) error { return h.setDestinations(c, cert, uniqueIDs(in.DestinationIDs)) },
 	}
-	result, err := h.Import.Import(c.Context(), importer.Caller{Principal: c.caller, Store: c.store}, req)
+	result, err := h.Import.Import(c.Context(), c.importer(), req)
 	if err != nil {
 		return err
 	}
@@ -143,14 +146,14 @@ func (h *Handlers) uploadVersion(c *call) error {
 		return err
 	}
 	var in versionInput
-	if err := c.decodeUpload(&in); err != nil {
+	if err := c.decode(&in); err != nil {
 		return err
 	}
 	files, err := toInputs(in.Files)
 	if err != nil {
 		return err
 	}
-	up, err := h.Import.Upload(c.Context(), importer.Caller{Principal: c.caller, Store: c.store}, cert, importer.Upload{
+	up, err := h.Import.Upload(c.Context(), c.importer(), cert, importer.Upload{
 		Files: files, Passwords: certimport.NewPasswords(in.Passwords...),
 		Certificate: []byte(in.CertificatePEM), Chain: []byte(in.ChainPEM), PrivateKey: []byte(in.PrivateKeyPEM),
 		KeyExposed: in.KeyExposed, Force: in.Force,

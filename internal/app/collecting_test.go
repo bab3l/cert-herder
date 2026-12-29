@@ -27,7 +27,7 @@ func TestCollecting(t *testing.T) {
 	leaf, key := keyPair(t)
 	add := func(withKey bool) string {
 		t.Helper()
-		v := &domain.CertificateVersion{CertificateID: certID, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), LeafPEM: leaf, ChainPEM: leaf}
+		v := &domain.CertificateVersion{ProviderKind: domain.ProviderKindACME, CertificateID: certID, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), LeafPEM: leaf, ChainPEM: leaf}
 		if withKey {
 			v.PrivateKeyPEM = key
 		}
