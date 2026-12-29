@@ -14,7 +14,7 @@ Then open <http://127.0.0.1:8080>. This demo has no login and stores keys unencr
 
 The service refuses to start without a master key and a login method.
 
-    docker build -t cert-herder .    # or use the image of a release: ghcr.io/bab3l/cert-herder:0.2.0
+    docker build -t cert-herder .    # or use the image of a release: ghcr.io/bab3l/cert-herder:0.3.0
     docker run --rm cert-herder generate-master-key > master.key
     printf 'admin:' > users.txt
     docker run --rm -i cert-herder hash-password >> users.txt   # type a password, then Enter
@@ -152,4 +152,4 @@ Consumers restrict who gets which names.
     make setup-dev   # Python environment and Git hooks
     make test        # unit tests with the race detector
 
-Licensed under the [Mozilla Public License 2.0](LICENSE.MPL2).
+Licensed under the [Mozilla Public License 2.0](LICENSE).

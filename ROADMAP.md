@@ -68,7 +68,7 @@ Two repositories of their own, built and released like `go-netbox` and `terrafor
 
 - [x] Stable v1 API first: paging, idempotency, structured errors, and an OpenAPI document that is complete and
       checked against the running service
-- [ ] `go-cert-herder`: Go library generated from the OpenAPI document, never edited by hand. Changes go through the
+- [x] `go-cert-herder`: Go library generated from the OpenAPI document, never edited by hand. Changes go through the
       generator's inputs; CI generates again and compares; decoding tolerates fields of newer servers; credentials
       never appear in debug output
 - [ ] `terraform-provider-certherder`, on the plugin framework: consumers and credentials first, then issuers,
@@ -108,4 +108,4 @@ Update phases when scope shifts. Prefer checking off items in git history rather
 
 ## License
 
-The cert-herder source tree is licensed under the **Mozilla Public License 2.0** (MPL-2.0). See [`LICENSE.MPL2`](LICENSE.MPL2). The HTTP API description in [`api/openapi.yaml`](api/openapi.yaml) uses the same license in `info.license`.
+The cert-herder source tree is licensed under the **Mozilla Public License 2.0** (MPL-2.0). See [`LICENSE`](LICENSE). The HTTP API description in [`api/openapi.yaml`](api/openapi.yaml) uses the same license in `info.license`.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (not released yet)
+## 0.3.0 (2026-12-29)
 
 For programs that use the HTTP API, such as the Go library and the Terraform provider. Clients of 0.1.0 and
 0.2.0 keep working; the one difference is that an import answers `names: []` in place of `null` for a certificate
@@ -15,6 +15,7 @@ without names.
 - `api/openapi.yaml` is complete, better suited to code generators, and checked against real answers. Several
   operation IDs changed
 - Every error is JSON now, also after a crash in a request
+- The image has the licences of everything in it, in `/licenses`
 
 Upgrading migrates the database (011), which adds one table.
 
