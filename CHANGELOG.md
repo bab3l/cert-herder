@@ -2,8 +2,9 @@
 
 ## 0.3.0 (not released yet)
 
-For programs that use the HTTP API, such as the Go library and the Terraform provider. Nothing changes for clients
-of 0.1.0 and 0.2.0.
+For programs that use the HTTP API, such as the Go library and the Terraform provider. Clients of 0.1.0 and
+0.2.0 keep working; the one difference is that an import answers `names: []` in place of `null` for a certificate
+without names.
 
 - `GET /api/v1/version` returns the version of the server and of the API
 - Lists can be read in pages with `limit` and `cursor`, and filtered by exact `name`, zones by `domain` and
