@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.1 (2026-12-30)
+
+For a first production deployment. No new settings, and the database stays as it is.
+
+Added:
+- A [deployment guide](docs/deployment.md) with a Docker Compose example, from an empty server to a practised restore
+- An issue form, and a table of what works with what in the README
+
+Fixed:
+- An order that a crash interrupted is repeated after about 2 minutes, not 30. After repeated interruptions the wait
+  grows to an hour. An order that a controlled stop interrupted does not count as failed
+- A replica that has lost a certificate's lock no longer stores or delivers its result
+- "Needs attention" and filtered lists show the most urgent certificates first. New filters: Revoked, Ended
+- Reloading the page of a new API key no longer makes a second key
+- A form sent after the session ended says that nothing was saved, and leads back to that form
+- The history of a certificate follows its progress, and failed searches and updates are shown
+- Destinations no longer show a green "No login problem" when Vault cannot be reached
+
+Changed:
+- `.env.example` no longer turns on development mode or turns off the login
+- A replica without its database for 50 seconds gives up its running orders
+- `CERT_HERDER_RENEWAL_STALE_AFTER` is not needed any more
+- The foot of each page shows the server's version
+
 ## 0.4.0 (2026-12-30)
 
 **Before you upgrade: make a backup.** Going back to 0.3 means restoring it, because earlier versions refuse API keys

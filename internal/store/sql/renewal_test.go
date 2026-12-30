@@ -145,14 +145,67 @@ func checkRenewalLock(t *testing.T, s testStore) {
 	claim(now.Add(time.Second), false)
 
 	// A worker that lost its lock must not release the current one.
-	if err := s.FinishRenewal(ctx, req.ID, now.Add(-time.Hour), 0, nil); err != nil {
+	if err := s.FinishRenewal(ctx, req.ID, now.Add(-time.Hour-1), domain.StatusFailed, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	claim(now.Add(time.Second), false)
 
 	next := now.Add(time.Hour)
-	if err := s.FinishRenewal(ctx, req.ID, now, 3, &next); err != nil {
+	version := func(lock time.Time) error {
+		return s.InsertCertificateVersion(ctx, &domain.CertificateVersion{
+			CertificateID: req.ID, Lock: &lock, NotBefore: now, NotAfter: now.Add(time.Hour), ProviderKind: domain.ProviderKindACME,
+		})
+	}
+	// The holder keeps the fraction of a second, whatever it last heard from the database.
+	for _, to := range []time.Duration{time.Minute, time.Hour, time.Minute} {
+		if ok, err := s.ExtendRenewal(ctx, req.ID, now, now.Add(to)); err != nil || !ok {
+			t.Fatalf("extend by %s: %v %v", to, ok, err)
+		}
+	}
+	// Another one has nothing to say, however close its values are.
+	for _, other := range []time.Time{now.Add(time.Minute - 1), now.Add(time.Minute + 1), now.Add(time.Microsecond)} {
+		if ok, err := s.ExtendRenewal(ctx, req.ID, other, now.Add(time.Hour)); err != nil || ok {
+			t.Fatalf("extended by another: %v %v", ok, err)
+		}
+		if err := s.StartRenewal(ctx, req.ID, other, 1, nil); !errors.Is(err, port.ErrLockLost) {
+			t.Fatalf("start without the lock: %v", err)
+		}
+		if err := version(other); !errors.Is(err, port.ErrLockLost) {
+			t.Fatalf("store without the lock: %v", err)
+		}
+		if err := errors.Join(s.UncountRenewal(ctx, req.ID, other, 9), s.FinishRenewal(ctx, req.ID, other, domain.StatusFailed, 9, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.GetCertificate(ctx, req.ID); err != nil || got.RenewalStartedAt == nil || got.RenewalFailures != 0 {
+		t.Fatalf("another one changed it: %+v %v", got, err)
+	}
+	if err := s.StartRenewal(ctx, req.ID, now, 6, &next); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.UncountRenewal(ctx, req.ID, now, 5); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetCertificate(ctx, req.ID); err != nil || got.RenewalFailures != 5 || got.RenewalNextAttemptAt != nil {
+		t.Fatalf("uncounted: %+v %v", got, err)
+	}
+	if err := s.StartRenewal(ctx, req.ID, now, 1, &next); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := s.CertificateOverviews(ctx, &req.ID); err != nil || o[0].Status != domain.StatusRenewing || o[0].Failures != 0 {
+		t.Fatalf("shown while in progress: %+v %v", o, err)
+	}
+	if err := version(now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetCertificate(ctx, req.ID); err != nil || got.Status != domain.StatusIssued || got.RenewalFailures != 0 || got.RenewalNextAttemptAt != nil {
+		t.Fatalf("a crash now would leave %+v %v", got, err)
+	}
+	if err := s.FinishRenewal(ctx, req.ID, now, domain.StatusFailed, 3, &next); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetCertificate(ctx, req.ID); err != nil || got.Status != domain.StatusFailed || got.RenewalFailures != 3 {
+		t.Fatalf("got %+v %v", got, err)
 	}
 	rows, err := s.ListRenewalCandidates(ctx)
 	if err != nil {
@@ -170,9 +223,12 @@ func checkRenewalLock(t *testing.T, s testStore) {
 	if !found {
 		t.Fatal("a certificate left in renewing must stay visible to the scheduler")
 	}
-	claim(now.Add(time.Second), true)
-
-	if err := s.SetStatus(ctx, req.ID, domain.StatusRenewing); err != nil {
+	second := now.Add(time.Second + 1)
+	claim(second, true)
+	if ok, err := s.ExtendRenewal(ctx, req.ID, now, second); err != nil || ok {
+		t.Fatalf("taken back: %v %v", ok, err)
+	}
+	if err := s.StartRenewal(ctx, req.ID, second, 4, &next); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -187,11 +243,11 @@ func checkRenewalLock(t *testing.T, s testStore) {
 			t.Fatalf("status %s, want %s, lock %v, %v", got.Status, tc.status, got.RenewalStartedAt, err)
 		}
 	}
-	// The worker was only slow, and failed. That must still make the next attempt wait.
-	if err := s.FinishRenewal(ctx, req.ID, now.Add(time.Second), 4, &next); err != nil {
+	// The worker was only slow. What it does now must not count, but the attempt still does.
+	if err := s.FinishRenewal(ctx, req.ID, second, domain.StatusFailed, 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.GetCertificate(ctx, req.ID); err != nil || got.RenewalFailures != 4 || got.RenewalNextAttemptAt == nil {
+	if got, err := s.GetCertificate(ctx, req.ID); err != nil || got.Status != domain.StatusIssued || got.RenewalFailures != 4 || got.RenewalNextAttemptAt == nil {
 		t.Fatalf("got %+v %v", got, err)
 	}
 }

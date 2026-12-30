@@ -117,7 +117,7 @@ func TestService_Enqueue_rejects(t *testing.T) {
 	}
 }
 
-// After a crash the job is taken over long before the certificate's own lock expires.
+// After a crash the job can be taken over a little before the certificate's own lock expires.
 func TestService_jobWaitsForCertificateLock(t *testing.T) {
 	now := time.Now().UTC()
 	st, id, _ := lockingFixture(t, now)
@@ -152,7 +152,14 @@ func TestService_jobRunTwice_ordersOnce(t *testing.T) {
 				if err := h(t.Context(), j); err != nil {
 					t.Fatal(err)
 				}
-				_ = st.SetStatus(t.Context(), id, domain.StatusRenewing) // as a crash would leave it
+				// As a crash would leave it.
+				held := now.Add(-time.Hour)
+				if ok, err := st.ClaimRenewal(t.Context(), id, held, held); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				if err := st.StartRenewal(t.Context(), id, held, 1, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := h(t.Context(), j); err != nil {
 				t.Fatal(err)
@@ -199,7 +206,7 @@ func TestService_jobError_ignoresPastRetryTime(t *testing.T) {
 	if ok, err := st.ClaimRenewal(t.Context(), id, now, now); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if err := st.FinishRenewal(t.Context(), id, now, 1, &past); err != nil {
+	if err := st.FinishRenewal(t.Context(), id, now, "", 1, &past); err != nil {
 		t.Fatal(err)
 	}
 	s := &Service{Store: st, Clock: fixedClock{t: now}}

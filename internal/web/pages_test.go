@@ -34,7 +34,7 @@ func TestCertificate_createAndEdit(t *testing.T) {
 	}
 	s.contains(s.api("/certificates/"+f.cert), `"destination_ids":["`+f.destination)
 	page := s.get("/web/certificates/" + f.cert)
-	s.contains(page, "Waiting to be issued", "Waiting to be delivered to vault", "Test CA", "Renew now", "a.test", `hx-trigger="load delay:3s"`)
+	s.contains(page, "Waiting to be issued", "Waiting to be delivered to vault", "Test CA", "Renew now", "a.test", `hx-trigger="load delay:3s, retry"`)
 	s.contains(s.get("/web/certificates/"+f.cert+"/edit"), "a.test\nb.a.test", `value="10"`, `value="2099-01-01T00:00"`, `value="issuer:`+f.issuer+`" selected`, "checked")
 
 	path := "/web/certificates/" + f.cert
@@ -129,7 +129,7 @@ func TestCertificate_whatCanChangeWhilePolling(t *testing.T) {
 	s.save(http.StatusSeeOther, path, "name", "site", "domains", "a.test", "source", "manual", "destination_ids", f.destination)
 	s.post(http.StatusSeeOther, path+"/deliver")
 	page := s.get(path)
-	s.contains(page, `hx-select-oob="#state,#current"`, `name="key_type"`)
+	s.contains(page, `hx-select-oob="#state,#current,#history"`, `name="key_type"`)
 	_, current, _ := strings.Cut(page, `id="current"`)
 	current, _, _ = strings.Cut(current, "</section>")
 	s.contains(current, "SHA-256")

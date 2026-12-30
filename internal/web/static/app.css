@@ -38,6 +38,8 @@ ul { margin: 0; padding-left: 1.2rem; }
 .top nav a[aria-current] { color: var(--text); font-weight: 600; border-color: var(--accent); }
 .account { display: flex; align-items: center; gap: .75rem; color: var(--dim); }
 main { max-width: 72rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+footer { max-width: 72rem; margin: 0 auto; padding: 0 1rem 1.5rem; color: var(--dim); font-size: .9rem; }
+#offline { position: sticky; top: .5rem; z-index: 1; }
 .crumb { margin: 0 0 .25rem; font-size: .9rem; }
 .title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; margin-bottom: 1rem; }
 .title h2 { margin-bottom: 0; }

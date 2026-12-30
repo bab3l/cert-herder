@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,6 +72,8 @@ type certificateView struct {
 	mayWrite, mayReadK bool
 	maySign            bool
 	active             bool // something is about to change, so look again soon
+	pollEnded          bool // this answers the last look, so the notice about progress goes
+	poll               string
 	now                time.Time
 }
 
@@ -133,7 +136,31 @@ func certificatePage(c *call) error {
 	if v.health, err = c.judge(cert.ID, v.destinations); err != nil {
 		return err
 	}
+	v.showProgress(c.URL.Query().Get("done"), c.Header.Get("HX-Request") != "")
 	return c.render(http.StatusOK, certificateDetails(v))
+}
+
+// pollPath keeps the notice in the address, so that the pages that replace this one still have it.
+func (v *certificateView) pollPath() string {
+	if v.poll != "" {
+		return v.path() + "?done=" + url.QueryEscape(v.poll)
+	}
+	return v.path()
+}
+
+// showProgress makes a notice that promises progress true: once nothing is going on, it is shortened, and the
+// page that asked for the progress loses it.
+func (v *certificateView) showProgress(done string, polled bool) {
+	over, promises := progressOver[done]
+	switch {
+	case !promises:
+	case v.active:
+		v.poll = done
+	case polled:
+		v.Notice, v.pollEnded = "", true
+	default:
+		v.Notice = over
+	}
 }
 
 // judge returns the state of one certificate.

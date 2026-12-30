@@ -1,11 +1,15 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/bab3l/cert-herder/internal/api"
 	"github.com/bab3l/cert-herder/internal/api/apierr"
 	"github.com/bab3l/cert-herder/internal/domain"
 )
@@ -23,6 +27,8 @@ type apiKeysView struct {
 	form
 	keys []apiKey
 	now  time.Time
+	// once becomes the ID of the key that the form makes, so that sending it again cannot make another.
+	once string
 }
 
 func (k apiKey) state(now time.Time) (string, level) {
@@ -40,7 +46,7 @@ func (c *call) apiKeys(status int, f form) error {
 	if err != nil {
 		return err
 	}
-	return c.render(status, apiKeysPageView(apiKeysView{c.page("API keys", "/web/api-keys"), f, keys, c.now}))
+	return c.render(status, apiKeysPageView(apiKeysView{c.page("API keys", "/web/api-keys"), f, keys, c.now, uuid.NewString()}))
 }
 
 func apiKeysPage(c *call) error {
@@ -55,7 +61,13 @@ func createAPIKey(c *call) error {
 		if expires != nil {
 			in["expires_at"] = expires.Format(time.RFC3339Nano)
 		}
+		if id, err := uuid.Parse(c.PostFormValue("once")); err == nil && id != uuid.Nil {
+			c.Request = c.WithContext(api.WithObjectID(c.Context(), id))
+		}
 		err = c.api(http.MethodPost, "/credentials", in, &key)
+	}
+	if e := (*apierr.Error)(nil); errors.As(err, &e) && e.Code == "exists" {
+		return c.done("/web/api-keys", "key-exists") // the form was sent before, for example by a reload
 	}
 	if err != nil {
 		e := c.explain(err)

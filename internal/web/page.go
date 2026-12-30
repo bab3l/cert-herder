@@ -6,6 +6,7 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/bab3l/cert-herder/internal/apiauth"
+	buildversion "github.com/bab3l/cert-herder/internal/version"
 )
 
 // page is what the frame around every page needs.
@@ -15,6 +16,7 @@ type page struct {
 	Actor   string // empty if there is no login
 	Links   []link
 	Notice  string
+	Version string
 }
 
 type link struct{ Path, Text string }
@@ -43,10 +45,12 @@ var notices = map[string]string{
 	"ca-revoked":       "The CA was revoked.",
 	"ca-deleted":       "The CA was deleted.",
 	"root-key-deleted": "The root's key was deleted here.",
+	"key-exists": "This form had made its key already, so no second one was made. A key is shown only once: " +
+		"if you did not copy it, revoke it and create another.",
 }
 
 func (c *call) page(title, section string) page {
-	p := page{Title: title, Section: section, Notice: notices[c.URL.Query().Get("done")]}
+	p := page{Title: title, Section: section, Notice: notices[c.URL.Query().Get("done")], Version: buildversion.Version}
 	if c.h.Session != nil {
 		p.Actor = c.who.Actor
 	}
@@ -67,6 +71,14 @@ func (c *call) page(title, section string) page {
 		}
 	}
 	return p
+}
+
+// progressOver replaces the notices that promise progress once there is none.
+var progressOver = map[string]string{
+	"queued":            "Requested.",
+	"created-queued":    "Created. The certificate was requested.",
+	"deliver":           "Delivery requested.",
+	"revoked-replacing": "Revoked. A new certificate was requested.",
 }
 
 // level ranks how much something needs attention.

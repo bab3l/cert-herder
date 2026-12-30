@@ -44,6 +44,7 @@ templ apiKeysPageView(v apiKeysView) {
 		<h2>New key</h2>
 		@problem(v.Error)
 		<form class="edit" method="post" action="/web/api-keys">
+			<input type="hidden" name="once" value={ v.once }/>
 			<div class="field">
 				<label for="name">Name</label>
 				<input id="name" name="name" value={ v.get("name") } required maxlength="200" autocomplete="off" aria-describedby="name-h"/>

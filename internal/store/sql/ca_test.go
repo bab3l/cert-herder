@@ -467,7 +467,7 @@ func checkRevocationEffects(t *testing.T, s testStore) {
 	}
 
 	// Only what is meant to ends the status.
-	if err := s.SetStatus(ctx, first.ID, domain.StatusIssued); !errors.Is(err, port.ErrRevoked) {
+	if err := s.StartRenewal(ctx, first.ID, time.Time{}, 1, nil); !errors.Is(err, port.ErrRevoked) {
 		t.Error(err)
 	}
 	fresh := func(reopen bool) error {
@@ -479,7 +479,7 @@ func checkRevocationEffects(t *testing.T, s testStore) {
 	status(first, domain.StatusRevoked, true)
 	f.must(fresh(true))
 	status(first, domain.StatusIssued, false)
-	f.must(s.SetStatus(ctx, twin.ID, domain.StatusRevoked))
+	f.must(s.setRevoked(ctx, s.q, twin.ID.String()))
 	f.must(s.EnqueueJobReopening(ctx, job(twin, nil)))
 	status(twin, domain.StatusPending, true)
 

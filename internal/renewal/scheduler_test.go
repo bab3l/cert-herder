@@ -67,7 +67,7 @@ func TestScheduler_queuesDueRenewalsOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(list) != 1 || list[0].Kind != domain.JobCertRenewDue || list[0].TenantID != c.TenantID || wakes != 2 {
+		if len(list) != 1 || list[0].Kind != domain.JobCertRenewDue || list[0].TenantID != c.TenantID || list[0].MaxAttempts != 2 || wakes != 2 {
 			t.Fatalf("jobs %+v, wakes %d", list, wakes)
 		}
 	}
@@ -216,7 +216,7 @@ func TestScheduler_repairsAbandonedWork(t *testing.T) {
 		if ok, err := tenant.ClaimRenewal(t.Context(), c.ID, now.Add(-started), now.Add(-started)); err != nil || !ok {
 			t.Fatalf("claim: %v %v", ok, err)
 		}
-		if err := tenant.SetStatus(t.Context(), c.ID, domain.StatusRenewing); err != nil {
+		if err := tenant.StartRenewal(t.Context(), c.ID, now.Add(-started), 1, nil); err != nil {
 			t.Fatal(err)
 		}
 		return c.ID

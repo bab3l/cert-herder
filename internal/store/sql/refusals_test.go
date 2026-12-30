@@ -47,7 +47,7 @@ func checkRefusedKeys(t *testing.T, db *sqlx.DB, dialect string) {
 	for i := range old {
 		_, err := db.Exec(db.Rebind(`INSERT INTO audit_events (tenant_id, id, actor, action, resource_type, resource_id, created_at)
 			VALUES ('default', ?, 'unknown', 'credential.auth_failure', 'http', ?, ?)`),
-			fmt.Sprintf("00000000-0000-4000-8000-%012d", i), "/api/v1/"+strings.Repeat("é", 5000), formatTime(time.Now().Add(time.Duration(i)*time.Millisecond)))
+			fmt.Sprintf("00000000-0000-4000-8000-%012d", i), "/api/v1/"+strings.Repeat("é", 5000), formatTime(time.Now().Add(-2*time.Hour+time.Duration(i)*time.Millisecond)))
 		must(err)
 	}
 	must(Migrate(ctx, db, dialect))

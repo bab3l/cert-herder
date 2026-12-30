@@ -1,8 +1,10 @@
 # cert-herder
 
-Issues and renews TLS certificates and delivers them to HashiCorp Vault or OpenBao. Early development: see
-[ROADMAP.md](ROADMAP.md) for what works. Names are validated with DNS-01 through
-Route 53, or with HTTP-01.
+Issues and renews TLS certificates and delivers them to HashiCorp Vault or OpenBao. Names are validated with DNS-01
+through Route 53, or with HTTP-01.
+
+**Status:** public since 2026-12-30 and before 1.0. Try it beside what you have now before you depend on it; see
+[support and compatibility](#support-and-compatibility) and [ROADMAP.md](ROADMAP.md).
 
 ## Run it locally
 
@@ -12,28 +14,34 @@ Then open <http://127.0.0.1:8080>. This demo has no login and stores keys unencr
 
 ## Run it properly
 
-The service refuses to start without a master key and a login method.
+**For a server, follow [docs/deployment.md](docs/deployment.md):** Docker Compose with a TLS proxy, PostgreSQL,
+secrets as files, backups, restore, upgrade and hardening.
 
-    docker build -t cert-herder .    # or use the image of a release: ghcr.io/bab3l/cert-herder:0.3.0
-    docker run --rm cert-herder generate-master-key > master.key
-    printf 'admin:' > users.txt
-    docker run --rm -i cert-herder hash-password >> users.txt   # type a password, then Enter
-    chmod 644 master.key users.txt                              # must be readable by the container user
+The service refuses to start without a master key and a login method. To try that with one container and SQLite:
 
-    docker run -d -p 127.0.0.1:8080:8080 \
+    image=ghcr.io/bab3l/cert-herder:0.4.1
+    docker run --rm $image generate-master-key > master.key
+    read -rsp 'Password: ' password; echo                          # 12 characters or more
+    { printf 'admin:'; printf '%s\n' "$password" | docker run --rm -i $image hash-password; } > users.txt
+    sudo chown 65532:65532 master.key users.txt                    # the user of the container
+    sudo chmod 400 master.key users.txt
+
+    docker run -d --name cert-herder --restart unless-stopped --stop-timeout 60 -p 127.0.0.1:8080:8080 \
       -v cert-herder-data:/data \
       -v "$PWD/master.key:/run/secrets/master.key:ro" \
       -v "$PWD/users.txt:/run/secrets/users.txt:ro" \
       -e CERT_HERDER_MASTER_KEY_FILE=/run/secrets/master.key \
       -e CERT_HERDER_AUTH_MODE=basic \
       -e CERT_HERDER_BASIC_USERS_FILE=/run/secrets/users.txt \
-      cert-herder
+      $image
 
 **Back up the master key separately from the database.** Without it, no stored private key can be
 recovered. With both, anyone can read them all.
 
 Put a TLS reverse proxy in front and set `CERT_HERDER_PUBLIC_URL` to the `https://` address, so
-that session cookies are sent only over TLS. Name the proxy in `CERT_HERDER_TRUSTED_PROXIES`, so that the
+that session cookies are sent only over TLS. Set it before you make a [built-in CA](docs/internal-ca.md#revocation):
+without it, certificates have no address of a revocation list. `/metrics` needs no login: keep it off the public
+address with `CERT_HERDER_METRICS_LISTEN`. Name the proxy in `CERT_HERDER_TRUSTED_PROXIES`, so that the
 limit on failed logins counts for each client. See [docs/web.md](docs/web.md) for this and for the web interface.
 
 **Back up the database and stop every replica before upgrading.** Older versions cannot use the new
@@ -137,7 +145,7 @@ Consumers restrict who gets which names.
 | `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA, for the default tenant only; see `.env.example` |
 | `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/` and the version | Sent to the CA |
 | `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
-| `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried; at least `10m` |
+| `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | Not needed any more: interrupted orders are repeated after 2 minutes. Only locks taken by 0.4.0 or older last this long. At least `10m`, the same in all replicas; stop them all to change it |
 | `CERT_HERDER_CUSTOM_ACME_NETWORKS` | none | Private networks in which a certificate may name a CA itself (`custom_acme_url`): see [outgoing connections](docs/operations.md#outgoing-connections) |
 | `CERT_HERDER_PRIVATE_NETWORKS` | all | Private networks that issuers and destinations may be in, or `none` |
 | `CERT_HERDER_METRICS_LISTEN` | with the rest | Separate address for `/metrics`, which needs no login |
@@ -153,6 +161,27 @@ Consumers restrict who gets which names.
   object by its exact name.
 - `Idempotency-Key`, with a new random value for each object, makes it safe to repeat a `POST` that creates something.
 - `POST /api/v1/credentials` accepts a `secret` of your own, for programs that must not store the answer.
+
+## Support and compatibility
+
+cert-herder has one maintainer. Report problems as [issues](https://github.com/bab3l/cert-herder/issues/new/choose),
+and vulnerabilities [privately](SECURITY.md). Only the latest release gets fixes. Before 1.0 a new minor version can
+need new settings or change behaviour, which the [changelog](CHANGELOG.md) says; within API v1 nothing is removed.
+
+Upgrade the server first, then the clients.
+
+| cert-herder | [Terraform provider](https://github.com/bab3l/terraform-provider-certherder) | [Go library](https://github.com/bab3l/go-cert-herder) |
+|---|---|---|
+| 0.4 | 0.1, which warns that it was not tested with 0.4 | 0.1 |
+| 0.3 | 0.1 | 0.1 |
+| 0.1, 0.2 | none | 0.1, without paging, idempotency and the version |
+
+| Needs | Versions |
+|---|---|
+| Image and binaries | Linux, amd64 and arm64 |
+| Database | SQLite, built in; PostgreSQL 16 and 17 are tested |
+| Delivery and PKI | HashiCorp Vault or OpenBao, KV version 2 |
+| Terraform | 1.11 or later |
 
 ## Development
 

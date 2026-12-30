@@ -205,23 +205,6 @@ func (t *tenantStore) DeleteCertificate(ctx context.Context, id uuid.UUID) error
 	})
 }
 
-func (t *tenantStore) SetStatus(ctx context.Context, id uuid.UUID, status domain.CertificateStatus) error {
-	n, err := t.q.SetCertificateStatus(ctx, sqlcgen.SetCertificateStatusParams{
-		Status: string(status), UpdatedAt: formatTime(time.Now()), TenantID: t.tenant, ID: id.String(),
-	})
-	if err != nil || n > 0 {
-		return err
-	}
-	_, err = t.q.GetCertificate(ctx, sqlcgen.GetCertificateParams{TenantID: t.tenant, ID: id.String()})
-	if errors.Is(err, sql.ErrNoRows) {
-		return port.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	return port.ErrRevoked
-}
-
 func (t *tenantStore) ClaimRenewal(ctx context.Context, id uuid.UUID, startedAt, staleBefore time.Time) (bool, error) {
 	n, err := t.q.ClaimCertificateRenewal(ctx, sqlcgen.ClaimCertificateRenewalParams{
 		StartedAt: nullTime(&startedAt), UpdatedAt: formatTime(time.Now()),
@@ -230,13 +213,50 @@ func (t *tenantStore) ClaimRenewal(ctx context.Context, id uuid.UUID, startedAt,
 	return n == 1, err
 }
 
-// FinishRenewal does nothing if the lock has since been taken over by another worker.
-func (t *tenantStore) FinishRenewal(ctx context.Context, id uuid.UUID, startedAt time.Time, failures int, nextAttempt *time.Time) error {
-	_, err := t.q.FinishCertificateRenewal(ctx, sqlcgen.FinishCertificateRenewalParams{
+func (t *tenantStore) ExtendRenewal(ctx context.Context, id uuid.UUID, lock time.Time, to time.Time) (bool, error) {
+	n, err := t.q.ExtendCertificateRenewal(ctx, sqlcgen.ExtendCertificateRenewalParams{
+		ExtendTo: nullTime(&to), TenantID: t.tenant, ID: id.String(), Lock: lockID(lock),
+	})
+	return n == 1, err
+}
+
+func (t *tenantStore) StartRenewal(ctx context.Context, id uuid.UUID, lock time.Time, failures int, nextAttempt *time.Time) error {
+	n, err := t.q.StartCertificateRenewal(ctx, sqlcgen.StartCertificateRenewalParams{
 		Failures: int64(failures), NextAttemptAt: nullTime(nextAttempt), UpdatedAt: formatTime(time.Now()),
-		TenantID: t.tenant, ID: id.String(), StartedAt: nullTime(&startedAt),
+		TenantID: t.tenant, ID: id.String(), Lock: lockID(lock),
+	})
+	if err != nil || n > 0 {
+		return err
+	}
+	c, err := t.q.GetCertificate(ctx, sqlcgen.GetCertificateParams{TenantID: t.tenant, ID: id.String()})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return port.ErrNotFound
+	case err != nil:
+		return err
+	case c.Status == string(domain.StatusRevoked):
+		return port.ErrRevoked
+	}
+	return port.ErrLockLost
+}
+
+func (t *tenantStore) FinishRenewal(ctx context.Context, id uuid.UUID, lock time.Time, status domain.CertificateStatus, failures int, nextAttempt *time.Time) error {
+	_, err := t.q.FinishCertificateRenewal(ctx, sqlcgen.FinishCertificateRenewalParams{
+		Status: string(status), Failures: int64(failures), NextAttemptAt: nullTime(nextAttempt), UpdatedAt: formatTime(time.Now()),
+		TenantID: t.tenant, ID: id.String(), Lock: lockID(lock),
 	})
 	return err
+}
+
+func (t *tenantStore) UncountRenewal(ctx context.Context, id uuid.UUID, lock time.Time, failures int) error {
+	return t.q.UncountCertificateRenewal(ctx, sqlcgen.UncountCertificateRenewalParams{
+		Failures: int64(failures), TenantID: t.tenant, ID: id.String(), Lock: lockID(lock),
+	})
+}
+
+// lockID returns the part of a lock's value that stays the same while its holder extends it.
+func lockID(value time.Time) string {
+	return formatTime(value)[len("2006-01-02T15:04:05"):len("2006-01-02T15:04:05.000000000")]
 }
 
 func (t *tenantStore) CertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error) {
@@ -344,6 +364,15 @@ func (t *tenantStore) InsertCertificateVersion(ctx context.Context, v *domain.Ce
 		}
 		if c.Status == string(domain.StatusRevoked) && !v.Reopen {
 			return port.ErrRevoked
+		}
+		if v.Lock != nil {
+			held, err := parseTime(c.RenewalStartedAt.String)
+			if err != nil || lockID(held) != lockID(*v.Lock) {
+				return port.ErrLockLost
+			}
+			if err := q.ClearCertificateFailures(ctx, sqlcgen.ClearCertificateFailuresParams{TenantID: t.tenant, ID: id}); err != nil {
+				return err
+			}
 		}
 		compromised, err := t.keyCompromised(ctx, q, v.PublicKeyHash)
 		if err != nil {

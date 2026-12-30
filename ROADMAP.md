@@ -6,6 +6,8 @@ Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other C
 
 ## Current state
 
+Public since 2026-12-30. Phases 1 to 4 are done. Before 1.0.
+
 Working: SQLite/PostgreSQL store with isolated tenants, JSON API with scoped credentials, web interface,
 basic/LDAP login, audit log, OpenTelemetry. Public certificates through ACME with DNS-01 (Route 53) or HTTP-01,
 configured issuers and profiles, and renewal when the CA advises. Internal server and client certificates from a
@@ -71,14 +73,14 @@ Two repositories of their own, built and released like `go-netbox` and `terrafor
 - [x] `go-cert-herder`: Go library generated from the OpenAPI document, never edited by hand. Changes go through the
       generator's inputs; CI generates again and compares; decoding tolerates fields of newer servers; credentials
       never appear in debug output
-- [ ] `terraform-provider-certherder`, on the plugin framework: consumers and credentials first, then issuers,
+- [x] `terraform-provider-certherder`, on the plugin framework: consumers and credentials first, then issuers,
       profiles, DNS zones, destinations and certificates, each with import, drift detection and a data source
-- [ ] Private keys and secrets never enter state: write-only arguments, and an ephemeral resource to read a key
-- [ ] A check that warns when the server's version is not supported; one minor version of the provider for each
+- [x] Private keys and secrets never enter state: write-only arguments, and an ephemeral resource to read a key
+- [x] A check that warns when the server's version is not supported; one minor version of the provider for each
       group of compatible servers
-- [ ] Acceptance tests against real cert-herder containers, on SQLite and PostgreSQL and on each supported version;
+- [x] Acceptance tests against real cert-herder containers, on SQLite and PostgreSQL and on each supported version;
       a guard against breaking schema changes; examples that are validated; generated documentation
-- [ ] Signed releases with GoReleaser, and publication on the Terraform Registry
+- [x] Signed releases with GoReleaser, and publication on the Terraform Registry
 
 ### Phase 5: Full web interface and access control
 

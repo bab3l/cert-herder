@@ -39,10 +39,21 @@ type attempt struct {
 	nothing bool
 }
 
+type objectIDKey struct{}
+
+// WithObjectID is for callers inside this program. A request with this context that creates an API key gives it
+// this ID, so that the database refuses to make it twice. Nothing that a client sends can set it.
+func WithObjectID(ctx context.Context, id uuid.UUID) context.Context {
+	return context.WithValue(ctx, objectIDKey{}, id)
+}
+
 // newID returns the ID for the object that the request creates.
 func (c *call) newID() uuid.UUID {
 	if c.attempt != nil {
 		return c.attempt.ObjectID
+	}
+	if id, ok := c.Context().Value(objectIDKey{}).(uuid.UUID); ok {
+		return id
 	}
 	return uuid.New()
 }

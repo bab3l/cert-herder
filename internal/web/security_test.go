@@ -113,14 +113,14 @@ func TestPages_haveNoSecretsAndNoInlineCode(t *testing.T) {
 	pages["destination again"] = s.save(400, "/web/destinations/"+f.destination, "name", "x y", "secret", "typed-secret").Body.String()
 	pages["import again"] = s.post(400, "/web/certificates/import", "name", "x y", "pem", "typed-secret", "password", "typed-secret").Body.String()
 	inline := regexp.MustCompile(`(?i)<style|\sstyle=|\son[a-z]+=|<script[^>]*></script[^>]*>|javascript:|hx-on|hx-vals|hx-headers`)
-	script := `<script src="` + htmxFile + `" defer></script>`
+	script := `<script src="` + htmxFile + `" defer></script><script src="` + appFile + `" defer></script>`
 	for path, page := range pages {
 		for _, secret := range append(f.secrets, "typed-secret") {
 			if strings.Contains(page, secret) {
 				t.Errorf("%s shows the secret %s", path, secret)
 			}
 		}
-		if strings.Count(page, "<script") != 1 || !strings.Contains(page, script) {
+		if strings.Count(page, "<script") != 2 || !strings.Contains(page, script) {
 			t.Errorf("%s has other scripts", path)
 		}
 		if m := inline.FindString(strings.Replace(page, script, "", 1)); m != "" {
@@ -256,7 +256,7 @@ func TestMount_headersAndOtherSites(t *testing.T) {
 
 func TestStatic(t *testing.T) {
 	s := newSite(t)
-	for path, kind := range map[string]string{htmxFile: "text/javascript", "/web/static/app.css": "text/css", "/web/static/icon.svg": "image/svg+xml"} {
+	for path, kind := range map[string]string{htmxFile: "text/javascript", appFile: "text/javascript", "/web/static/app.css": "text/css", "/web/static/icon.svg": "image/svg+xml"} {
 		w := s.with(nil, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), kind) {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Header().Get("Content-Type"))

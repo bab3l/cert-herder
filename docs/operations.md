@@ -1,7 +1,8 @@
 # Operating cert-herder
 
-The commands below use the container from the [README](../README.md#run-it-properly), called
-`cert-herder` here, and for PostgreSQL a database called `certherder`. Adapt names and paths.
+For a server set up with [deployment.md](deployment.md), use its commands for backup, restore and upgrade. The commands
+below use a container called `cert-herder`, as in the [README](../README.md#run-it-properly), and for PostgreSQL a
+database called `certherder`. Adapt names and paths.
 
 ## Back up
 
@@ -187,9 +188,20 @@ They need PostgreSQL; with SQLite run exactly one. Give all of them the same set
 `CERT_HERDER_SESSION_REDIS_ADDR`, or people have to log in again whenever another replica answers.
 
 There is no leader. Every replica runs jobs and looks for work, and each job runs on one at a time. If a
-replica dies, another repeats its jobs after two minutes. When one is told to stop, it finishes running
-jobs for up to 40 seconds, so allow a minute (`docker stop -t 60`). The clocks must agree to within a few
-seconds.
+replica dies, another takes over its work ([after a crash](#after-a-crash)). When one is told to stop, it finishes
+running jobs for up to 40 seconds, so allow a minute (`docker stop -t 60`). The clocks must agree to within a few
+seconds; if they differ by more than a minute, two replicas can order the same certificate.
+
+## After a crash
+
+If the process is killed or its machine fails, nothing is lost: what it was doing is taken up again after about two
+minutes, by another replica or after the restart. For an order at a CA, the certificate shows `issuance already in
+progress` until then. If its orders are interrupted again, or failed before, the next one waits 15 minutes, then 30, and
+at most an hour, to spare the CA's limits. Whoever requests the certificate by hand gets it at once.
+
+A replica that cannot reach the database for 50 seconds gives up its orders, and they are repeated in the same way. A
+controlled stop waits up to 40 seconds for running work (`docker stop -t 60`). An order that takes longer is repeated after
+about two minutes, and does not count as interrupted.
 
 ## Refused API keys and logins
 

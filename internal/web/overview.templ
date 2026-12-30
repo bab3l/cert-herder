@@ -42,6 +42,9 @@ templ overviewView(o overview) {
 			</section>
 		} else if o.total > 0 {
 			<p class="notice good"><strong>Nothing needs attention.</strong> No certificate in use has a problem.</p>
+			if o.revoked > 0 {
+				<p><a href="/?state=revoked#all">{ count(o.revoked, "revoked certificate", "revoked certificates") }</a> not counted here: revoked certificates are not renewed.</p>
+			}
 		}
 		<section aria-labelledby="all">
 			<h2 id="all">All certificates</h2>

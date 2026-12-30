@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,14 +52,22 @@ type Service struct {
 	Advise func() // optional; asks for the CA's renewal advice on new versions soon
 	Audit  *audit.Logger
 	Clock  clock.Clock
-	// StaleAfter is how long an issuance lock is honoured before another worker may take over.
-	// Zero uses defaultStaleAfter.
+	// StaleAfter is the age at which the value of an issuance lock makes it free; see lockValue. All workers must
+	// agree on it. Zero uses defaultStaleAfter.
 	StaleAfter time.Duration
+
+	mu      sync.Mutex
+	running map[*lock]int // the orders in progress, with the failures before each
 }
 
 const (
 	defaultStaleAfter = 30 * time.Minute
 	persistTimeout    = 30 * time.Second
+	interruptTimeout  = 5 * time.Second
+	// orderTimeout allows for slow DNS and a slow CA.
+	orderTimeout = 30 * time.Minute
+	// maxInterruptedWait limits the wait after an interruption, which is hardly the CA's fault.
+	maxInterruptedWait = time.Hour
 )
 
 // ErrInProgress means another issuance or renewal is running for the same certificate.
@@ -81,7 +91,7 @@ func (s *Service) RenewACME(ctx context.Context, tenant domain.TenantID, id uuid
 }
 
 // RenewACMEIfDue renews only if the certificate is still due once its lock is held. It does nothing,
-// without error, if another worker has renewed it, is renewing it, or just failed. The scheduler decides from a list that may be
+// without error, if another worker has renewed it or just failed. The scheduler decides from a list that may be
 // out of date by the time it reaches a certificate, so the decision is repeated under the lock.
 func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id uuid.UUID, defaultLead time.Duration) error {
 	err := s.runObtain(ctx, tenant, id, true, func(cert *domain.Certificate, latest *domain.CertificateVersion) (decision, error) {
@@ -115,17 +125,10 @@ func (s *Service) RenewACMEIfDue(ctx context.Context, tenant domain.TenantID, id
 		}
 		return notDue, nil
 	})
-	if errors.Is(err, ErrInProgress) || errors.Is(err, errRevoked) {
+	if errors.Is(err, errRevoked) {
 		return nil
 	}
 	return err
-}
-
-func (s *Service) staleAfter() time.Duration {
-	if s.StaleAfter > 0 {
-		return s.StaleAfter
-	}
-	return defaultStaleAfter
 }
 
 // decision is the outcome of a check made while holding the certificate's lock.
@@ -154,8 +157,7 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 	ctx = context.WithoutCancel(ctx)
 
 	repo := s.Store.Tenant(tenant)
-	started := s.now()
-	claimed, err := repo.ClaimRenewal(ctx, id, started, started.Add(-s.staleAfter()))
+	lock, err := s.claim(ctx, repo, id)
 	if err != nil {
 		return err
 	}
@@ -167,17 +169,18 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 	if cert == nil {
 		return ErrNotFound
 	}
-	if !claimed {
+	if lock == nil {
 		return ErrInProgress
 	}
 	attempted := false
+	failures, next := cert.RenewalFailures, cert.RenewalNextAttemptAt
+	var status domain.CertificateStatus
 	var notAfter time.Time
 	defer func() {
-		failures, next := cert.RenewalFailures, cert.RenewalNextAttemptAt
 		switch {
-		case !attempted:
+		case !attempted, errors.Is(err, port.ErrLockLost):
 		case err != nil:
-			failures++
+			failures, status = cert.RenewalFailures+1, domain.StatusFailed
 			now := s.now()
 			t := now.Add(domain.RenewalRetryDelay(failures, now, notAfter))
 			next = &t
@@ -186,8 +189,8 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 		}
 		fctx, cancel := context.WithTimeout(ctx, persistTimeout)
 		defer cancel()
-		if ferr := repo.FinishRenewal(fctx, id, started, failures, next); ferr != nil {
-			err = errors.Join(err, fmt.Errorf("release issuance lock: %w", ferr))
+		if ferr := repo.FinishRenewal(fctx, id, lock.first, status, failures, next); ferr != nil {
+			err = notReleased(ctx, id, err, ferr)
 		}
 	}()
 	if cert.Status == domain.StatusRevoked {
@@ -212,15 +215,17 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 		case notDue:
 			return nil
 		case alreadyDone:
-			attempted = true
+			attempted, status = true, domain.StatusIssued
 			s.announce(ctx, cert)
-			return repo.SetStatus(ctx, id, domain.StatusIssued)
+			return nil
 		}
 	}
 	profile, issuer, err := permitted(ctx, repo, cert)
 	if err != nil {
 		// Not counted as an attempt: only a change by someone can help, not waiting.
-		return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
+		status = domain.StatusFailed
+		s.logFailure(ctx, cert, err)
+		return err
 	}
 	attempted = true
 	order := Order{Certificate: cert, Issuer: issuer, Usage: domain.UsageServer}
@@ -233,23 +238,77 @@ func (s *Service) runObtain(ctx context.Context, tenant domain.TenantID, id uuid
 	if cert.ProviderKind == domain.ProviderKindACME {
 		order.Usage = domain.UsageServer // ACME CAs may leave out client authentication
 	}
+	// Counted as a failure until it succeeds or [Service.Interrupt] is called. If the process dies, the first repeat may
+	// follow at once, but a process that dies of every order must not use up what the CA allows.
+	ahead, wait := cert.RenewalFailures+1, (*time.Time)(nil)
+	if cert.RenewalFailures > 0 {
+		now := s.now()
+		t := now.Add(min(domain.RenewalRetryDelay(cert.RenewalFailures, now, notAfter), maxInterruptedWait))
+		wait = &t
+	}
+	if err := repo.StartRenewal(ctx, id, lock.first, ahead, wait); err != nil {
+		return orRevoked(err)
+	}
+	failures, next = ahead, wait
+	defer s.track(lock, cert.RenewalFailures)()
 	if !renew {
-		return s.obtainSafely(ctx, repo, order, nil)
+		return s.obtainSafely(ctx, repo, lock, order, nil)
 	}
 	if profile != nil && profile.ReuseKey && !cert.KeyExposed && latest != nil {
 		// The key may have been revoked with another certificate.
 		compromised, err := repo.KeyCompromised(ctx, latest.PublicKeyHash)
 		if err != nil {
-			return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
+			s.logFailure(ctx, cert, err)
+			return err
 		}
 		if compromised {
-			return s.obtainSafely(ctx, repo, order, latest)
+			return s.obtainSafely(ctx, repo, lock, order, latest)
 		}
 		if order.Key, err = repo.GetVersionKey(ctx, id, latest.ID); err != nil {
-			return errors.Join(err, s.recordFailure(ctx, repo, cert, err))
+			s.logFailure(ctx, cert, err)
+			return err
 		}
 	}
-	return s.obtainSafely(ctx, repo, order, latest)
+	return s.obtainSafely(ctx, repo, lock, order, latest)
+}
+
+// track remembers an order in progress until the returned function is called.
+func (s *Service) track(l *lock, failures int) (done func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running == nil {
+		s.running = map[*lock]int{}
+	}
+	s.running[l] = failures
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.running, l)
+	}
+}
+
+// Interrupt is for a process that is about to stop although orders are in progress. They do not count as failed.
+func (s *Service) Interrupt() {
+	ctx, cancel := context.WithTimeout(context.Background(), interruptTimeout)
+	defer cancel()
+	s.mu.Lock()
+	running := maps.Clone(s.running)
+	s.mu.Unlock()
+	for l, failures := range running {
+		if err := l.repo.UncountRenewal(ctx, l.id, l.first, failures); err != nil {
+			slog.WarnContext(ctx, "an order that was interrupted counts as failed", "certificate_id", l.id, "error", err)
+		}
+	}
+}
+
+// notReleased handles the failure to release a lock after work that ended with err. The lock ends by itself, so
+// that is no reason to repeat work that succeeded.
+func notReleased(ctx context.Context, id uuid.UUID, err, cause error) error {
+	if err == nil {
+		slog.WarnContext(ctx, "could not release the issuance lock", "certificate_id", id, "error", cause)
+		return nil
+	}
+	return errors.Join(err, fmt.Errorf("release issuance lock: %w", cause))
 }
 
 // announce tells others about the certificate's newest version.
@@ -268,19 +327,18 @@ func (s *Service) announce(ctx context.Context, cert *domain.Certificate) {
 }
 
 // obtainSafely turns a panic into an error, so that it counts as a failure and backs off.
-func (s *Service) obtainSafely(ctx context.Context, repo port.CertificateRepository, order Order, replaces *domain.CertificateVersion) (err error) {
+func (s *Service) obtainSafely(ctx context.Context, repo port.CertificateRepository, lock *lock, order Order, replaces *domain.CertificateVersion) (err error) {
 	cert := order.Certificate
 	defer func() {
 		if p := recover(); p != nil {
 			slog.ErrorContext(ctx, "issuance panicked", "tenant_id", cert.TenantID, "certificate_id", cert.ID, "panic", p, "stack", string(debug.Stack()))
-			_ = repo.SetStatus(ctx, cert.ID, domain.StatusFailed)
 			err = errors.New("internal error")
 		}
 	}()
-	return s.obtainLocked(ctx, repo, order, replaces)
+	return s.obtainLocked(ctx, repo, lock, order, replaces)
 }
 
-func (s *Service) recordFailure(ctx context.Context, repo port.CertificateRepository, cert *domain.Certificate, cause error) error {
+func (s *Service) logFailure(ctx context.Context, cert *domain.Certificate, cause error) {
 	_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
 		Actor:        auth.Actor(ctx),
 		Action:       domain.AuditRenewalFail,
@@ -288,28 +346,23 @@ func (s *Service) recordFailure(ctx context.Context, repo port.CertificateReposi
 		ResourceID:   cert.ID.String(),
 		Details:      map[string]string{"error": cause.Error()},
 	})
-	return repo.SetStatus(ctx, cert.ID, domain.StatusFailed)
 }
 
 // obtainLocked replaces a version, or issues without telling the CA of an older one if replaces is nil.
-func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateRepository, order Order, replaces *domain.CertificateVersion) error {
+func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateRepository, lock *lock, order Order, replaces *domain.CertificateVersion) error {
 	cert, renew := order.Certificate, replaces != nil
 	id := cert.ID
-	prev := cert.Status
-	if err := repo.SetStatus(ctx, id, domain.StatusRenewing); err != nil {
-		return orRevoked(err)
-	}
-
 	_ = s.Audit.Log(ctx, cert.TenantID, domain.AuditEvent{
 		Actor:        auth.Actor(ctx),
 		Action:       domain.AuditRenewalStart,
 		ResourceType: "certificate",
 		ResourceID:   id.String(),
-		Details:      map[string]string{"renew": fmt.Sprint(renew), "previous_status": string(prev)},
+		Details:      map[string]string{"renew": fmt.Sprint(renew), "previous_status": string(cert.Status)},
 	})
 
-	// Half the lock lifetime leaves room to store the result before the lock goes stale.
-	octx, cancel := context.WithTimeout(ctx, s.staleAfter()/2)
+	lctx, stop := lock.keep(ctx)
+	defer stop()
+	octx, cancel := context.WithTimeout(port.WithLock(lctx), orderTimeout)
 	defer cancel()
 	var issued *port.IssuedCertificate
 	issuer, err := s.Issuer(octx, order)
@@ -320,6 +373,10 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 	default:
 		issued, err = issuer.Issue(octx, cert)
 	}
+	stop()
+	if err != nil && errors.Is(context.Cause(lctx), port.ErrLockLost) {
+		return port.ErrLockLost
+	}
 	var leaf *x509.Certificate
 	if err == nil {
 		leaf, err = checkIssued(issued, cert.Domains, order.Usage, s.now())
@@ -328,12 +385,13 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 		err = checkLifetime(leaf, order.Lifetime, s.now())
 	}
 	if err != nil {
-		_ = s.recordFailure(ctx, repo, cert, err)
+		s.logFailure(ctx, cert, err)
 		return err
 	}
 
 	iss := &domain.CertificateVersion{
 		CertificateID: id,
+		Lock:          &lock.first,
 		OrderedNames:  cert.Domains,
 		NotBefore:     leaf.NotBefore.UTC(),
 		NotAfter:      leaf.NotAfter.UTC(),
@@ -357,7 +415,12 @@ func (s *Service) obtainLocked(ctx context.Context, repo port.CertificateReposit
 			slog.WarnContext(ctx, "discarded a new certificate, because the certificate was revoked while the CA signed it",
 				"tenant_id", cert.TenantID, "certificate_id", id, "serial", iss.Serial)
 		}
-		_ = s.recordFailure(ctx, repo, cert, err)
+		if errors.Is(err, port.ErrLockLost) {
+			slog.WarnContext(ctx, "discarded a new certificate, because another worker has taken over",
+				"tenant_id", cert.TenantID, "certificate_id", id, "serial", iss.Serial)
+			return err
+		}
+		s.logFailure(ctx, cert, err)
 		return orRevoked(err)
 	}
 	s.announce(ctx, cert)

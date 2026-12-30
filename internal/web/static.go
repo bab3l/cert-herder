@@ -12,11 +12,12 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-//go:embed static/app.css static/icon.svg static/htmx-2.0.11.min.js
+//go:embed static/app.css static/icon.svg static/htmx-2.0.11.min.js static/app.js
 var staticFiles embed.FS
 
 const (
 	htmxFile = "/web/static/htmx-2.0.11.min.js"
+	appFile  = "/web/static/app.js"
 	// htmxConfig turns off what the Content-Security-Policy forbids, and the copies of pages that htmx would
 	// otherwise keep in the browser's storage.
 	htmxConfig = `{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true,"selfRequestsOnly":true}`

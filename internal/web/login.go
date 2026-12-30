@@ -20,10 +20,14 @@ func (h *Handlers) LoginGET(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	h.loginForm(w, r, http.StatusOK, loginView{next: safeNext(r.URL.Query().Get("next"))})
+	q := r.URL.Query()
+	h.loginForm(w, r, http.StatusOK, loginView{next: safeNext(q.Get("next")), ended: q.Get("ended") != ""})
 }
 
-type loginView struct{ next, user, err string }
+type loginView struct {
+	next, user, err string
+	ended           bool // the session ended while a form was open
+}
 
 func (h *Handlers) loginForm(w http.ResponseWriter, r *http.Request, status int, v loginView) {
 	if err := render(w, r, status, loginPage(v)); err != nil {
@@ -55,7 +59,7 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
 	if h.Limiter != nil && !h.Limiter.Attempt(r, user) {
 		refused()
-		h.loginForm(w, r, http.StatusTooManyRequests, loginView{next, user, "Too many failed attempts. Try again in 15 minutes."})
+		h.loginForm(w, r, http.StatusTooManyRequests, loginView{next: next, user: user, err: "Too many failed attempts. Try again in 15 minutes."})
 		return
 	}
 	var stamp string
@@ -70,7 +74,7 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 		}
 		refused()
 		w.Header().Set("Retry-After", "2")
-		h.loginForm(w, r, http.StatusServiceUnavailable, loginView{next, user, "Too many people are signing in at the moment, so your password was not checked. Try again in a few seconds."})
+		h.loginForm(w, r, http.StatusServiceUnavailable, loginView{next: next, user: user, err: "Too many people are signing in at the moment, so your password was not checked. Try again in a few seconds."})
 		return
 	}
 	if err != nil {
@@ -80,12 +84,12 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 			}
 			// The detail may name internal hosts, so it goes to the log only.
 			slog.ErrorContext(r.Context(), "login backend", "error", err)
-			h.loginForm(w, r, http.StatusServiceUnavailable, loginView{next, user, "Signing in does not work at the moment. The reason is in the service's log. Try again later."})
+			h.loginForm(w, r, http.StatusServiceUnavailable, loginView{next: next, user: user, err: "Signing in does not work at the moment. The reason is in the service's log. Try again later."})
 			return
 		}
 		refused()
 		h.Limiter.Delay(began)
-		h.loginForm(w, r, http.StatusUnauthorized, loginView{next, user, "Invalid username or password."})
+		h.loginForm(w, r, http.StatusUnauthorized, loginView{next: next, user: user, err: "Invalid username or password."})
 		return
 	}
 	if h.Limiter != nil {

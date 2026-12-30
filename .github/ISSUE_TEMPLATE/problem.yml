@@ -1,0 +1,71 @@
+name: Problem
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **A security problem does not belong here.** [Report it privately](https://github.com/bab3l/cert-herder/security/advisories/new).
+
+        Issues are public. Never paste keys, passwords, tokens or private keys, and replace names that you do not want to publish.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: "What you did, what you expected and what happened instead."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of cert-herder
+      description: "`GET /api/v1/version`, or the image's tag and digest"
+    validations:
+      required: true
+  - type: input
+    id: clients
+    attributes:
+      label: Other versions
+      description: "Terraform provider, Terraform or Go library, if they are involved"
+    validations:
+      required: false
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      options:
+        - PostgreSQL
+        - SQLite
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options:
+        - Compose example from docs/deployment.md
+        - Own Compose or Docker setup
+        - Kubernetes
+        - Binary or other
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: What is around it
+      description: "Reverse proxy, login (users file or LDAP), CA (which ACME CA, Vault PKI, built-in), Vault or OpenBao version"
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: "JSON lines from the container, around the time of the problem. Check them for names and addresses that you do not want to publish."
+      render: text
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Before you send this
+      options:
+        - label: I removed keys, passwords, tokens and private keys
+          required: true
