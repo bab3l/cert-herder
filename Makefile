@@ -1,4 +1,4 @@
-.PHONY: help setup-dev fmt vet lint gosec test test-integration openapi-check compose-up compose-down integration-up integration-down integration-test e2e hooks-help templ
+.PHONY: help setup-dev fmt vet lint test test-integration openapi-check compose-up compose-down integration-up integration-down integration-test e2e hooks-help templ
 
 help:
 	@echo "cert-herder Makefile"
@@ -39,9 +39,6 @@ vet:
 lint:
 	golangci-lint run ./...
 
-gosec:
-	gosec -exclude-dir=internal/integrationtests -exclude-dir=internal/store/sql/sqlcgen -tests=false ./...
-
 test:
 	go test ./... -race -count=1
 
@@ -75,6 +72,6 @@ test-integration: integration-test
 hooks-help:
 	@echo "Requires a git repo (.git). If none: git init"
 	@echo "Python venv: make setup-dev   (or scripts/setup-dev.ps1 / setup-dev.sh)"
-	@echo "Go tools on PATH: golangci-lint, gosec, goimports (see .pre-commit-config.yaml)"
+	@echo "Go tools on PATH: golangci-lint, goimports (see .pre-commit-config.yaml)"
 	@echo "Manual: .venv/Scripts/pre-commit run --all-files   (Windows)"
 	@echo "        .venv/bin/pre-commit run --all-files       (Unix)"

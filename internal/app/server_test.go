@@ -137,7 +137,8 @@ func TestNewHandler_loginRequiredAndLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Auth.Mode = "basic"
-	h := NewHandler(cfg, st, &audit.Logger{Repo: st}, nil, nil,
+	log := &audit.Logger{Repo: st}
+	h := NewHandler(cfg, st, log, nil, nil,
 		renewal.NewPolicy(cfg.ACME), auth.WithBasicUsers(map[string]string{"alice": string(hash)}))
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -159,5 +160,24 @@ func TestNewHandler_loginRequiredAndLimited(t *testing.T) {
 	}
 	if w := do(http.MethodPost, "/web/login", "username=alice&password=right"); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("after 10 failures: %d", w.Code)
+	}
+	log.Flush()
+	events, err := st.ListRecent(t.Context(), domain.DefaultTenant, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var single, total int
+	for _, e := range events {
+		if e.Action != domain.AuditLoginFailure {
+			continue
+		}
+		if e.Details["refused_in_total"] == "11" && e.Details["most_for"] == `"alice" (11)` && e.Details["most_from"] == `"192.0.2.1" (11)` {
+			total++
+		} else if e.Actor == "alice" && e.Details["address"] == "192.0.2.1" {
+			single++
+		}
+	}
+	if single != 1 || total != 1 {
+		t.Errorf("audit log %+v", events)
 	}
 }

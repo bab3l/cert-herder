@@ -5,4 +5,10 @@ ON CONFLICT (tenant_id, id) DO NOTHING;
 
 -- name: ListRecentAuditEvents :many
 SELECT * FROM audit_events WHERE tenant_id = sqlc.arg(tenant_id)
+AND action NOT IN ('credential.auth_failure', 'auth.login_failure')
+ORDER BY created_at DESC LIMIT sqlc.arg(row_limit);
+
+-- name: ListRecentRefusals :many
+SELECT * FROM audit_events WHERE tenant_id = sqlc.arg(tenant_id)
+AND action IN ('credential.auth_failure', 'auth.login_failure')
 ORDER BY created_at DESC LIMIT sqlc.arg(row_limit);

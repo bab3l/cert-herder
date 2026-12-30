@@ -54,16 +54,16 @@ func (i *Issuer) connect(ctx context.Context, client *http.Client, id accountID,
 	}
 	user, err := i.loadUser(ctx, id)
 	if err != nil {
-		return nil, "", err
+		return nil, "", ownError{err}
 	}
 	if !usable(user) {
 		unlock, err := lockAccount(ctx, id)
 		if err != nil {
-			return nil, "", err
+			return nil, "", ownError{err}
 		}
 		defer unlock()
 		if user, err = i.loadUser(ctx, id); err != nil {
-			return nil, "", err
+			return nil, "", ownError{err}
 		}
 	}
 	if usable(user) {
@@ -102,7 +102,7 @@ func (i *Issuer) loadUser(ctx context.Context, id accountID) (*legoUser, error) 
 	if err != nil {
 		// Older versions could encrypt the key with a passphrase, which is no longer supported.
 		slog.WarnContext(ctx, "stored ACME account key is unreadable; registering a new account", "directory", id.directory)
-		return nil, nil
+		return nil, nil //nolint:nilerr // no account means that a new one is registered
 	}
 	u := &legoUser{email: i.Email, key: key}
 	if blob.RegistrationURI != "" {
@@ -123,8 +123,8 @@ func (i *Issuer) register(ctx context.Context, core *api.Core, user *legoUser, i
 			HmacEncoded:          eab.HMACKeyBase64,
 		})
 	case core.GetDirectory().Meta.ExternalAccountRequired:
-		return jobs.Permanent(fmt.Errorf("%w: %s requires external account binding; set eab_key_id and the secret eab_hmac of a configured issuer",
-			ErrNotConfigured, id.directory))
+		return jobs.Permanent(ownError{fmt.Errorf("%w: %s requires external account binding; set eab_key_id and the secret eab_hmac of a configured issuer",
+			ErrNotConfigured, id.directory)})
 	default:
 		user.registration, err = registrar.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 	}
@@ -142,5 +142,8 @@ func (i *Issuer) register(ctx context.Context, core *api.Core, user *legoUser, i
 	if errors.Is(err, port.ErrExists) {
 		return nil // another replica has just stored an account; ours still works for this order
 	}
-	return err
+	if err != nil {
+		return ownError{err}
+	}
+	return nil
 }

@@ -99,6 +99,11 @@ func (a *Advisor) round(ctx context.Context) {
 }
 
 func (a *Advisor) askForTenant(ctx context.Context, store port.TenantStore, list []domain.RenewalCandidate) {
+	chosen, err := acme.Configured(ctx, store)
+	if err != nil {
+		slog.Error("list issuers for renewal advice", "tenant_id", store.TenantID(), "error", err)
+		return
+	}
 	byCA := map[string][]domain.RenewalCandidate{}
 	issuers := map[uuid.UUID]string{}
 	for _, r := range list {
@@ -126,7 +131,7 @@ func (a *Advisor) askForTenant(ctx context.Context, store port.TenantStore, list
 				if ctx.Err() != nil {
 					return
 				}
-				if err := a.ask(ctx, store, dir, r); err != nil && ctx.Err() == nil {
+				if err := a.ask(ctx, store, dir, chosen[dir], r); err != nil && ctx.Err() == nil {
 					slog.Warn("no renewal advice from the CA; earlier advice or the certificate's lifetime decides", "tenant_id", r.TenantID,
 						"certificate_id", r.CertificateID, "error", err)
 				}
@@ -172,14 +177,17 @@ func directory(ctx context.Context, store port.TenantStore, r domain.RenewalCand
 	return c.DirectoryURL, err
 }
 
-// ask stores the CA's answer. A failure leaves earlier advice in place.
-func (a *Advisor) ask(ctx context.Context, store port.TenantStore, dir string, r domain.RenewalCandidate) error {
+// ask stores the CA's answer. A failure leaves earlier advice in place. chosen means that an issuer has the directory dir.
+func (a *Advisor) ask(ctx context.Context, store port.TenantStore, dir string, chosen bool, r domain.RenewalCandidate) error {
 	v, err := store.GetVersion(ctx, r.CertificateID, r.VersionID)
 	if err != nil || v == nil {
 		return err
 	}
+	provider := cmp.Or(r.VersionProvider, r.ACMEProvider)
+	// The issuer of the version may have another directory by now, or be deleted.
+	custom := provider == domain.ACMECustom && !chosen && v.IssuerID == nil
 	actx, cancel := context.WithTimeout(ctx, askTimeout)
-	w, err := a.CA.RenewalWindow(actx, dir, v.LeafPEM, v.ChainPEM)
+	w, err := a.CA.RenewalWindow(actx, port.Directory{URL: dir, Custom: custom}, v.LeafPEM, v.ChainPEM)
 	cancel()
 	if ctx.Err() != nil {
 		return ctx.Err() // not the CA's fault; ask again in the next round

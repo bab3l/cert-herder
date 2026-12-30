@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/bab3l/cert-herder/internal/domain"
 	"github.com/bab3l/cert-herder/internal/httpchallenge"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/provider/acme/acmetest"
 )
@@ -68,8 +70,15 @@ func (r *recorder) check(t *testing.T, added int) {
 	}
 }
 
+// loopback lets certificates name the CA of a test.
+var loopback = outgoing.Policy{CustomACME: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
+
 func newTestIssuer(r *recorder) *Issuer {
-	return &Issuer{DNS: r, Accounts: &memAccounts{}, UserAgent: "test"}
+	return &Issuer{DNS: r, Accounts: &memAccounts{}, UserAgent: "test", Outgoing: loopback}
+}
+
+func newHTTPIssuer(store port.HTTP01TokenStore) *Issuer {
+	return &Issuer{HTTPStore: store, Accounts: &memAccounts{}, Outgoing: loopback}
 }
 
 func TestIssuer_apexAndWildcard(t *testing.T) {
@@ -102,7 +111,7 @@ func TestIssuer_http01(t *testing.T) {
 	store := &tokenLog{MemoryStore: httpchallenge.NewMemoryStore()}
 	req := ca.Request("example.com")
 	req.ChallengeType = domain.ChallengeHTTP01
-	if _, err := (&Issuer{HTTPStore: store, Accounts: &memAccounts{}}).Issue(t.Context(), req); err != nil {
+	if _, err := newHTTPIssuer(store).Issue(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.put) != 1 || !strings.HasPrefix(store.put[0], "token0 token0.") {
@@ -134,7 +143,7 @@ func TestIssuer_validationFails_hidesKeyAuthorization(t *testing.T) {
 	store := &tokenLog{MemoryStore: httpchallenge.NewMemoryStore()}
 	req := ca.Request("example.com")
 	req.ChallengeType = domain.ChallengeHTTP01
-	_, err := (&Issuer{HTTPStore: store, Accounts: &memAccounts{}}).Issue(t.Context(), req)
+	_, err := newHTTPIssuer(store).Issue(t.Context(), req)
 	var problem *legoacme.ProblemDetails
 	if err == nil || !strings.Contains(err.Error(), `want \"token0.[redacted]\"`) && !strings.Contains(err.Error(), `want "token0.[redacted]"`) || !errors.As(err, &problem) {
 		t.Fatalf("got %v", err)

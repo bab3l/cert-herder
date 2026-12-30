@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/bab3l/cert-herder/internal/dns"
 	"github.com/bab3l/cert-herder/internal/dns/route53test"
 	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/provider/acme"
 )
 
@@ -91,7 +93,9 @@ func pebbleSetup(t *testing.T) (*acme.Issuer, *route53test.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return acme.NewIssuer(solver, nil, &memAccounts{}, config.ACMEConfig{UserAgent: "cert-herder-pebble"}), fake
+	iss := acme.NewIssuer(solver, nil, &memAccounts{}, config.ACMEConfig{UserAgent: "cert-herder-pebble"})
+	iss.Outgoing.CustomACME = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	return iss, fake
 }
 
 func TestIntegration_Pebble_ApexWildcardAndTwoZones(t *testing.T) {
@@ -165,7 +169,7 @@ func TestIntegration_Pebble_RenewalInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	leaf := parseLeaf(t, first.CertificatePEM)
-	w, err := iss.RenewalWindow(t.Context(), pebbleDirectory, first.CertificatePEM, first.ChainPEM)
+	w, err := iss.RenewalWindow(t.Context(), port.Directory{URL: pebbleDirectory}, first.CertificatePEM, first.ChainPEM)
 	if err != nil || w == nil {
 		t.Fatalf("got %+v %v", w, err)
 	}

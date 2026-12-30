@@ -134,7 +134,7 @@ func (c *Client) refreshStatic(ctx context.Context, old *session) (*session, err
 		}
 		// A token may be barred from looking itself up. The real request shows whether it works.
 		if err != nil || !info.Renewable {
-			return &session{token: c.static}, nil
+			return &session{token: c.static}, nil //nolint:nilerr // see above
 		}
 		return newSession(c.static, start, seconds(info.TTL), true), nil
 	}

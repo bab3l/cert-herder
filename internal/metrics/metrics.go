@@ -187,11 +187,11 @@ func Observe(source Source, policy renewal.Policy) (stop func()) {
 	registration, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		s, err := r.read(ctx)
 		if err != nil {
-			return nil // Already reported. An error here would stop the export of all metrics.
+			return nil //nolint:nilerr // Already reported. An error here would stop the export of all metrics.
 		}
 		set := metric.WithAttributes
 		for _, b := range s.certificates.Breakdowns {
-			o.ObserveInt64(certificates, int64(b.Count), set(attribute.String("provider_kind", b.ProviderKind), attribute.String("status", b.Status),
+			o.ObserveInt64(certificates, b.Count, set(attribute.String("provider_kind", b.ProviderKind), attribute.String("status", b.Status),
 				attribute.String("acme_provider", b.ACMEProvider), attribute.String("challenge_type", b.ChallengeType)))
 		}
 		o.ObserveInt64(inWindow, s.inWindow)

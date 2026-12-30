@@ -16,6 +16,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revoked_at IS NU
 -- The key ID is what identifies the tenant, so this looks in all of them.
 SELECT * FROM credentials WHERE key_id = sqlc.arg(key_id);
 
+-- name: ReplaceSecretHash :exec
+UPDATE credentials SET secret_hash = sqlc.arg(new_hash)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND secret_hash = sqlc.arg(old_hash) AND revoked_at IS NULL;
+
 -- name: InsertBootstrappedKey :execrows
 INSERT INTO bootstrapped_keys (tenant_id, key_id) VALUES (sqlc.arg(tenant_id), sqlc.arg(key_id))
 ON CONFLICT DO NOTHING;

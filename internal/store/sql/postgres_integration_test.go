@@ -311,3 +311,15 @@ func TestIntegration_Postgres_Authorities(t *testing.T) {
 	}
 	checkAuthorityRaces(t, replicas)
 }
+
+func TestIntegration_Postgres_RefusedKeys(t *testing.T) {
+	checkRefusedKeys(t, privateSchema(t), dialectPostgres)
+}
+
+func TestIntegration_Postgres_RehashAPIKeys(t *testing.T) {
+	db := privateSchema(t)
+	if err := Migrate(t.Context(), db, dialectPostgres); err != nil {
+		t.Fatal(err)
+	}
+	checkRehash(t, newTestStore(db, dialectPostgres))
+}

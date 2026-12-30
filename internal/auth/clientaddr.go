@@ -31,6 +31,19 @@ func ClientAddr(r *http.Request, trusted []netip.Prefix) netip.Addr {
 	return addr
 }
 
+// ClientNetwork returns the address by which to count what a client does. It is that of [ClientAddr], or the network
+// for IPv6, because one customer usually controls a whole /64.
+func ClientNetwork(r *http.Request, trusted []netip.Prefix) string {
+	ip := ClientAddr(r, trusted)
+	if !ip.IsValid() {
+		return "unknown"
+	}
+	if p, err := ip.Prefix(64); err == nil && ip.Is6() {
+		return p.String()
+	}
+	return ip.String()
+}
+
 // parseAddr reads an address with or without a port.
 func parseAddr(s string) netip.Addr {
 	a, err := netip.ParseAddr(strings.Trim(s, "[]"))

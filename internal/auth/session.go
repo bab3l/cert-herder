@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/tls"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,8 +17,11 @@ import (
 	"github.com/bab3l/cert-herder/internal/domain"
 )
 
-// SessionUserKey is the [scs.SessionManager] string key for the signed-in principal name.
-const SessionUserKey = "user"
+// Keys in the [scs.SessionManager] for who signed in, and for the stamp from [ValidateCredentials].
+const (
+	SessionUserKey  = "user"
+	SessionStampKey = "stamp"
+)
 
 const (
 	sessionLifetime = 12 * time.Hour
@@ -29,12 +34,15 @@ func NewSessionManager(cfg config.Config) *scs.SessionManager {
 		return nil
 	}
 	sm := scs.New()
-	if addr := strings.TrimSpace(cfg.SessionRedisAddr); addr != "" {
+	if cfg.SessionRedisAddr != "" {
 		pool := &redis.Pool{
 			MaxIdle:     10,
 			IdleTimeout: 240 * time.Second,
 			Dial: func() (redis.Conn, error) {
-				return redis.Dial("tcp", addr)
+				if !strings.Contains(cfg.SessionRedisAddr, "://") {
+					return redis.Dial("tcp", cfg.SessionRedisAddr)
+				}
+				return redis.DialURL(cfg.SessionRedisAddr, redis.DialTLSConfig(&tls.Config{RootCAs: cfg.SessionRedisCAs, MinVersion: tls.VersionTLS12}))
 			},
 			TestOnBorrow: func(c redis.Conn, t time.Time) error {
 				if time.Since(t) < time.Minute {
@@ -57,20 +65,34 @@ func NewSessionManager(cfg config.Config) *scs.SessionManager {
 	return sm
 }
 
-// WebSessionMiddleware enforces browser session login for basic/LDAP, or anonymous access when auth is disabled.
-func WebSessionMiddleware(cfg config.AuthConfig, sessionManager *scs.SessionManager) func(http.Handler) http.Handler {
+// WebSessionMiddleware enforces browser session login for basic/LDAP, or anonymous access when auth is disabled. It
+// ends sessions of users who may no longer sign in.
+func WebSessionMiddleware(cfg config.AuthConfig, sessionManager *scs.SessionManager, opts ...MiddlewareOption) func(http.Handler) http.Handler {
 	if cfg.Mode == "disabled" {
 		return MiddlewareDisabled()
 	}
 	if sessionManager == nil {
 		return serviceUnavailableMiddleware("session manager required for web auth")
 	}
+	mo := collectOpts(opts)
+	users := &sessionUsers{stamp: func(ctx context.Context, user string) (string, error) { return userStamp(ctx, cfg, user, mo) }}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			user := sessionManager.GetString(r.Context(), SessionUserKey)
-			if user != "" {
-				next.ServeHTTP(w, r.WithContext(withWebUser(r.Context(), user)))
-				return
+			ctx := r.Context()
+			if user := sessionManager.GetString(ctx, SessionUserKey); user != "" {
+				valid, err := users.check(ctx, identity{user, sessionManager.GetString(ctx, SessionStampKey)})
+				if err != nil {
+					http.Error(w, "It is not possible to check your account at the moment. The reason is in the service's log. Try again later.", http.StatusServiceUnavailable)
+					return
+				}
+				if valid {
+					next.ServeHTTP(w, r.WithContext(withWebUser(ctx, user)))
+					return
+				}
+				slog.InfoContext(ctx, "ended the session of a user who was removed or changed", "user", user)
+				if err := sessionManager.Destroy(ctx); err != nil {
+					slog.ErrorContext(ctx, "web session", "error", err)
+				}
 			}
 			if r.Header.Get("HX-Request") != "" {
 				// Otherwise htmx would put the login form in the middle of the page.

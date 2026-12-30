@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/vaultclient"
 	"github.com/bab3l/cert-herder/internal/vaultlogin"
@@ -31,6 +32,9 @@ var errPaused = errors.New("waiting because the Vault server did not answer a mo
 
 // Provider makes signers for Vault PKI issuers, and keeps the login of each.
 type Provider struct {
+	// Outgoing limits the addresses of servers. Set it before using the provider.
+	Outgoing outgoing.Policy
+
 	allowHTTP bool
 	gate      vaultlogin.Gate
 
@@ -85,7 +89,7 @@ func (p *Provider) Signer(_ context.Context, store port.TenantStore, issuer *dom
 	key := clientKey{issuer.ID, l}
 	s := p.clients[key]
 	if s == nil {
-		client, err := l.Client(p.allowHTTP, p.gate.For(store, slog.With("issuer_id", issuer.ID), l))
+		client, err := l.Client(p.allowHTTP, p.Outgoing, p.gate.For(store, slog.With("issuer_id", issuer.ID), l))
 		if err != nil {
 			return nil, domain.InvalidError(err.Error())
 		}

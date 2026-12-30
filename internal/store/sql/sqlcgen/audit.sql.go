@@ -43,6 +43,7 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 
 const listRecentAuditEvents = `-- name: ListRecentAuditEvents :many
 SELECT tenant_id, id, actor, "action", resource_type, resource_id, details_json, created_at FROM audit_events WHERE tenant_id = ?1
+AND action NOT IN ('credential.auth_failure', 'auth.login_failure')
 ORDER BY created_at DESC LIMIT ?2
 `
 
@@ -53,6 +54,49 @@ type ListRecentAuditEventsParams struct {
 
 func (q *Queries) ListRecentAuditEvents(ctx context.Context, arg ListRecentAuditEventsParams) ([]AuditEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listRecentAuditEvents, arg.TenantID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditEvent{}
+	for rows.Next() {
+		var i AuditEvent
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.ID,
+			&i.Actor,
+			&i.Action,
+			&i.ResourceType,
+			&i.ResourceID,
+			&i.DetailsJson,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentRefusals = `-- name: ListRecentRefusals :many
+SELECT tenant_id, id, actor, "action", resource_type, resource_id, details_json, created_at FROM audit_events WHERE tenant_id = ?1
+AND action IN ('credential.auth_failure', 'auth.login_failure')
+ORDER BY created_at DESC LIMIT ?2
+`
+
+type ListRecentRefusalsParams struct {
+	TenantID string
+	RowLimit int64
+}
+
+func (q *Queries) ListRecentRefusals(ctx context.Context, arg ListRecentRefusalsParams) ([]AuditEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentRefusals, arg.TenantID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

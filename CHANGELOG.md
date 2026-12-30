@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.0 (2026-12-30)
+
+**Before you upgrade: make a backup.** Going back to 0.3 means restoring it, because earlier versions refuse API keys
+that the new version has used or made.
+
+Security:
+- Wrong API keys and failed logins can no longer fill the disk or hide other entries of the audit log: they are counted,
+  and stored in summaries. New metric `cert_herder_auth_refusals_total`
+- Operators can no longer use `custom_acme_url` to explore the server's network or to read answers from it. Only
+  administrators see why a connection failed
+- A web session ends when its user is removed or changed, in the users file or in LDAP
+- A flood of wrong passwords or API keys no longer uses up the CPU: few are checked at a time, and the others are
+  answered 503 (`busy` in the API) with `Retry-After`. Refused logins take at least a second
+- API keys that only begin like an old one of 72 characters are refused
+- Orders of an ACME server that ask for other names, or for more authorizations than names, are refused
+- The image is based on distroless static, without a C library. Images are scanned before they are published, and
+  releases have attestations of their build and contents: see `docs/verifying-releases.md`
+
+Changed:
+- Certificates that name a CA on a **private address** in `custom_acme_url` are not renewed until an administrator adds
+  an issuer with the same `directory_url`, or sets `CERT_HERDER_CUSTOM_ACME_NETWORKS`. The error says so
+- Link-local, multicast and cloud metadata addresses are refused everywhere
+- API keys are stored as SHA-256 hashes, which makes requests much faster. Existing keys keep working
+- Everybody must sign in to the web interface once more. Mount the directory of a users file, not the file itself, so
+  that changes are seen
+- Request headers are limited to 64 KiB
+- `CERT_HERDER_SESSION_REDIS_ADDR` is checked at the start: host, port and database number must be valid
+- The Go module is now `github.com/bab3l/cert-herder`
+
+Added:
+- `CERT_HERDER_CUSTOM_ACME_NETWORKS` and `CERT_HERDER_PRIVATE_NETWORKS`
+- `CERT_HERDER_LDAP_ADMIN_GROUP`
+- Redis with a password and TLS (`rediss://`), `CERT_HERDER_SESSION_REDIS_ADDR_FILE` and
+  `CERT_HERDER_SESSION_REDIS_CA_FILE`
+
 ## 0.3.0 (2026-12-29)
 
 For programs that use the HTTP API, such as the Go library and the Terraform provider. Clients of 0.1.0 and

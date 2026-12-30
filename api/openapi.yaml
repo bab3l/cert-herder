@@ -11,7 +11,8 @@ info:
     - `consumer`: read the certificates of one consumer, with their private keys
 
     An operation outside the role gives 403. An object that belongs to someone else gives 404, as if it did not
-    exist. Every error has the form of the `Error` schema.
+    exist. Every error has the form of the `Error` schema. During a flood of wrong API keys, any operation can answer 503
+    `busy` with `Retry-After`: the key was not checked, and nothing was done.
 
     **Compatibility.** `GET /api/v1/version` returns the server's version. Newer servers may add operations, optional
     parameters, response fields, error codes and enum values, so clients must accept ones that they do not know.
@@ -3237,7 +3238,7 @@ components:
         attempts: {type: integer}
         max_attempts: {type: integer}
         next_attempt_at: {type: string, format: date-time, description: Only while queued}
-        last_error: {type: string}
+        last_error: {type: string, description: "Why the last attempt failed. If a server could not be reached, only administrators get the cause, below a line break"}
         requested_by: {type: string}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
@@ -3253,7 +3254,7 @@ components:
         name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
         provider_kind: {$ref: "#/components/schemas/ProviderKind"}
         acme_provider: {$ref: "#/components/schemas/ACMEProvider"}
-        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom"}
+        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom. A private address works only if an issuer has the same directory_url, or CERT_HERDER_CUSTOM_ACME_NETWORKS allows it"}
         challenge_type: {$ref: "#/components/schemas/ChallengeType"}
         domains: {type: array, minItems: 1, items: {type: string}, description: Host names and IP addresses}
         metadata: {type: object, additionalProperties: {type: string}}
@@ -3274,7 +3275,7 @@ components:
         name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
         provider_kind: {$ref: "#/components/schemas/ProviderKind"}
         acme_provider: {$ref: "#/components/schemas/ACMEProvider"}
-        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom"}
+        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom. A private address works only if an issuer has the same directory_url, or CERT_HERDER_CUSTOM_ACME_NETWORKS allows it"}
         challenge_type: {$ref: "#/components/schemas/ChallengeType"}
         domains: {type: array, minItems: 1, items: {type: string}, description: Host names and IP addresses}
         metadata: {type: object, additionalProperties: {type: string}}
@@ -3295,7 +3296,7 @@ components:
         name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
         provider_kind: {$ref: "#/components/schemas/ProviderKind"}
         acme_provider: {$ref: "#/components/schemas/ACMEProvider"}
-        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom"}
+        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom. A private address works only if an issuer has the same directory_url, or CERT_HERDER_CUSTOM_ACME_NETWORKS allows it"}
         challenge_type: {$ref: "#/components/schemas/ChallengeType"}
         domains: {type: array, minItems: 1, items: {type: string}, description: Host names and IP addresses}
         metadata: {type: object, additionalProperties: {type: string}}
@@ -3325,7 +3326,7 @@ components:
         name: {type: string, description: "Unique for each consumer, and among certificates without one. New names must match ObjectName"}
         provider_kind: {$ref: "#/components/schemas/ProviderKind"}
         acme_provider: {$ref: "#/components/schemas/ACMEProvider"}
-        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom"}
+        custom_acme_url: {type: string, description: "Directory URL when acme_provider is custom. A private address works only if an issuer has the same directory_url, or CERT_HERDER_CUSTOM_ACME_NETWORKS allows it"}
         challenge_type: {$ref: "#/components/schemas/ChallengeType"}
         domains: {type: array, minItems: 1, items: {type: string}, description: Host names and IP addresses}
         metadata: {type: object, additionalProperties: {type: string}}
@@ -3512,7 +3513,7 @@ components:
         sequence: {type: integer, format: int64}
         has_private_key: {type: boolean, description: "False if the version is delivered without its key, because cert-herder does not have it"}
         revision: {type: string, description: "The destination's own version of the entry"}
-        last_error: {type: string, description: "Why the last attempt failed, or a note that someone had changed the entry"}
+        last_error: {type: string, description: "Why the last attempt failed, or a note that someone had changed the entry. If the destination could not be reached, only administrators get the cause, below a line break"}
         next_attempt_at: {type: string, format: date-time}
         delivered_at: {type: string, format: date-time}
         checked_at: {type: string, format: date-time}
@@ -3712,7 +3713,7 @@ components:
         config: {$ref: "#/components/schemas/VaultKVConfig"}
         revision: {$ref: "#/components/schemas/Revision"}
         secrets_set: {type: object, additionalProperties: {type: boolean}, description: Which secrets are stored}
-        login_error: {type: string, description: "Why the server last refused these credentials, or why they cannot be tried yet. Deliveries can still work for a while, with a token from an earlier login"}
+        login_error: {type: string, description: "Why the server last refused these credentials, or why they cannot be tried yet. Deliveries can still work for a while, with a token from an earlier login. If the server could not be reached, only administrators get the cause, below a line break"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 

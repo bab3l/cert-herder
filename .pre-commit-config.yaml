@@ -8,9 +8,8 @@
 # (then audit / trim). go.sum is excluded via baseline filters.
 # Keep .secrets.baseline UTF-8 without BOM (see .gitattributes).
 #
-# Also install tools on PATH: golangci-lint, gosec, goimports
+# Also install tools on PATH: golangci-lint, goimports
 #   go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
-#   go install github.com/securego/gosec/v2/cmd/gosec@latest
 #   go install golang.org/x/tools/cmd/goimports@latest
 #
 # Run manually: pre-commit run --all-files
@@ -49,6 +48,18 @@ repos:
       - id: golangci-lint-full
         args: [--fix]
 
+  # Workflow files only.
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
+    hooks:
+      - id: actionlint
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: a8821fe59d8acea05adef9c37bbe982230518200 # frozen: v1.34.0
+    hooks:
+      - id: zizmor
+        args: [--min-severity=high]
+
   - repo: local
     hooks:
       - id: gofmt
@@ -62,13 +73,6 @@ repos:
         name: goimports (local module)
         entry: goimports
         args: [-local, github.com/bab3l/cert-herder, -w, .]
-        language: system
-        pass_filenames: false
-
-      - id: gosec
-        name: gosec
-        entry: gosec
-        args: [-exclude-dir=internal/integrationtests, -exclude-dir=internal/store/sql/sqlcgen, -tests=false, ./...]
         language: system
         pass_filenames: false
 

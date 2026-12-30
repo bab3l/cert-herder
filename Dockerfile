@@ -24,7 +24,8 @@ RUN go run ${GO_LICENSES} check ./cmd/... --ignore github.com/bab3l/cert-herder 
     cp LICENSE /licenses/ && cp internal/web/static/htmx-LICENSE.txt /licenses/ && \
     mkdir /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/
 
-FROM gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5
+# Static programs need no C library: this base has only CA certificates, time zones, /tmp and the user.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 WORKDIR /data
 
 COPY --from=build /out/cert-herder /out/cert-herder-cli /usr/local/bin/

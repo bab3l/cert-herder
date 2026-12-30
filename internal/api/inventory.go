@@ -121,7 +121,7 @@ func (rs *resource[T, In]) dtos(c *call, list []T) ([]inventoryDTO[In], error) {
 		if out[i], err = rs.dto(&list[i]); err != nil {
 			return nil, err
 		}
-		out[i].LoginError = loginError(&list[i])
+		out[i].LoginError = c.errorText(loginError(&list[i]))
 	}
 	return out, nil
 }

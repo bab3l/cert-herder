@@ -555,14 +555,26 @@ type jobDTO struct {
 	FinishedAt    string `json:"finished_at,omitempty"`
 }
 
-func toJobDTO(j domain.Job) jobDTO {
+// errorText leaves out what only administrators may see of an error.
+func (c *call) errorText(s string) string {
+	return errorText(c.caller, s)
+}
+
+func errorText(p domain.Principal, s string) string {
+	if p.Role == domain.RoleAdmin {
+		return s
+	}
+	return domain.WithoutDetails(s)
+}
+
+func (c *call) jobDTO(j domain.Job) jobDTO {
 	var destination string
 	if j.TargetID != nil {
 		destination = j.TargetID.String()
 	}
 	d := jobDTO{
 		ID: j.ID.String(), Kind: string(j.Kind), CertificateID: j.SubjectID.String(), DestinationID: destination, State: string(j.State),
-		Attempts: j.Attempts, MaxAttempts: j.MaxAttempts, LastError: j.LastError, RequestedBy: j.RequestedBy,
+		Attempts: j.Attempts, MaxAttempts: j.MaxAttempts, LastError: c.errorText(j.LastError), RequestedBy: j.RequestedBy,
 		CreatedAt: formatTime(j.CreatedAt), UpdatedAt: formatTime(j.UpdatedAt),
 	}
 	if j.State == domain.JobQueued {
@@ -595,7 +607,7 @@ func (h *Handlers) enqueueACME(kind domain.JobKind) func(*call) error {
 		}
 		_ = h.audit(c, domain.AuditJobRequest, resourceCertificate, cert.ID.String(), map[string]string{"kind": string(kind), "job_id": j.ID.String()})
 		c.w.Header().Set("Location", "/api/v1/jobs/"+j.ID.String())
-		return c.json(http.StatusAccepted, toJobDTO(*j))
+		return c.json(http.StatusAccepted, c.jobDTO(*j))
 	}
 }
 
@@ -616,7 +628,7 @@ func (h *Handlers) getJob(c *call) error {
 			return err
 		}
 	}
-	return c.json(http.StatusOK, toJobDTO(*j))
+	return c.json(http.StatusOK, c.jobDTO(*j))
 }
 
 // unpagedJobs is how many jobs a client gets that does not know about paging.
@@ -637,5 +649,5 @@ func (h *Handlers) listJobs(c *call) error {
 	if list, err = paged(c, list, func(j *domain.Job) string { return newestFirst(j.CreatedAt, j.ID.String()) }); err != nil {
 		return err
 	}
-	return c.json(http.StatusOK, mapSlice(list, toJobDTO))
+	return c.json(http.StatusOK, mapSlice(list, c.jobDTO))
 }

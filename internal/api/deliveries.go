@@ -28,10 +28,10 @@ type deliveryDTO struct {
 	CheckedAt     *string `json:"checked_at,omitempty"`
 }
 
-func toDeliveryDTO(s delivery.Status) deliveryDTO {
+func (c *call) deliveryDTO(s delivery.Status) deliveryDTO {
 	d := deliveryDTO{
 		DestinationID: s.DestinationID.String(), Path: s.Path, Current: s.Current, State: string(s.State), Sequence: s.Sequence,
-		HasPrivateKey: s.HasPrivateKey, Revision: s.Revision, LastError: s.LastError, NextAttemptAt: formatTimePtr(s.NextAttemptAt),
+		HasPrivateKey: s.HasPrivateKey, Revision: s.Revision, LastError: c.errorText(s.LastError), NextAttemptAt: formatTimePtr(s.NextAttemptAt),
 		DeliveredAt: formatTimePtr(s.DeliveredAt), CheckedAt: formatTimePtr(s.CheckedAt),
 	}
 	if s.VersionID != uuid.Nil {
@@ -62,7 +62,7 @@ func (h *Handlers) listDeliveries(c *call) error {
 	}); err != nil {
 		return err
 	}
-	return c.json(http.StatusOK, mapSlice(list, toDeliveryDTO))
+	return c.json(http.StatusOK, mapSlice(list, c.deliveryDTO))
 }
 
 func (h *Handlers) deliver(c *call) error {
@@ -78,7 +78,7 @@ func (h *Handlers) deliver(c *call) error {
 	if err != nil {
 		return err
 	}
-	return c.json(http.StatusAccepted, mapSlice(list, toDeliveryDTO))
+	return c.json(http.StatusAccepted, mapSlice(list, c.deliveryDTO))
 }
 
 // hintDelivery makes a change to the certificate take effect soon. Without it, that happens a little later.

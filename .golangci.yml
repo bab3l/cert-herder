@@ -7,18 +7,29 @@ run:
 linters:
   default: none
   enable:
+    - bidichk
     - bodyclose
+    - durationcheck
     - errcheck
     - errorlint
-    - govet
+    - fatcontext
     - gocritic
+    - gosec
+    - govet
     - ineffassign
     - misspell
+    - nilerr
+    - nilnesserr
+    - noctx
     - revive
     - rowserrcheck
+    - spancheck
     - sqlclosecheck
     - staticcheck
+    - unconvert
+    - unparam
     - unused
+    - wastedassign
   settings:
     revive:
       rules:
@@ -28,3 +39,13 @@ linters:
       errorf: true
       asserts: true
       comparison: true
+  exclusions:
+    # Tests run programs, read files that they wrote and make requests without a context; gosec and noctx are for
+    # the code that ships. unparam there only asks to inline what a helper is told.
+    rules:
+      - path: (_test\.go|^internal/integrationtests/)
+        linters: [gosec, noctx, unparam]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

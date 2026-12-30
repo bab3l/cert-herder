@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/go-acme/lego/v4/acme/api"
 	"github.com/go-acme/lego/v4/challenge"
 	"go.opentelemetry.io/otel/attribute"
+	"golang.org/x/net/idna"
 
 	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/telemetry"
@@ -71,6 +73,7 @@ func (r httpResponder) Present(ctx context.Context, tasks []task) (func(context.
 type solver struct {
 	ctx       context.Context
 	core      *api.Core
+	names     []string // of the order
 	kind      challenge.Type
 	responder responder
 	// validated runs once all names are proven. An error stops the order before it is finalized.
@@ -99,9 +102,12 @@ func (s *solver) Solve(authzs []legoacme.Authorization) (err error) {
 			continue
 		}
 		label := challenge.GetTargetedDomain(a)
+		if !s.ordered(a.Identifier.Value) {
+			return fmt.Errorf("the CA wants a proof for %q, which was not ordered", label)
+		}
 		c, err := challenge.FindChallenge(s.kind, a)
 		if err != nil {
-			return fmt.Errorf("%s: the CA does not offer %s: %w", label, s.kind, err)
+			return ownError{fmt.Errorf("%s: the CA does not offer %s: %w", label, s.kind, err)}
 		}
 		keyAuth, err := s.core.GetKeyAuthorization(c.Token)
 		if err != nil {
@@ -115,7 +121,7 @@ func (s *solver) Solve(authzs []legoacme.Authorization) (err error) {
 		cleanUp, err := s.responder.Present(s.ctx, tasks)
 		defer s.cleanUp(cleanUp, len(tasks))
 		if err != nil {
-			return fmt.Errorf("publish challenges: %w", err)
+			return ownError{fmt.Errorf("publish challenges: %w", err)}
 		}
 	}
 	if err := s.validate(tasks); err != nil {
@@ -128,6 +134,13 @@ func (s *solver) Solve(authzs []legoacme.Authorization) (err error) {
 	return nil
 }
 
+func (s *solver) ordered(name string) bool {
+	return slices.ContainsFunc(s.names, func(n string) bool {
+		ascii, err := idna.ToASCII(strings.TrimPrefix(n, "*."))
+		return err == nil && strings.EqualFold(ascii, name)
+	})
+}
+
 // redact removes key authorizations from an error. CAs can quote the one they expected.
 func (s *solver) redact(err error) error {
 	if err == nil || s.thumbprint == "" || !strings.Contains(err.Error(), s.thumbprint) {
@@ -136,6 +149,7 @@ func (s *solver) redact(err error) error {
 	return redactedError{err, strings.ReplaceAll(err.Error(), s.thumbprint, "[redacted]")}
 }
 
+// redactedError has another text than the error it wraps.
 type redactedError struct {
 	error
 	text string
@@ -186,14 +200,20 @@ func (s *solver) waitValid(ctx context.Context, c legoacme.ExtendedChallenge) er
 		default:
 			for _, c := range a.Challenges {
 				if c.Error != nil {
+					boundProblem(c.Error)
 					return fmt.Errorf("the CA rejected the challenge: %w", c.Err())
 				}
 			}
-			return fmt.Errorf("the authorization is %s", a.Status)
+			err := fmt.Errorf("the authorization is %s", a.Status)
+			switch a.Status {
+			case legoacme.StatusInvalid, legoacme.StatusDeactivated, legoacme.StatusExpired, legoacme.StatusRevoked:
+				return ownError{err}
+			}
+			return err // it can be any text
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for the CA to validate: %w", ctx.Err())
+			return ownError{fmt.Errorf("waiting for the CA to validate: %w", ctx.Err())}
 		case <-time.After(wait):
 			wait = max(wait, min(wait*3/2, 10*time.Second))
 		}

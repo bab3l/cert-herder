@@ -134,7 +134,9 @@ func (h *Handlers) serve(rt route) http.HandlerFunc {
 		}
 		if err != nil {
 			w.Header().Del("Link") // of a page that could not be sent
-			apierr.Write(w, toAPIError(r, err))
+			e := *toAPIError(r, err)
+			e.Message = errorText(p, e.Message)
+			apierr.Write(w, &e)
 		}
 	}
 }

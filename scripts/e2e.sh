@@ -4,7 +4,8 @@
 # Vault is lost.
 #
 # Needs Docker, OpenSSL, Python 3 and curl, and Go unless E2E_BIN names a directory with static builds of both
-# programs. KEEP=1 leaves the containers running. Takes about a minute.
+# programs, or E2E_IMAGE an image to test, with the programs in it. KEEP=1 leaves the containers running. Takes
+# about a minute.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 
@@ -15,7 +16,7 @@ failures=0
 
 cleanup() {
 	[[ -n "${KEEP:-}" ]] && return
-	docker rm -fv "$name"-{1,2,pebble,postgres,vault} >/dev/null 2>&1
+	docker rm -fv "$name"-{1,2,files,pebble,postgres,vault} >/dev/null 2>&1
 	docker network rm "$name" >/dev/null 2>&1
 	rm -rf "$work"
 }
@@ -69,7 +70,14 @@ start() { docker run -d --network "$name" --name "$name-$1" --network-alias "$1"
 # --- Programs and servers
 
 bin=${E2E_BIN:-$work}
-if [[ -z "${E2E_BIN:-}" ]]; then
+if [[ -n "${E2E_IMAGE:-}" ]]; then
+	bin=$work
+	docker create --name "$name-files" "$E2E_IMAGE" >/dev/null || die "no image $E2E_IMAGE"
+	for program in cert-herder cert-herder-cli; do
+		docker cp "$name-files:/usr/local/bin/$program" "$bin/" >/dev/null || die "no $program in the image"
+	done
+	docker rm -v "$name-files" >/dev/null
+elif [[ -z "${E2E_BIN:-}" ]]; then
 	CGO_ENABLED=0 go build -o "$bin/" ./cmd/cert-herder ./cmd/cert-herder-cli || die "build failed"
 fi
 
@@ -96,16 +104,18 @@ secret_id=$(vault write -f -field=secret_id auth/approle/role/cert-herder/secret
 admin_key=ch_e2e.$(openssl rand -hex 16)
 master_key=$("$bin/cert-herder" generate-master-key)
 key=$admin_key
+server=(-v "$bin/cert-herder:/cert-herder:ro" gcr.io/distroless/static-debian13:nonroot /cert-herder)
+[[ -n "${E2E_IMAGE:-}" ]] && server=("$E2E_IMAGE")
 replicas=()
 for i in 1 2; do
 	# Pebble looks for the HTTP-01 answer at app.test:5002.
 	start "$i" --network-alias app.test -p 127.0.0.1::5002 --read-only -u 65532:65532 \
-		-v "$bin/cert-herder:/cert-herder:ro" -v "$work/pebble.pem:/pebble.pem:ro" -e LEGO_CA_CERTIFICATES=/pebble.pem \
+		-v "$work/pebble.pem:/pebble.pem:ro" -e LEGO_CA_CERTIFICATES=/pebble.pem \
 		-e CERT_HERDER_LISTEN=:5002 -e CERT_HERDER_DEV_MODE=true -e CERT_HERDER_AUTH_MODE=disabled \
 		-e CERT_HERDER_MASTER_KEY="$master_key" -e CERT_HERDER_DB_DRIVER=postgres \
 		-e CERT_HERDER_DATABASE_URL='postgres://ch:ch@postgres/ch?sslmode=disable' \
 		-e CERT_HERDER_API_BOOTSTRAP_JSON='[{"name":"e2e","key":"'"$admin_key"'","expires_at":"2099-01-01T00:00:00Z"}]' \
-		gcr.io/distroless/base-debian12:nonroot /cert-herder
+		"${server[@]}"
 	replicas+=("http://$(docker port "$name-$i" 5002/tcp | head -1)")
 done
 for r in "${replicas[@]}"; do wait_for curl -sf "$r/health"; done

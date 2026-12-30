@@ -18,6 +18,7 @@ import (
 
 	"github.com/bab3l/cert-herder/internal/config"
 	"github.com/bab3l/cert-herder/internal/dns"
+	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/provider/acme"
 )
 
@@ -80,7 +81,7 @@ func TestLive_ACME_Route53(t *testing.T) {
 	if directory == acme.URLLetsEncryptStaging {
 		assertLEStagingIssuer(t, leaf)
 	}
-	window, err := iss.RenewalWindow(ctx, directory, got.CertificatePEM, got.ChainPEM)
+	window, err := iss.RenewalWindow(ctx, port.Directory{URL: directory}, got.CertificatePEM, got.ChainPEM)
 	if err != nil {
 		t.Errorf("renewal information: %v", err)
 	}

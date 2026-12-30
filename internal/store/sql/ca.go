@@ -394,6 +394,9 @@ func (s *Store) ListDueCRLs(ctx context.Context, now time.Time) ([]domain.DueCRL
 }
 
 func (s *Store) GetCRL(ctx context.Context, crlID string) ([]byte, error) {
+	if _, err := uuid.Parse(crlID); err != nil {
+		return nil, nil //nolint:nilerr // anybody can ask, and there is no such list
+	}
 	der, err := s.q.GetCRL(ctx, crlID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && der == "") {
 		return nil, nil

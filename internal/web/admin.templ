@@ -80,7 +80,7 @@ templ apiKeyCreated(p page, k apiKey) {
 templ auditPageView(v auditView) {
 	@layout(v.page) {
 		<h1>Audit log</h1>
-		<p>The last { count(len(v.events), "event", "events") }, newest first. Older ones are in the database.</p>
+		<p>The last { count(len(v.events), "event", "events") }, newest first, with at most { count(shownEvents/4, "refusal", "refusals") } of logins and API keys. Older ones are in the database.</p>
 		<table role="table" class="cards">
 			<thead role="rowgroup">
 				<tr role="row">

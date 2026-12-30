@@ -58,7 +58,7 @@ func checkOutage(t *testing.T, cfg config.Config, st *sqlstore.Store, lose, rest
 	must(ts.CreateDestination(t.Context(), dest))
 
 	cfg.ACME.RenewalPollInterval = 50 * time.Millisecond
-	_, start := compose(cfg, st, 50*time.Millisecond)
+	_, start, _ := compose(cfg, st, 50*time.Millisecond)
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := start(ctx)
 	defer func() { cancel(); wait() }()

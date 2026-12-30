@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -14,6 +15,8 @@ import (
 // Logger records domain audit events and mirrors key fields onto the active span.
 type Logger struct {
 	Repo port.AuditRepository
+
+	refused refusals
 }
 
 // Log stores the event in the tenant's audit log. It also reports failures itself, because most
@@ -30,7 +33,14 @@ func (l *Logger) Log(ctx context.Context, tenant domain.TenantID, ev domain.Audi
 				attribute.String("audit.resource_id", ev.ResourceID),
 			))
 	}
-	err := l.Repo.Append(ctx, tenant, &ev)
+	return l.store(ctx, tenant, &ev)
+}
+
+func (l *Logger) store(ctx context.Context, tenant domain.TenantID, ev *domain.AuditEvent) error {
+	// What happened is recorded even if the client has left or its request has run out of time.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	err := l.Repo.Append(ctx, tenant, ev)
 	if err != nil {
 		slog.ErrorContext(ctx, "write audit event", "action", ev.Action, "tenant_id", tenant, "resource_id", ev.ResourceID, "error", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/bab3l/cert-herder/internal/clock"
 	"github.com/bab3l/cert-herder/internal/domain"
 	"github.com/bab3l/cert-herder/internal/jobs"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/port"
 )
 
@@ -55,6 +56,8 @@ type Service struct {
 	Wake func()
 	// Interval is how often Run looks for missing deliveries. Set it before calling Run.
 	Interval time.Duration
+	// Outgoing limits the addresses of destinations. Set it before using the service.
+	Outgoing outgoing.Policy
 
 	store   Store
 	audit   *audit.Logger
@@ -69,7 +72,7 @@ type Service struct {
 func New(store Store, alog *audit.Logger, clk clock.Clock, allowHTTP bool) *Service {
 	s := &Service{store: store, audit: alog, clock: clk, Interval: DefaultInterval, kick: make(chan struct{}, 1)}
 	s.clients = clients{now: s.now, open: func(tenant domain.TenantID, l login) (connection, error) {
-		return openVault(l, allowHTTP, s.gate(tenant, l))
+		return openVault(l, allowHTTP, s.Outgoing, s.gate(tenant, l))
 	}}
 	return s
 }

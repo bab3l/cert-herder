@@ -39,8 +39,11 @@ func TestSession_ends(t *testing.T) {
 					}
 					return w.Code
 				}
-				send(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { sm.Put(r.Context(), SessionUserKey, "bob") }))
-				page := WebSessionMiddleware(cfg.Auth, sm)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+				send(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					sm.Put(r.Context(), SessionUserKey, "bob")
+					sm.Put(r.Context(), SessionStampKey, basicStamp("hash"))
+				}))
+				page := WebSessionMiddleware(cfg.Auth, sm, WithBasicUsers(map[string]string{"bob": "hash"}))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 				n := 0
 				for time.Sleep(tc.pause); send(page) == http.StatusOK && n < 100; time.Sleep(tc.pause) {
 					n++
