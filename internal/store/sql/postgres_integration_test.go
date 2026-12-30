@@ -15,11 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
-	"github.com/cert-herder/cert-herder/internal/apikey"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
-	"github.com/cert-herder/cert-herder/internal/keystore"
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/apikey"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
+	"github.com/bab3l/cert-herder/internal/keystore"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 func TestIntegration_Postgres_MigrateAndCertificate(t *testing.T) {

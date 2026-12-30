@@ -14,7 +14,7 @@ import (
 	"github.com/a-h/templ"
 	templruntime "github.com/a-h/templ/runtime"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
 )
 
 func head(title string) templ.Component {

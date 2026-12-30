@@ -5,9 +5,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
-	"github.com/cert-herder/cert-herder/internal/apiauth"
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/apiauth"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // The service's own AWS identity may be able to change zones and assume roles that belong to somebody

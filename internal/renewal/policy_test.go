@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/config"
 )
 
 func TestPolicy_StaleBefore(t *testing.T) {

@@ -15,10 +15,10 @@ import (
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/registration"
 
-	cryptox "github.com/cert-herder/cert-herder/internal/crypto"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/jobs"
-	"github.com/cert-herder/cert-herder/internal/port"
+	cryptox "github.com/bab3l/cert-herder/internal/crypto"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/jobs"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 const accountDoesNotExist = "urn:ietf:params:acme:error:accountDoesNotExist"

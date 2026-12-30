@@ -9,7 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/acm/types"
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 // AWSACMSink imports the leaf certificate into AWS Certificate Manager (per-region).

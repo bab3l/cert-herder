@@ -8,7 +8,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/dns/armdns"
 
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 // AzureSolver updates TXT records in Azure DNS (armdns).

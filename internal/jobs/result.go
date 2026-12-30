@@ -3,7 +3,7 @@ package jobs
 import (
 	"errors"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // result says how an attempt of j ended that returned err: done, postponed, retry or failed.

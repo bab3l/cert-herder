@@ -11,10 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
-	"github.com/cert-herder/cert-herder/internal/apiauth"
-	"github.com/cert-herder/cert-herder/internal/crypto"
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/apiauth"
+	"github.com/bab3l/cert-herder/internal/crypto"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // The pages of the CAs of built-in issuers. Everything that cannot be undone is confirmed on a page of its own.

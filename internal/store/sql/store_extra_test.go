@@ -8,8 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/store/sqltest"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/store/sqltest"
 )
 
 // testStore is a store together with the data of its default tenant.

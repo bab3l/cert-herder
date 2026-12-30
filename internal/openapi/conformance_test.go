@@ -11,7 +11,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/cert-herder/cert-herder/internal/api"
+	"github.com/bab3l/cert-herder/internal/api"
 )
 
 // OpenAPIRelativePath is the spec path relative to the module root (repository root).

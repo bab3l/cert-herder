@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/provider/acme"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/provider/acme"
 )
 
 func skipIfRoute53Localstack(t *testing.T) {

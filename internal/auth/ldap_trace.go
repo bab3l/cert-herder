@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // tracedLDAP records requests to the LDAP server, without the names in them.

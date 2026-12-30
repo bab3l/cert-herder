@@ -9,9 +9,9 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
-	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/config"
 
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	sqlstore "github.com/bab3l/cert-herder/internal/store/sql"
 )
 
 func TestRun_InvalidDBDriver(t *testing.T) {

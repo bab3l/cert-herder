@@ -16,10 +16,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
-	"github.com/cert-herder/cert-herder/internal/apiauth"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/apiauth"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 func (c *call) mayWrite() bool { return c.may(apiauth.CertificatesWrite) }

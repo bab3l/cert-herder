@@ -21,12 +21,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/dns/route53test"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/provider/acme/acmetest"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
-	"github.com/cert-herder/cert-herder/internal/store/sqltest"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/dns/route53test"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/provider/acme/acmetest"
+	sqlstore "github.com/bab3l/cert-herder/internal/store/sql"
+	"github.com/bab3l/cert-herder/internal/store/sqltest"
 )
 
 // lockedBuffer collects log output from several goroutines.

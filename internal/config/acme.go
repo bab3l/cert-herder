@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/version"
+	"github.com/bab3l/cert-herder/internal/version"
 )
 
 // EABCredentials holds External Account Binding material for a specific ACME directory URL.

@@ -15,8 +15,8 @@ import (
 	"github.com/go-acme/lego/v4/challenge"
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/cert-herder/cert-herder/internal/port"
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 const (

@@ -10,7 +10,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/certtest"
+	"github.com/bab3l/cert-herder/internal/certtest"
 )
 
 // limited returns what the document limits by number or length in requests, by schema and field.

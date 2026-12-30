@@ -3,7 +3,7 @@ package auth
 import (
 	"context"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 type ctxKey int

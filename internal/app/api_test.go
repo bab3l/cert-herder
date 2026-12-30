@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 func TestAPI_version(t *testing.T) {

@@ -2,7 +2,7 @@
 
 Centralized TLS certificate lifecycle service: ACME (Let’s Encrypt and other CAs), manual upload and CSR workflows, DNS-01 / HTTP-01 challenges, and distribution to secrets stores (AWS, Vault, Azure). This document tracks intent and sequencing; it is not a commitment calendar.
 
-**Source:** [github.com/bab3l/cert-herder](https://github.com/bab3l/cert-herder) (private until ~1.0). Remote: `https://github.com/bab3l/cert-herder.git`. The Go `module` path in `go.mod` is still `github.com/cert-herder/cert-herder`; aligning it with this org/repo is a separate rename when you want `go install github.com/bab3l/cert-herder/...` to match reality.
+**Source:** [github.com/bab3l/cert-herder](https://github.com/bab3l/cert-herder), which is also the Go module path.
 
 ## Current state
 

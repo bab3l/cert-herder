@@ -11,10 +11,10 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/cert-herder/cert-herder/internal/keystore"
-	"github.com/cert-herder/cert-herder/internal/pfxproc"
-	"github.com/cert-herder/cert-herder/internal/telemetry"
-	"github.com/cert-herder/cert-herder/internal/version"
+	"github.com/bab3l/cert-herder/internal/keystore"
+	"github.com/bab3l/cert-herder/internal/pfxproc"
+	"github.com/bab3l/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/version"
 )
 
 func main() {

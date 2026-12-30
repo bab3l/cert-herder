@@ -15,8 +15,8 @@ import (
 
 	mdns "github.com/miekg/dns"
 
-	"github.com/cert-herder/cert-herder/internal/dns/route53test"
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/dns/route53test"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 const apexTXT = "_acme-challenge.example.com."

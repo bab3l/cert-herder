@@ -7,10 +7,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/port"
-	"github.com/cert-herder/cert-herder/internal/vaultclient"
-	"github.com/cert-herder/cert-herder/internal/vaultlogin"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/vaultclient"
+	"github.com/bab3l/cert-herder/internal/vaultlogin"
 )
 
 // loginRetry is when to look again if a refusal could not be handled.

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/audit"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
-	"github.com/cert-herder/cert-herder/internal/store/sqltest"
+	"github.com/bab3l/cert-herder/internal/audit"
+	"github.com/bab3l/cert-herder/internal/domain"
+	sqlstore "github.com/bab3l/cert-herder/internal/store/sql"
+	"github.com/bab3l/cert-herder/internal/store/sqltest"
 )
 
 func TestMiddleware_missingAndValid(t *testing.T) {

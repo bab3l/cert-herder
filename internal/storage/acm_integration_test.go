@@ -18,8 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 func TestIntegration_AWSACMSink_ImportCertificate(t *testing.T) {

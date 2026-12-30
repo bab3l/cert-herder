@@ -61,7 +61,7 @@ repos:
       - id: goimports
         name: goimports (local module)
         entry: goimports
-        args: [-local, github.com/cert-herder/cert-herder, -w, .]
+        args: [-local, github.com/bab3l/cert-herder, -w, .]
         language: system
         pass_filenames: false
 

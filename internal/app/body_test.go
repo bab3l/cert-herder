@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/cert-herder/cert-herder/internal/audit"
-	"github.com/cert-herder/cert-herder/internal/auth"
-	"github.com/cert-herder/cert-herder/internal/renewal"
+	"github.com/bab3l/cert-herder/internal/audit"
+	"github.com/bab3l/cert-herder/internal/auth"
+	"github.com/bab3l/cert-herder/internal/renewal"
 )
 
 // pipeListener hands out one connection.

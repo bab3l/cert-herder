@@ -38,12 +38,12 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"software.sslmate.com/src/go-pkcs12"
 
-	"github.com/cert-herder/cert-herder/internal/audit"
-	"github.com/cert-herder/cert-herder/internal/auth"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/pfxproc"
-	"github.com/cert-herder/cert-herder/internal/renewal"
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/audit"
+	"github.com/bab3l/cert-herder/internal/auth"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/pfxproc"
+	"github.com/bab3l/cert-herder/internal/renewal"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // TestMain lets the test binary be the child process that decodes PKCS#12 files.

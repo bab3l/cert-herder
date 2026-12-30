@@ -8,8 +8,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen"
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/store/sql/sqlcgen"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // tracedDB makes a span for each query, named as sqlc knows it, inside a trace that is recorded. The regular

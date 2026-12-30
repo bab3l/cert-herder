@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // webRoles are the roles offered for new keys. A consumer's key is created through the API, which can

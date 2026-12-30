@@ -7,7 +7,7 @@ import (
 
 	"github.com/gomodule/redigo/redis"
 
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
 )
 
 func TestIntegration_Redis_SessionBackendPing(t *testing.T) {
