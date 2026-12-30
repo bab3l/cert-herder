@@ -175,29 +175,34 @@ func TestLoad_sessionStore(t *testing.T) {
 }
 
 func TestLoad_AuthRules(t *testing.T) {
-	const mode, users, host, tls, dev = "CERT_HERDER_AUTH_MODE", "CERT_HERDER_BASIC_USERS_FILE",
-		"CERT_HERDER_LDAP_HOST", "CERT_HERDER_LDAP_TLS", "CERT_HERDER_DEV_MODE"
+	const mode, users, host, tls, dev, plain = "CERT_HERDER_AUTH_MODE", "CERT_HERDER_BASIC_USERS_FILE",
+		"CERT_HERDER_LDAP_HOST", "CERT_HERDER_LDAP_TLS", "CERT_HERDER_DEV_MODE", "CERT_HERDER_LDAP_ALLOW_UNENCRYPTED"
 	for name, tc := range map[string]struct {
 		env      map[string]string
 		ok       bool
 		wantPort int
 	}{
-		"login required":            {env: map[string]string{}},
-		"disabled outside dev mode": {env: map[string]string{mode: "disabled"}},
-		"disabled in dev mode":      {env: map[string]string{mode: "disabled", dev: "true"}, ok: true, wantPort: 389},
-		"basic without users file":  {env: map[string]string{mode: "basic"}},
-		"basic":                     {env: map[string]string{mode: "basic", users: "/u"}, ok: true, wantPort: 389},
-		"ldap without host":         {env: map[string]string{mode: "ldap"}},
-		"ldap defaults to starttls": {env: map[string]string{mode: "ldap", host: "h"}, ok: true, wantPort: 389},
-		"ldaps":                     {env: map[string]string{mode: "ldap", host: "h", tls: "ldaps"}, ok: true, wantPort: 636},
-		"plain ldap":                {env: map[string]string{mode: "ldap", host: "h", tls: "none"}},
-		"invalid tls":               {env: map[string]string{mode: "ldap", host: "h", tls: "maybe"}},
-		"invalid dev mode":          {env: map[string]string{mode: "basic", users: "/u", dev: "maybe"}},
+		"login required":              {env: map[string]string{}},
+		"disabled outside dev mode":   {env: map[string]string{mode: "disabled"}},
+		"disabled in dev mode":        {env: map[string]string{mode: "disabled", dev: "true"}, ok: true, wantPort: 389},
+		"basic without users file":    {env: map[string]string{mode: "basic"}},
+		"basic":                       {env: map[string]string{mode: "basic", users: "/u"}, ok: true, wantPort: 389},
+		"ldap without host":           {env: map[string]string{mode: "ldap"}},
+		"ldap defaults to starttls":   {env: map[string]string{mode: "ldap", host: "h"}, ok: true, wantPort: 389},
+		"ldaps":                       {env: map[string]string{mode: "ldap", host: "h", tls: "ldaps"}, ok: true, wantPort: 636},
+		"plain ldap":                  {env: map[string]string{mode: "ldap", host: "h", tls: "none"}},
+		"plain ldap refused":          {env: map[string]string{mode: "ldap", host: "h", tls: "none", plain: "false"}},
+		"plain ldap allowed":          {env: map[string]string{mode: "ldap", host: "h", tls: "none", plain: "true"}, ok: true, wantPort: 389},
+		"plain ldap in dev mode":      {env: map[string]string{mode: "ldap", host: "h", tls: "none", dev: "true"}, ok: true, wantPort: 389},
+		"plain ldap, unclear":         {env: map[string]string{mode: "ldap", host: "h", tls: "none", plain: "maybe"}},
+		"allowing it permits no more": {env: map[string]string{mode: "disabled", plain: "true"}},
+		"invalid tls":                 {env: map[string]string{mode: "ldap", host: "h", tls: "maybe"}},
+		"invalid dev mode":            {env: map[string]string{mode: "basic", users: "/u", dev: "maybe"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CERT_HERDER_MASTER_KEY", "k")
 			t.Setenv("CERT_HERDER_LDAP_PORT", "")
-			for _, k := range []string{mode, users, host, tls, dev} {
+			for _, k := range []string{mode, users, host, tls, dev, plain} {
 				t.Setenv(k, tc.env[k])
 			}
 			c, err := Load()

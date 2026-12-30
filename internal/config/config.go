@@ -40,7 +40,7 @@ type Config struct {
 type AuthConfig struct {
 	Mode, BasicUsersFile, LDAPHost, LDAPBindDN, LDAPBindPassword, LDAPBaseDN, LDAPUserFilter string
 	LDAPPort                                                                                 int
-	// LDAPTLS is starttls, ldaps, or none (development mode only).
+	// LDAPTLS is starttls, ldaps, or none (only with CERT_HERDER_LDAP_ALLOW_UNENCRYPTED or in development mode).
 	LDAPTLS string
 	// LDAPCAFile is an optional PEM bundle for the LDAP server; empty uses the system roots.
 	LDAPCAFile string
@@ -145,8 +145,12 @@ func (a *AuthConfig) finish(devMode bool) error {
 	case "ldaps":
 		port = 636
 	case "none":
-		if !devMode {
-			return fmt.Errorf("CERT_HERDER_LDAP_TLS=none sends passwords unencrypted; it is allowed only with CERT_HERDER_DEV_MODE=true")
+		allowed, err := getenvBool("CERT_HERDER_LDAP_ALLOW_UNENCRYPTED")
+		if err != nil {
+			return err
+		}
+		if !allowed && !devMode {
+			return fmt.Errorf("CERT_HERDER_LDAP_TLS=none sends passwords unencrypted; to accept that, set CERT_HERDER_LDAP_ALLOW_UNENCRYPTED=true")
 		}
 	default:
 		return fmt.Errorf("CERT_HERDER_LDAP_TLS must be starttls, ldaps, or none")

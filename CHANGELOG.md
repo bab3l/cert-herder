@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2 (2026-12-31)
+
+Added:
+- `CERT_HERDER_LDAP_ALLOW_UNENCRYPTED=true` permits `CERT_HERDER_LDAP_TLS=none` without development mode, for LDAP servers
+  that have no TLS. [Passwords are then readable on the network](docs/deployment.md#ldap-without-tls)
+
 ## 0.4.1 (2026-12-30)
 
 For a first production deployment. No new settings, and the database stays as it is.

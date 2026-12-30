@@ -127,7 +127,8 @@ Consumers restrict who gets which names.
 | `CERT_HERDER_AUTH_MODE` | required | `basic` or `ldap` |
 | `CERT_HERDER_BASIC_USERS_FILE` | | Lines of `username:hash`, for `basic` |
 | `CERT_HERDER_LDAP_HOST`, `_PORT` | port 389 or 636 | LDAP server |
-| `CERT_HERDER_LDAP_TLS` | `starttls` | `starttls` or `ldaps` |
+| `CERT_HERDER_LDAP_TLS` | `starttls` | `starttls`, `ldaps`, or `none` with the next setting |
+| `CERT_HERDER_LDAP_ALLOW_UNENCRYPTED` | `false` | Permits `none`: [passwords cross the network readable](docs/deployment.md#ldap-without-tls) |
 | `CERT_HERDER_LDAP_CA_FILE` | system roots | CA bundle for the LDAP server |
 | `CERT_HERDER_LDAP_BIND_DN`, `_BIND_PASSWORD`, `_BASE_DN` | | Search account and search base |
 | `CERT_HERDER_LDAP_USER_FILTER` | `(uid=%s)` | Finds the user by name |

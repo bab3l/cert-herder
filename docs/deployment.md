@@ -331,6 +331,20 @@ CERT_HERDER_LDAP_ADMIN_GROUP=cn=cert-herder-admins,ou=groups,dc=example,dc=com
 ([details](web.md#who-can-sign-in)). The bind password has no file setting yet, so it is in `.env`, which only root
 reads, and in the container's environment.
 
+### LDAP without TLS
+
+Encrypt it if you can: with a private CA, `CERT_HERDER_LDAP_CA_FILE` is all it takes. If the LDAP server cannot do TLS at all, add:
+
+```sh
+CERT_HERDER_LDAP_TLS=none
+CERT_HERDER_LDAP_ALLOW_UNENCRYPTED=true
+```
+
+**Everybody's password, and the bind password, then cross the network readable.** Whoever can read that traffic can sign in as
+an administrator and take every private key, and whoever can change it needs no password at all. Accept this only where
+cert-herder and the LDAP server share a network that nobody else is on, or a tunnel such as WireGuard. Give the bind
+account no rights but to search. Nothing else becomes less strict, and development mode stays off.
+
 ## A private ACME CA
 
 If an ACME server has a certificate from your own CA, put that CA in `config/acme-ca.pem` and add to `.env`:

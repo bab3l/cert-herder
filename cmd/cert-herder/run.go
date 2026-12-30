@@ -75,6 +75,9 @@ func run(deps RunDeps) (err error) {
 			return fmt.Errorf("users file: %w", err)
 		}
 	}
+	if cfg.Auth.Mode == "ldap" && cfg.Auth.LDAPTLS == "none" {
+		slog.Warn("LDAP IS NOT ENCRYPTED: whoever can read or change the traffic to the LDAP server can log in as an administrator")
+	}
 	if cfg.Auth.Mode == "ldap" && cfg.Auth.LDAPAdminGroup == "" {
 		slog.Warn("everybody whom CERT_HERDER_LDAP_USER_FILTER finds is an administrator; CERT_HERDER_LDAP_ADMIN_GROUP limits that to a group")
 	}
