@@ -54,7 +54,8 @@ type Certificate struct {
 	SunsetAt           *time.Time
 	RenewalLeadSeconds *int
 
-	// The fields below are written only by the repository's ClaimRenewal and FinishRenewal.
+	// The fields below are written only by the repository's methods for the issuance lock. While work is in
+	// progress, RenewalFailures counts it as failed, in case it is interrupted.
 	RenewalStartedAt     *time.Time
 	RenewalFailures      int
 	RenewalNextAttemptAt *time.Time
@@ -138,6 +139,9 @@ type CertificateVersion struct {
 	NewKey bool
 	// Reopen is only for storing a version although the certificate is revoked, which only a person may decide.
 	Reopen bool
+	// Lock is only for storing a version whose order needed the certificate's issuance lock. It is a value that the
+	// holder gave the lock. Storing also ends the count of failures.
+	Lock *time.Time
 	// OrderedNames is only for storing a version that was ordered for these names of the certificate.
 	OrderedNames []string
 	// Fingerprint is the lower-case hex SHA-256 of the leaf's DER bytes, and Serial its lower-case hex

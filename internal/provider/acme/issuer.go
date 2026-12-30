@@ -87,7 +87,8 @@ func (i *Issuer) RenewReplacing(ctx context.Context, req *domain.Certificate, le
 }
 
 // obtain stops soon after ctx ends, unless the names are already validated. From then on the CA
-// may issue at any moment, so the order gets finishTimeout to complete, whatever happens to ctx.
+// may issue at any moment, so the order gets finishTimeout to complete, even if ctx ends. Only the loss of the
+// certificate's lock still stops it, because another worker may order now.
 func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces string) (*port.IssuedCertificate, error) {
 	if req.ProviderKind != domain.ProviderKindACME {
 		return nil, fmt.Errorf("expected ACME provider kind")
@@ -205,6 +206,12 @@ func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType
 			}
 			t := time.AfterFunc(finish, func() { stopHTTP(errors.New("the CA took too long to issue the certificate")) })
 			context.AfterFunc(httpCtx, func() { t.Stop() })
+			lock := port.LockContext(ctx)
+			context.AfterFunc(lock, func() {
+				if cause := context.Cause(lock); errors.Is(cause, port.ErrLockLost) {
+					stopHTTP(cause)
+				}
+			})
 			return nil
 		}}
 		certifier := certificate.NewCertifier(core, s, certificate.CertifierOptions{

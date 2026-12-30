@@ -1,0 +1,96 @@
+# One server with Caddy for TLS, PostgreSQL and one replica of cert-herder. docs/deployment.md explains each step.
+name: cert-herder
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    ports:
+      # IPv4 only: Docker shows a connection over IPv6 as one from a private address, which the allow-list admits.
+      - "${HTTP_BIND:-0.0.0.0:80}:80"
+      - "${HTTPS_BIND:-0.0.0.0:443}:443"
+    environment:
+      CERT_HERDER_HOST: ${CERT_HERDER_HOST:?set it in .env}
+      ALLOWED_NETWORKS: ${ALLOWED_NETWORKS:?set it in .env}
+      PROXY_TLS: ${PROXY_TLS:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/etc/caddy/tls:ro
+      - caddy-data:/data
+    networks: [front]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 256m
+
+  cert-herder:
+    image: ${CERT_HERDER_IMAGE:?set it in .env}
+    restart: unless-stopped
+    stop_grace_period: 1m
+    # Further settings of cert-herder go into .env. What is below wins.
+    env_file: .env
+    environment:
+      CERT_HERDER_DB_DRIVER: postgres
+      # The password is in the file that PGPASSFILE names.
+      CERT_HERDER_DATABASE_URL: postgres://certherder@postgres:5432/certherder?sslmode=disable
+      PGPASSFILE: /run/secrets/pgpass
+      CERT_HERDER_MASTER_KEY_FILE: /run/secrets/master.key
+      CERT_HERDER_AUTH_MODE: ${CERT_HERDER_AUTH_MODE:-basic}
+      CERT_HERDER_BASIC_USERS_FILE: /run/users/users.txt
+      CERT_HERDER_PUBLIC_URL: https://${CERT_HERDER_HOST}
+      CERT_HERDER_TRUSTED_PROXIES: ${FRONT_SUBNET:-172.30.83.0/24}
+      # Metrics need no login, so they are not served through the proxy.
+      CERT_HERDER_METRICS_LISTEN: ":9090"
+    ports:
+      - "${METRICS_BIND:-127.0.0.1:9090}:9090"
+    volumes:
+      - ./secrets/master.key:/run/secrets/master.key:ro
+      - ./secrets/pgpass:/run/secrets/pgpass:ro
+      # The directory, so that a replaced users file is seen without a restart.
+      - ./secrets/users:/run/users:ro
+      # CA files of LDAP, a private ACME CA and the like, and AWS credentials.
+      - ./config:/etc/cert-herder:ro
+    networks: [front, db]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 256m
+
+  postgres:
+    image: postgres:17.12-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: certherder
+      POSTGRES_DB: certherder
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    volumes:
+      - ./secrets/postgres-password:/run/secrets/postgres-password:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "certherder", "-d", "certherder"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [db]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 512m
+
+networks:
+  front:
+    ipam:
+      config:
+        - subnet: ${FRONT_SUBNET:-172.30.83.0/24}
+  # No way out: only cert-herder can reach the database.
+  db:
+    internal: true
+
+volumes:
+  caddy-data:
+  postgres-data:

@@ -38,7 +38,8 @@ type AppData interface {
 
 // Compose wires manual + ACME services, HTTP handler, and background work.
 // The returned start function runs that work until its context is cancelled; the function it
-// returns then waits for jobs already started. Call flush once no request can come any more.
+// returns then waits for jobs already started. Call flush last, once no request can come any more: it stores what
+// must not be lost, also about jobs that are still running.
 func Compose(cfg config.Config, st *sqlstore.Store) (h http.Handler, start func(context.Context) (wait func()), flush func()) {
 	return compose(cfg, st, delivery.DefaultInterval)
 }
@@ -93,5 +94,5 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 		stopMetrics := metrics.Observe(st, policy)
 		return func() { wg.Wait(); stopMetrics() }
 	}
-	return h, start, alog.Flush
+	return h, start, func() { acmeSvc.Interrupt(); alog.Flush() }
 }

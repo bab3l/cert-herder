@@ -1,0 +1,29 @@
+{$CERT_HERDER_HOST} {
+	# Empty: a certificate from Let's Encrypt. See docs/deployment.md for the other ways.
+	{$PROXY_TLS}
+
+	# Only the allowed networks reach the web interface and the API. CRLs and HTTP-01 answers are for everybody.
+	@denied {
+		not remote_ip {$ALLOWED_NETWORKS}
+		not path /crl/* /.well-known/acme-challenge/*
+	}
+	respond @denied 403
+
+	reverse_proxy cert-herder:8080 {
+		# Wait while cert-herder restarts.
+		lb_try_duration 10s
+	}
+}
+
+# Plain HTTP: HTTP-01 answers for the names of the certificates, and CRLs. Everything else is refused.
+http:// {
+	@public path /crl/* /.well-known/acme-challenge/*
+	handle @public {
+		reverse_proxy cert-herder:8080 {
+			lb_try_duration 10s
+		}
+	}
+	handle {
+		respond 404
+	}
+}

@@ -86,15 +86,40 @@ UPDATE certificates SET
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
   AND (renewal_started_at IS NULL OR renewal_started_at < sqlc.arg(stale_before));
 
--- name: FinishCertificateRenewal :execrows
--- Releases the lock unless another worker has it now. If it was released meanwhile, the outcome still counts.
+-- name: ExtendCertificateRenewal :execrows
+-- A lock is identified by the fraction of a second in its value, such as '.123456789'; see lockID in Go.
+UPDATE certificates SET renewal_started_at = sqlc.arg(extend_to)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+  AND substr(renewal_started_at, 20, 10) = CAST(sqlc.arg(lock) AS TEXT);
+
+-- name: StartCertificateRenewal :execrows
 UPDATE certificates SET
+    status = 'renewing',
+    renewal_failures = sqlc.arg(failures),
+    renewal_next_attempt_at = sqlc.arg(next_attempt_at),
+    updated_at = sqlc.arg(updated_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND status <> 'revoked'
+  AND substr(renewal_started_at, 20, 10) = CAST(sqlc.arg(lock) AS TEXT);
+
+-- name: UncountCertificateRenewal :exec
+UPDATE certificates SET renewal_failures = sqlc.arg(failures), renewal_next_attempt_at = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND status = 'renewing'
+  AND substr(renewal_started_at, 20, 10) = CAST(sqlc.arg(lock) AS TEXT);
+
+-- name: ClearCertificateFailures :exec
+UPDATE certificates SET renewal_failures = 0, renewal_next_attempt_at = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: FinishCertificateRenewal :execrows
+-- Releases the lock and stores the outcome, unless the lock was lost. Never ends the status 'revoked'.
+UPDATE certificates SET
+    status = CASE WHEN status = 'revoked' OR CAST(sqlc.arg(status) AS TEXT) = '' THEN status ELSE CAST(sqlc.arg(status) AS TEXT) END,
     renewal_started_at = NULL,
     renewal_failures = sqlc.arg(failures),
     renewal_next_attempt_at = sqlc.arg(next_attempt_at),
     updated_at = sqlc.arg(updated_at)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
-  AND (renewal_started_at IS NULL OR renewal_started_at = sqlc.arg(started_at));
+  AND substr(renewal_started_at, 20, 10) = CAST(sqlc.arg(lock) AS TEXT);
 
 -- name: ListCertificateDestinations :many
 SELECT certificate_id, destination_id, path FROM certificate_destinations

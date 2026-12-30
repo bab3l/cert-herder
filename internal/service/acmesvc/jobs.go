@@ -16,8 +16,9 @@ import (
 const (
 	// maxAttempts for requested work spans about five days of backoff.
 	maxAttempts = 12
-	// busyDelay is the wait when another worker holds the certificate's lock.
-	busyDelay = 5 * time.Minute
+	// The least and greatest wait when another worker holds the certificate's lock.
+	minBusyDelay = 5 * time.Second
+	busyDelay    = 5 * time.Minute
 )
 
 var (
@@ -25,6 +26,8 @@ var (
 	ErrNotFound = errors.New("certificate not found")
 	// ErrNotACME means the certificate is managed by hand.
 	ErrNotACME = errors.New("the certificate is requested from the CA by hand, not issued automatically")
+
+	errInterrupted = errors.New("earlier attempts were interrupted; waiting before the next order")
 )
 
 // CheckPolicy reports whether the certificate's consumer, profile and issuer permit it as they are now. If
@@ -158,20 +161,34 @@ func (s *Service) JobHandlers(defaultLead time.Duration) map[domain.JobKind]jobs
 		},
 		// Not retried here: the scheduler queues a new job when the certificate's backoff has passed.
 		domain.JobCertRenewDue: func(ctx context.Context, j *domain.Job) error {
-			return s.RenewACMEIfDue(ctx, j.TenantID, j.SubjectID, defaultLead)
+			err := s.RenewACMEIfDue(ctx, j.TenantID, j.SubjectID, defaultLead)
+			if err == nil || errors.Is(err, ErrInProgress) || errors.Is(err, port.ErrLockLost) {
+				return s.jobError(ctx, j, err)
+			}
+			return jobs.Permanent(err)
 		},
 	}
 }
 
 // obtainOnce makes a job safe to run again: a certificate newer than the job's baseline means an
-// earlier run succeeded, but its worker died or lost the job before saying so.
+// earlier run succeeded, but its worker died or lost the job before saying so. If it died before, the next run
+// respects the time that was set for that case.
 func (s *Service) obtainOnce(ctx context.Context, j *domain.Job, renew bool) error {
-	err := s.runObtain(ctx, j.TenantID, j.SubjectID, renew, func(_ *domain.Certificate, latest *domain.CertificateVersion) (decision, error) {
+	var wait *time.Time
+	err := s.runObtain(ctx, j.TenantID, j.SubjectID, renew, func(cert *domain.Certificate, latest *domain.CertificateVersion) (decision, error) {
 		if versionID(latest) != j.Baseline {
 			return alreadyDone, nil
 		}
+		// The database keeps milliseconds of a job's time, so it can start a little early.
+		if next := cert.RenewalNextAttemptAt; j.Attempts > 1 && next != nil && next.After(s.now().Add(time.Second)) {
+			wait = next
+			return notDue, nil
+		}
 		return proceed, nil
 	})
+	if err == nil && wait != nil {
+		return jobs.Postpone(errInterrupted, *wait)
+	}
 	return s.jobError(ctx, j, err)
 }
 
@@ -181,7 +198,9 @@ func (s *Service) jobError(ctx context.Context, j *domain.Job, err error) error 
 	case err == nil:
 		return nil
 	case errors.Is(err, ErrInProgress):
-		return jobs.Postpone(err, s.now().Add(busyDelay))
+		return jobs.Postpone(err, s.whenFree(ctx, j))
+	case errors.Is(err, port.ErrLockLost):
+		return jobs.RetryAt(err, s.whenFree(ctx, j))
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNotACME), errors.As(err, &invalid):
 		return jobs.Permanent(err)
 	}
@@ -192,4 +211,17 @@ func (s *Service) jobError(ctx context.Context, j *domain.Job, err error) error 
 		return jobs.RetryAt(err, *cert.RenewalNextAttemptAt)
 	}
 	return err
+}
+
+// whenFree returns when to look again for the certificate's lock: once it ends if its holder has died.
+func (s *Service) whenFree(ctx context.Context, j *domain.Job) time.Time {
+	now := s.now()
+	wait := busyDelay
+	if cert, err := s.Store.Tenant(j.TenantID).GetCertificate(ctx, j.SubjectID); err == nil && cert != nil {
+		wait = 0
+		if cert.RenewalStartedAt != nil {
+			wait = cert.RenewalStartedAt.Add(s.staleAfter() + time.Second).Sub(now)
+		}
+	}
+	return now.Add(min(max(wait, minBusyDelay), busyDelay))
 }

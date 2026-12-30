@@ -95,7 +95,7 @@ func (s *Scheduler) tick(ctx context.Context, lg *slog.Logger, clk clock.Clock) 
 			continue
 		}
 		queued, err := s.Store.Tenant(row.TenantID).EnqueueJobIfNone(ctx, &domain.Job{
-			Kind: domain.JobCertRenewDue, SubjectID: row.CertificateID, MaxAttempts: 1, RunAt: now,
+			Kind: domain.JobCertRenewDue, SubjectID: row.CertificateID, MaxAttempts: 2, RunAt: now, // the second is for work that was interrupted
 			RequestedBy: domain.ActorRenewalScheduler,
 		})
 		if err != nil {

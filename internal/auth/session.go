@@ -103,6 +103,12 @@ func WebSessionMiddleware(cfg config.AuthConfig, sessionManager *scs.SessionMana
 			nextURL := "/web/login"
 			if r.Method == http.MethodGet {
 				nextURL += "?next=" + url.QueryEscape(r.URL.RequestURI())
+			} else {
+				// What was sent is dropped, not kept for later: it can hold secrets.
+				nextURL += "?ended=1"
+				if mo.formPage != nil {
+					nextURL += "&next=" + url.QueryEscape(mo.formPage(r))
+				}
 			}
 			http.Redirect(w, r, nextURL, http.StatusSeeOther)
 		})

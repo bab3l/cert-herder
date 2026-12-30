@@ -27,6 +27,8 @@ var (
 	ErrBadReference = errors.New("refers to an object that does not exist")
 	// ErrRevoked means the certificate was revoked, and nobody has asked for a new one since.
 	ErrRevoked = errors.New("the certificate is revoked")
+	// ErrLockLost means the work took too long to renew the certificate's issuance lock, so that another worker may do it now.
+	ErrLockLost = errors.New("lost the certificate's issuance lock; another worker may have taken over")
 	// ErrCompromisedKey means others may have the private key.
 	ErrCompromisedKey = errors.New("others may have this private key; make a new one")
 	// ErrInvalidCredential means the key is malformed, unknown, expired or revoked.
@@ -89,15 +91,14 @@ type CertificateRepository interface {
 	// DeleteCertificate also deletes versions, keys, deliveries and waiting jobs. It returns
 	// [ErrJobRunning] while a job is working on the certificate.
 	DeleteCertificate(ctx context.Context, id uuid.UUID) error
-	// SetStatus returns [ErrRevoked] instead of ending the status revoked.
-	SetStatus(ctx context.Context, id uuid.UUID, status domain.CertificateStatus) error
 	CertificateStats(ctx context.Context) (domain.CertificateStatsSnapshot, error)
 	// CertificateOverviews returns all certificates by name, or only the one with the given ID.
 	CertificateOverviews(ctx context.Context, id *uuid.UUID) ([]domain.CertificateOverview, error)
 
 	// InsertCertificateVersion also sets the status issued. It returns [ErrRevoked] if the certificate is revoked,
 	// unless v says to reopen it, or if a built-in CA revoked the new one already, [ErrCompromisedKey] for a key
-	// that KeyCompromised reports, and [ErrChanged] if the certificate's names are not the ordered ones any more.
+	// that KeyCompromised reports, [ErrChanged] if the certificate's names are not the ordered ones any more, and
+	// [ErrLockLost] if v names a lock that is not held any more.
 	InsertCertificateVersion(ctx context.Context, v *domain.CertificateVersion) error
 	// ListVersions returns the newest first.
 	ListVersions(ctx context.Context, certificateID uuid.UUID) ([]domain.CertificateVersion, error)
@@ -127,10 +128,21 @@ type CertificateRepository interface {
 	// SetVersionRenewAfter stores the CA's advice, or nil for none, and when to ask again.
 	SetVersionRenewAfter(ctx context.Context, versionID uuid.UUID, at, checkAgainAt *time.Time) error
 
-	// ClaimRenewal takes the certificate's issuance lock; false means another worker holds it.
+	// ClaimRenewal takes the certificate's issuance lock; false means another worker holds it. The lock's value is
+	// startedAt, and it is free once that is before the staleBefore of whoever wants it. The holder is known by the
+	// fraction of a second in the value, so each must choose another at random, and keep it when extending the lock.
+	// The methods below accept any value that the holder has used.
 	ClaimRenewal(ctx context.Context, id uuid.UUID, startedAt, staleBefore time.Time) (bool, error)
-	// FinishRenewal releases the lock taken at startedAt and stores retry state.
-	FinishRenewal(ctx context.Context, id uuid.UUID, startedAt time.Time, failures int, nextAttempt *time.Time) error
+	// ExtendRenewal gives a held lock a later value; false means it was lost.
+	ExtendRenewal(ctx context.Context, id uuid.UUID, lock time.Time, to time.Time) (bool, error)
+	// StartRenewal sets the status renewing, and the retry state that applies if the work never finishes. It
+	// returns [ErrRevoked] instead of ending the status revoked, and [ErrLockLost].
+	StartRenewal(ctx context.Context, id uuid.UUID, lock time.Time, failures int, nextAttempt *time.Time) error
+	// UncountRenewal corrects what StartRenewal stored, if the work was interrupted on purpose: it may be repeated at once.
+	UncountRenewal(ctx context.Context, id uuid.UUID, lock time.Time, failures int) error
+	// FinishRenewal releases the lock and stores retry state and, unless it is empty, the status. It does nothing if
+	// the lock was lost, and never ends the status revoked.
+	FinishRenewal(ctx context.Context, id uuid.UUID, lock time.Time, status domain.CertificateStatus, failures int, nextAttempt *time.Time) error
 }
 
 // InventoryRepository persists what certificates are made from and delivered to. Deleting an object

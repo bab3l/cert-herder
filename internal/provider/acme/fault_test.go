@@ -1,7 +1,9 @@
 package acme
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -204,5 +206,29 @@ func TestIssuer_limitsFinalizing(t *testing.T) {
 				t.Errorf("after %s: %v", took, err)
 			}
 		})
+	}
+}
+
+// Unlike any other end of the context, the loss of the certificate's lock stops an order at every moment, even after
+// its time limit.
+func TestIssuer_lostLockStopsFinalizing(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		ca := acmetest.New(t)
+		lock, lose := context.WithCancelCause(t.Context())
+		ctx, cancel := context.WithCancel(port.WithLock(lock))
+		answer(ca, "/finalize", func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if late {
+				cancel()
+			}
+			lose(port.ErrLockLost)
+			<-r.Context().Done()
+		})
+		start := time.Now()
+		_, err := newTestIssuer(&recorder{}).Issue(ctx, ca.Request("example.com"))
+		if took := time.Since(start); err == nil || took > 10*time.Second || !late && !errors.Is(err, port.ErrLockLost) {
+			t.Errorf("late %v: after %s: %v", late, took, err)
+		}
+		cancel()
 	}
 }

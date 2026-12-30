@@ -178,7 +178,7 @@ current certificate through the API, and every read of a private key is audited.
     key, are chosen and stored before the object is made. So a request that was interrupted
     finds its object again, and the database refuses a second one. An attempt holds the request for
     two minutes. Taking longer does no harm, because of the ID. Only signing a CSR is not safe to do
-    twice, so it also has the certificate's lock, which outlasts a crash by half an hour. The next
+    twice, so it also has the certificate's lock, which outlasts a crash by two minutes. The next
     attempt writes the audit entry if the one before did not get to it. The request's digest and the answer are
     encrypted with the tenant's data key, because both can reveal secrets, and are deleted after a day.
     Dry runs are not kept, and one API key can have 32 MiB at most.

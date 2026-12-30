@@ -88,6 +88,21 @@ func (q *Queries) ClaimCertificateRenewal(ctx context.Context, arg ClaimCertific
 	return result.RowsAffected()
 }
 
+const clearCertificateFailures = `-- name: ClearCertificateFailures :exec
+UPDATE certificates SET renewal_failures = 0, renewal_next_attempt_at = NULL
+WHERE tenant_id = ?1 AND id = ?2
+`
+
+type ClearCertificateFailuresParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) ClearCertificateFailures(ctx context.Context, arg ClearCertificateFailuresParams) error {
+	_, err := q.db.ExecContext(ctx, clearCertificateFailures, arg.TenantID, arg.ID)
+	return err
+}
+
 const clearKeyExposed = `-- name: ClearKeyExposed :exec
 UPDATE certificates SET key_exposed = 0, revision = revision + 1
 WHERE tenant_id = ?1 AND id = ?2 AND key_exposed = 1
@@ -146,34 +161,64 @@ func (q *Queries) DeleteCertificateDestinations(ctx context.Context, arg DeleteC
 	return err
 }
 
+const extendCertificateRenewal = `-- name: ExtendCertificateRenewal :execrows
+UPDATE certificates SET renewal_started_at = ?1
+WHERE tenant_id = ?2 AND id = ?3
+  AND substr(renewal_started_at, 20, 10) = CAST(?4 AS TEXT)
+`
+
+type ExtendCertificateRenewalParams struct {
+	ExtendTo sql.NullString
+	TenantID string
+	ID       string
+	Lock     string
+}
+
+// A lock is identified by the fraction of a second in its value, such as '.123456789'; see lockID in Go.
+func (q *Queries) ExtendCertificateRenewal(ctx context.Context, arg ExtendCertificateRenewalParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, extendCertificateRenewal,
+		arg.ExtendTo,
+		arg.TenantID,
+		arg.ID,
+		arg.Lock,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const finishCertificateRenewal = `-- name: FinishCertificateRenewal :execrows
 UPDATE certificates SET
+    status = CASE WHEN status = 'revoked' OR CAST(?1 AS TEXT) = '' THEN status ELSE CAST(?1 AS TEXT) END,
     renewal_started_at = NULL,
-    renewal_failures = ?1,
-    renewal_next_attempt_at = ?2,
-    updated_at = ?3
-WHERE tenant_id = ?4 AND id = ?5
-  AND (renewal_started_at IS NULL OR renewal_started_at = ?6)
+    renewal_failures = ?2,
+    renewal_next_attempt_at = ?3,
+    updated_at = ?4
+WHERE tenant_id = ?5 AND id = ?6
+  AND substr(renewal_started_at, 20, 10) = CAST(?7 AS TEXT)
 `
 
 type FinishCertificateRenewalParams struct {
+	Status        string
 	Failures      int64
 	NextAttemptAt sql.NullString
 	UpdatedAt     string
 	TenantID      string
 	ID            string
-	StartedAt     sql.NullString
+	Lock          string
 }
 
-// Releases the lock unless another worker has it now. If it was released meanwhile, the outcome still counts.
+// Releases the lock and stores the outcome, unless the lock was lost. Never ends the status 'revoked'.
 func (q *Queries) FinishCertificateRenewal(ctx context.Context, arg FinishCertificateRenewalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishCertificateRenewal,
+		arg.Status,
 		arg.Failures,
 		arg.NextAttemptAt,
 		arg.UpdatedAt,
 		arg.TenantID,
 		arg.ID,
-		arg.StartedAt,
+		arg.Lock,
 	)
 	if err != nil {
 		return 0, err
@@ -635,6 +680,40 @@ func (q *Queries) SetKeyExposed(ctx context.Context, arg SetKeyExposedParams) er
 	return err
 }
 
+const startCertificateRenewal = `-- name: StartCertificateRenewal :execrows
+UPDATE certificates SET
+    status = 'renewing',
+    renewal_failures = ?1,
+    renewal_next_attempt_at = ?2,
+    updated_at = ?3
+WHERE tenant_id = ?4 AND id = ?5 AND status <> 'revoked'
+  AND substr(renewal_started_at, 20, 10) = CAST(?6 AS TEXT)
+`
+
+type StartCertificateRenewalParams struct {
+	Failures      int64
+	NextAttemptAt sql.NullString
+	UpdatedAt     string
+	TenantID      string
+	ID            string
+	Lock          string
+}
+
+func (q *Queries) StartCertificateRenewal(ctx context.Context, arg StartCertificateRenewalParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, startCertificateRenewal,
+		arg.Failures,
+		arg.NextAttemptAt,
+		arg.UpdatedAt,
+		arg.TenantID,
+		arg.ID,
+		arg.Lock,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const tenantCertificateStats = `-- name: TenantCertificateStats :many
 SELECT provider_kind, status,
        COALESCE(acme_provider, '') AS acme_provider,
@@ -680,6 +759,29 @@ func (q *Queries) TenantCertificateStats(ctx context.Context, tenantID string) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const uncountCertificateRenewal = `-- name: UncountCertificateRenewal :exec
+UPDATE certificates SET renewal_failures = ?1, renewal_next_attempt_at = NULL
+WHERE tenant_id = ?2 AND id = ?3 AND status = 'renewing'
+  AND substr(renewal_started_at, 20, 10) = CAST(?4 AS TEXT)
+`
+
+type UncountCertificateRenewalParams struct {
+	Failures int64
+	TenantID string
+	ID       string
+	Lock     string
+}
+
+func (q *Queries) UncountCertificateRenewal(ctx context.Context, arg UncountCertificateRenewalParams) error {
+	_, err := q.db.ExecContext(ctx, uncountCertificateRenewal,
+		arg.Failures,
+		arg.TenantID,
+		arg.ID,
+		arg.Lock,
+	)
+	return err
 }
 
 const updateCertificate = `-- name: UpdateCertificate :execrows

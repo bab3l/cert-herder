@@ -1091,7 +1091,7 @@ paths:
         certificates.
 
         If the server stops while the CA signs, repeating the request with its `Idempotency-Key` gives 409 `in_progress` for
-        up to 30 minutes (`CERT_HERDER_RENEWAL_STALE_AFTER`), and then has a new certificate signed. The CA may have signed one
+        up to 2 minutes, and then has a new certificate signed. The CA may have signed one
         before that is not stored here.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/a-h/templ"
@@ -85,13 +86,30 @@ func (h *Handlers) Mount(r chi.Router) {
 			r.Get("/web/login", h.LoginGET)
 			r.Post("/web/login", h.LoginPOST)
 			r.Group(func(r chi.Router) {
-				r.Use(auth.WebSessionMiddleware(h.AuthCfg, h.Session, h.AuthOpts...))
+				back := auth.WithFormPage(func(req *http.Request) string { return formPage(r, req) })
+				r.Use(auth.WebSessionMiddleware(h.AuthCfg, h.Session, append(slices.Clip(h.AuthOpts), back)...))
 				for _, rt := range h.routes() {
 					r.Method(rt.method, rt.path, h.serve(rt))
 				}
 			})
 		})
 	})
+}
+
+// formPage returns the page with the form that r sends: the one it came from, if that can be opened again, else
+// the one at the same address.
+func formPage(routes chi.Routes, r *http.Request) string {
+	isPage := func(path string) bool { return path != "" && routes.Match(chi.NewRouteContext(), http.MethodGet, path) }
+	if from, err := url.Parse(r.Referer()); err == nil && isPage(from.Path) {
+		return from.RequestURI()
+	}
+	switch {
+	case r.URL.Path == "/web/certificates": // after a refused form, the address of the new one
+		return "/web/certificates/new"
+	case isPage(r.URL.Path):
+		return r.URL.Path
+	}
+	return "/"
 }
 
 func (h *Handlers) routes() []route {

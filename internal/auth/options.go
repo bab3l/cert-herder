@@ -1,6 +1,9 @@
 package auth
 
-import "maps"
+import (
+	"maps"
+	"net/http"
+)
 
 // MiddlewareOption configures web login credential checks (LDAP dialer, basic user source, etc.).
 type MiddlewareOption func(*middlewareOpts)
@@ -8,6 +11,14 @@ type MiddlewareOption func(*middlewareOpts)
 type middlewareOpts struct {
 	ldapDialer      LDAPDialer
 	basicUserLoader func(path string) (map[string]string, error)
+	formPage        func(*http.Request) string
+}
+
+// WithFormPage tells which page has the form that a request sends, to go back to if its session had ended.
+func WithFormPage(page func(*http.Request) string) MiddlewareOption {
+	return func(o *middlewareOpts) {
+		o.formPage = page
+	}
 }
 
 // WithLDAPDialer sets the LDAP dialer used when CERT_HERDER_AUTH_MODE=ldap (for tests or custom transports).

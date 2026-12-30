@@ -18,6 +18,7 @@ templ head(title string) {
 		<link rel="icon" href="/web/static/icon.svg" type="image/svg+xml"/>
 		<link rel="stylesheet" href="/web/static/app.css"/>
 		<script src={ htmxFile } defer></script>
+		<script src={ appFile } defer></script>
 	</head>
 }
 
@@ -44,11 +45,18 @@ templ layout(p page) {
 				}
 			</header>
 			<main id="main" tabindex="-1">
-				if p.Notice != "" {
-					<p class="notice good" role="status">{ p.Notice }</p>
-				}
+				// app.js shows this when htmx could not fetch something.
+				<p id="offline" class="notice bad" role="alert" hidden>
+					<strong>This page could not be updated,</strong> so what it shows may be old. Check the connection, or reload the page.
+				</p>
+				<div id="notice">
+					if p.Notice != "" {
+						<p class="notice good" role="status">{ p.Notice }</p>
+					}
+				</div>
 				{ children... }
 			</main>
+			<footer>cert-herder { p.Version }</footer>
 		</body>
 	</html>
 }
@@ -185,6 +193,9 @@ templ loginPage(v loginView) {
 		<body>
 			<main class="login">
 				<h1><img src="/web/static/icon.svg" alt="" width="32" height="32"/> cert-herder</h1>
+				if v.ended {
+					<p class="notice warning" role="status"><strong>Your session had ended, so nothing was saved.</strong> Sign in, then enter it again.</p>
+				}
 				if v.err != "" {
 					<p class="notice bad" role="alert">{ v.err }</p>
 				}

@@ -402,7 +402,7 @@ func TestIdempotency_interruptedSigning(t *testing.T) {
 	if got := send(http.StatusConflict); !strings.Contains(got, "in_progress") {
 		t.Error(got)
 	}
-	if err := st.FinishRenewal(t.Context(), id, started, 0, nil); err != nil {
+	if err := st.FinishRenewal(t.Context(), id, started, "", 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	send(http.StatusCreated)

@@ -150,8 +150,13 @@ templ certificateDetails(v certificateView) {
 			</section>
 		</div>
 		@activity(v)
-		if len(v.versions) > 0 {
-			@history(v)
+		<div id="history">
+			if len(v.versions) > 0 {
+				@history(v)
+			}
+		</div>
+		if v.pollEnded {
+			<div id="notice" hx-swap-oob="true"></div>
 		}
 	}
 }
@@ -270,10 +275,10 @@ templ activity(v certificateView) {
 	<div
 		id="activity"
 		if v.active {
-			hx-get={ v.certificate.path() }
-			hx-trigger="load delay:3s"
+			hx-get={ v.pollPath() }
+			hx-trigger="load delay:3s, retry"
 			hx-select="#activity"
-			hx-select-oob="#state,#current"
+			hx-select-oob="#state,#current,#history"
 			hx-swap="outerHTML"
 		}
 	>

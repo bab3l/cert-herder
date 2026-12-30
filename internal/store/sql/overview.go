@@ -21,6 +21,9 @@ func overviewFromRow(r sqlcgen.CertificateOverviewsRow) (domain.CertificateOverv
 		Name: r.Name, KeyExposed: r.KeyExposed != 0, RenewalEnabled: r.RenewalEnabled != 0,
 		Failures: int(r.RenewalFailures),
 	}
+	if o.Status == domain.StatusRenewing && o.RenewalStartedAt != nil && o.Failures > 0 {
+		o.Failures-- // the attempt in progress has not failed yet
+	}
 	p.json(r.DomainsJson, &o.Domains)
 	if r.VersionID.Valid {
 		o.VersionID, o.NotBefore, o.NotAfter = p.id(r.VersionID.String), p.time(r.NotBefore.String), p.time(r.NotAfter.String)

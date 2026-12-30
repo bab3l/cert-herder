@@ -26,6 +26,8 @@ var stateFilters = []struct{ value, text, heading string }{
 	{issueExposed, "Private key exposed", "Private key exposed"},
 	{issueUncollected, "Renewed, not collected", "Renewed, but not collected"},
 	{issueWaiting, "Waiting or in progress", "Waiting or in progress"},
+	{issueRevoked, "Revoked", ""},
+	{issueEnded, "Ended", ""},
 	{"valid", "No problems", ""},
 }
 
@@ -50,6 +52,7 @@ type overview struct {
 	groups   []group
 	logins   []refusedLogin
 	total    int // certificates there are
+	revoked  int // of them
 
 	query, state, expires string
 	found                 int // certificates that fit the filter
@@ -88,6 +91,11 @@ func overviewPage(c *call) error {
 		judged[i] = assess(&all[i], names, c.now, c.h.RenewalLead)
 	}
 	o.groups = attention(judged)
+	for _, h := range judged {
+		if h.has(issueRevoked) {
+			o.revoked++
+		}
+	}
 	o.filter(judged)
 	return c.render(http.StatusOK, overviewView(o))
 }
@@ -101,20 +109,35 @@ func attention(all []health) []group {
 			if f.heading == "" || !h.has(f.value) {
 				continue
 			}
-			if g.total++; len(g.items) < groupSize {
-				g.items = append(g.items, h)
-			}
+			g.items = append(g.items, h)
 			for _, i := range h.issues {
 				if i.kind == f.value {
 					g.level = max(g.level, i.level)
 				}
 			}
 		}
-		if g.total > 0 {
+		if g.total = len(g.items); g.total > 0 {
+			sortByDeadline(g.items, f.value)
+			g.items = g.items[:min(g.total, groupSize)]
 			out = append(out, g)
 		}
 	}
 	return out
+}
+
+// sortByDeadline puts first what has the least time left to act on an issue of this kind.
+func sortByDeadline(list []health, kind string) {
+	deadline := func(h health) time.Time {
+		// What still works of an uncollected certificate is the version before.
+		if kind == issueUncollected && h.CollectedExpiresAt != nil {
+			return *h.CollectedExpiresAt
+		}
+		if h.VersionID == uuid.Nil {
+			return time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+		}
+		return h.NotAfter
+	}
+	slices.SortStableFunc(list, func(a, b health) int { return deadline(a).Compare(deadline(b)) })
 }
 
 // filter picks the certificates to list.
@@ -136,8 +159,9 @@ func (o *overview) filter(all []health) {
 		}
 		return !before.IsZero() && (h.VersionID == uuid.Nil || !h.NotAfter.Before(before))
 	})
-	if !before.IsZero() {
-		slices.SortStableFunc(list, func(a, b health) int { return a.NotAfter.Compare(b.NotAfter) })
+	// A list of problems, or of what expires, begins with the most urgent; any other is in order of name.
+	if !before.IsZero() || o.state != "" && o.state != "valid" {
+		sortByDeadline(list, o.state)
 	}
 	o.found = len(list)
 	o.pages = max(1, (len(list)+pageSize-1)/pageSize)

@@ -35,11 +35,10 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id, versi
 		return nil, err
 	}
 	// Once signed, the certificate must be stored, even if the caller has gone.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.staleAfter()/2)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orderTimeout)
 	defer cancel()
 	repo := s.Store.Tenant(tenant)
-	started := s.now()
-	claimed, err := repo.ClaimRenewal(ctx, id, started, started.Add(-s.staleAfter()))
+	lock, err := s.claim(ctx, repo, id)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +49,7 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id, versi
 	if cert == nil {
 		return nil, ErrNotFound
 	}
-	if !claimed {
+	if lock == nil {
 		return nil, ErrInProgress
 	}
 	defer func() {
@@ -60,8 +59,8 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id, versi
 		}
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 		defer cancel()
-		if ferr := repo.FinishRenewal(fctx, id, started, failures, next); ferr != nil {
-			err = errors.Join(err, fmt.Errorf("release issuance lock: %w", ferr))
+		if ferr := repo.FinishRenewal(fctx, id, lock.first, "", failures, next); ferr != nil {
+			err = notReleased(ctx, id, err, ferr)
 		}
 	}()
 	if cert.ProviderKind != domain.ProviderKindInternal {
@@ -71,7 +70,7 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id, versi
 		if cert.Status == domain.StatusRevoked {
 			return nil, errRevoked
 		}
-		if cert.SunsetAt != nil && !started.Before(*cert.SunsetAt) {
+		if cert.SunsetAt != nil && !s.now().Before(*cert.SunsetAt) {
 			return nil, errRetired
 		}
 	}
@@ -112,8 +111,14 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id, versi
 	if err != nil {
 		return nil, err
 	}
-	signed, err := signer.Sign(ctx, r)
+	lctx, stop := lock.keep(ctx)
+	defer stop()
+	signed, err := signer.Sign(lctx, r)
+	stop()
 	if err != nil {
+		if errors.Is(context.Cause(lctx), port.ErrLockLost) {
+			return nil, ErrInProgress
+		}
 		return nil, err
 	}
 	b, _ := pem.Decode(signed.CertificatePEM)
@@ -134,11 +139,13 @@ func (s *Service) SignCSR(ctx context.Context, tenant domain.TenantID, id, versi
 		return nil, err
 	}
 	v = &domain.CertificateVersion{
-		ID: versionID, CertificateID: id, OrderedNames: cert.Domains, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
+		ID: versionID, CertificateID: id, Lock: &lock.first, OrderedNames: cert.Domains, NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), LeafPEM: signed.CertificatePEM, ChainPEM: signed.ChainPEM,
 		NewKey: newKey, Reopen: operator && cert.Status == domain.StatusRevoked, ProviderKind: cert.ProviderKind, IssuerID: cert.IssuerID, CreatedAt: s.now(),
 	}
 	if err := repo.InsertCertificateVersion(ctx, v); errors.Is(err, port.ErrCompromisedKey) {
 		return nil, domain.InvalidError(err.Error())
+	} else if errors.Is(err, port.ErrLockLost) {
+		return nil, ErrInProgress
 	} else if err != nil {
 		return nil, orRevoked(err)
 	}

@@ -3,7 +3,8 @@
 Open `CERT_HERDER_PUBLIC_URL` in a browser and sign in. Everyone who can sign in is an administrator of the
 default tenant.
 
-- **Certificates** shows what needs attention first, then all certificates with search and filters. A
+- **Certificates** shows what needs attention first, then all certificates with search and filters. What needs
+  attention, and a list filtered by a problem or by expiry, begins with the most urgent. A
   certificate's page says when it is renewed and why, and shows its deliveries, its requests with their errors,
   and its history.
 - **New certificate** requests one from an issuer, or prepares one that you get from a CA yourself. With a CA of
@@ -36,7 +37,10 @@ default tenant.
 If someone else changed what you are editing, nothing is saved: the form shows what is stored now next to what you
 entered, and saving again replaces it.
 
-All times are in UTC. The pages work without JavaScript, which only adds live search and progress.
+A new API key is shown once. Reloading that page does not make another key.
+
+All times are in UTC. The pages work without JavaScript, which only adds live search and progress, and says when
+those could not be fetched.
 
 The web interface uses the HTTP API inside the program, so both have the same rules. What it cannot do, such as
 managing consumers and tenants, the API can: see [api/openapi.yaml](../api/openapi.yaml).
@@ -77,6 +81,9 @@ with the right password who is not a member sees the same message as with a wron
 A session ends after an hour without use, after 12 hours in any case, and when signing out. It also ends
 when the user may no longer sign in, or got a new password in the users file: that is checked at least every 30 seconds while the
 session is used, and at its first request after a restart, wherever sessions are kept.
+
+A form that is sent after the session has ended changes nothing. What was entered is not kept; after signing in
+you are back at the page of the form.
 
 - `basic`: the users file is read anew for each check, so edit or replace it without a restart. In a container, mount the
   **directory** that holds the file. If only the file is mounted, the container keeps the file that was there when it

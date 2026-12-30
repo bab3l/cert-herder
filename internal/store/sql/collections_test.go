@@ -99,7 +99,7 @@ func checkCollections(t *testing.T, s testStore) {
 	revoked := cert("revoked")
 	read(version(revoked, "k"))
 	version(revoked, "k")
-	must(s.SetStatus(ctx, revoked.ID, domain.StatusRevoked))
+	must(s.setRevoked(ctx, s.q, revoked.ID.String()))
 	if a, b := of(elsewhere), of(revoked); a.UncollectedSince != nil || b.UncollectedSince != nil {
 		t.Errorf("no key or revoked: %+v %+v", a, b)
 	}

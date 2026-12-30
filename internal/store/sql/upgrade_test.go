@@ -261,7 +261,7 @@ func checkCrossTenant(t *testing.T, a testStore) {
 	}
 	// Changes to the other tenant's rows find nothing.
 	for name, err := range map[string]error{
-		"status": b.SetStatus(ctx, cert.ID, domain.StatusRevoked),
+		"status": b.StartRenewal(ctx, cert.ID, time.Time{}, 1, nil),
 		"delete": b.DeleteCertificate(ctx, cert.ID), "delete profile": b.DeleteProfile(ctx, profile.ID),
 	} {
 		if !errors.Is(err, port.ErrNotFound) {
