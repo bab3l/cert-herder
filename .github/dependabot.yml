@@ -1,37 +1,61 @@
+# One pull request a week for everything, so one CI run. New releases wait 7 days before they are
+# proposed (30 for new majors). Security updates come at once, each in its own pull request: the
+# cool-down and the schedule do not apply to them.
 version: 2
+multi-ecosystem-groups:
+  weekly:
+    schedule:
+      interval: weekly
+      day: monday
+      time: "03:00"
 updates:
   - package-ecosystem: gomod
     directory: /
-    schedule:
-      interval: weekly
-    groups: # one pull request, so one CI run
-      all:
-        patterns: ["*"]
-    open-pull-requests-limit: 10
+    multi-ecosystem-group: weekly
+    patterns: ["*"]
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
 
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-    groups: # one pull request, so one CI run
-      all:
-        patterns: ["*"]
-
-  - package-ecosystem: pip
-    directory: /
-    schedule:
-      interval: weekly
-    groups: # one pull request, so one CI run
-      all:
-        patterns: ["*"]
-    allow:
-      - dependency-name: pre-commit
-      - dependency-name: detect-secrets
+    multi-ecosystem-group: weekly
+    patterns: ["*"]
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: docker
     directory: /
-    schedule:
-      interval: weekly
-    groups: # one pull request, so one CI run
-      all:
-        patterns: ["*"]
+    multi-ecosystem-group: weekly
+    patterns: ["*"]
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker-compose
+    directory: /
+    multi-ecosystem-group: weekly
+    patterns: ["*"]
+    cooldown:
+      default-days: 7
+    ignore: # new majors are done by hand
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "redis"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "hashicorp/vault"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: pip
+    directory: /
+    multi-ecosystem-group: weekly
+    patterns: ["*"]
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+
+  - package-ecosystem: pre-commit
+    directory: /
+    multi-ecosystem-group: weekly
+    patterns: ["*"]
+    cooldown:
+      default-days: 7

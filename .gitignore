@@ -18,3 +18,9 @@ coverage.html
 *.db
 tmp/
 .venv/
+
+# Secrets: never commit. Test fixtures are added with `git add -f` after review.
+*.pem
+*.key
+*.p12
+*.pfx
