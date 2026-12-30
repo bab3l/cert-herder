@@ -83,6 +83,7 @@ histogram, with `_count`, `_sum` and `_bucket`.
 | `cert_herder_issuance_duration_seconds` | `kind`, `challenge`, `result` | Orders at a CA: `issue` or `renew`; `issued` or `failed`. `challenge` is `none` for an internal CA |
 | `cert_herder_delivery_duration_seconds` | `target`, `operation`, `result` | `deliver`: `written`, `unchanged`, `rejected` or `error`; `inspect`: `read`, `rejected` or `error` |
 | `cert_herder_destination_login_refusals_total` | `target` | Logins that a destination refused |
+| `cert_herder_auth_refusals_total` | `kind` | Requests with a wrong API key (`api_key`) and refused logins to the web interface (`web_login`). Starts at 0 |
 | `cert_herder_imports_total` | `action` | Certificates in imports (`created`, `new_version`, `present`, `skipped`) and single uploads (`uploaded`); not dry runs |
 | `cert_herder_outgoing_request_duration_seconds` | `target`, `result` | Requests to `acme`, `vault`, `ldap`, `route53`, `sts`: `ok` or `error` |
 | `http_server_request_duration_seconds` | `http_request_method`, `http_route`, `http_response_status_code` | Requests to the service, without `/health` and `/metrics` |

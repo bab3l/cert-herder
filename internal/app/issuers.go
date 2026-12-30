@@ -13,6 +13,7 @@ import (
 	"github.com/bab3l/cert-herder/internal/dns"
 	"github.com/bab3l/cert-herder/internal/domain"
 	"github.com/bab3l/cert-herder/internal/instrument"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/provider/acme"
 	"github.com/bab3l/cert-herder/internal/provider/signing"
@@ -24,7 +25,9 @@ import (
 type issuers struct {
 	cfg    config.ACMEConfig
 	stores port.Stores
-	aws    func(context.Context) (aws.Config, error)
+	// outgoing limits the addresses of ACME CAs.
+	outgoing outgoing.Policy
+	aws      func(context.Context) (aws.Config, error)
 	// signers makes the CA of an internal issuer, by its type. store is that of the issuer's tenant.
 	signers map[domain.IssuerType]newSigner
 }
@@ -64,7 +67,7 @@ func (b *issuers) build(ctx context.Context, o acmesvc.Order) (port.Issuer, erro
 		return &signing.Issuer{Signer: signer, KeyType: o.KeyType, Key: o.Key, Usage: o.Usage, Lifetime: o.Lifetime}, nil
 	}
 	iss := acme.NewIssuer(nil, store.HTTP01Tokens(), store, b.cfg)
-	iss.KeyType, iss.Key = o.KeyType, o.Key
+	iss.KeyType, iss.Key, iss.Outgoing = o.KeyType, o.Key, b.outgoing
 	if cert.TenantID != domain.DefaultTenant {
 		// The settings in the environment belong to whoever runs this installation. Other tenants do not get to
 		// order at that account's expense, or to give that address to a CA of their choice.
@@ -80,6 +83,15 @@ func (b *issuers) build(ctx context.Context, o acmesvc.Order) (port.Issuer, erro
 			iss.EABByDir = map[string]config.EABCredentials{
 				c.DirectoryURL: {Kid: c.EABKeyID, HMACKeyBase64: o.Issuer.Secrets[domain.SecretEABHMAC]},
 			}
+		}
+	}
+	if o.Issuer == nil && cert.ACMEProvider == domain.ACMECustom {
+		chosen, err := acme.Configured(ctx, store)
+		if err != nil {
+			return nil, err
+		}
+		if chosen[cert.CustomACMEURL] {
+			iss.Directory = cert.CustomACMEURL
 		}
 	}
 	if cert.ChallengeType == domain.ChallengeHTTP01 {

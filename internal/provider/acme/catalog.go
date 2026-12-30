@@ -1,10 +1,12 @@
 package acme
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 // Built-in ACME directory URLs (RFC 8555). Confirm DigiCert and others in your CA contract;
@@ -51,4 +53,22 @@ func DirectoryURL(name domain.ACMEProviderName, custom string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown ACME provider %q", name)
 	}
+}
+
+// Configured returns the directory URLs of a tenant's ACME issuers, which only administrators can choose.
+func Configured(ctx context.Context, store port.InventoryRepository) (map[string]bool, error) {
+	issuers, err := store.ListIssuers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	urls := map[string]bool{}
+	for _, i := range issuers {
+		if i.Type != domain.IssuerACME {
+			continue
+		}
+		if c, err := i.ACMEConfig(); err == nil {
+			urls[c.DirectoryURL] = true
+		}
+	}
+	return urls, nil
 }

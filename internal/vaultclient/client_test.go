@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -19,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/port"
 )
 
@@ -665,5 +668,24 @@ func TestUnavailable(t *testing.T) {
 	c.http.Timeout = 50 * time.Millisecond
 	if err := get(c, "x"); !Down(err) {
 		t.Errorf("stalled: %v", err)
+	}
+}
+
+func TestClient_outgoing(t *testing.T) {
+	asked := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+	defer srv.Close()
+	for address, policy := range map[string]outgoing.Policy{
+		srv.URL:                  {Private: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
+		"http://169.254.169.254": {},
+	} {
+		err := get(mustNew(t, Config{Address: address, AllowHTTP: true, Token: "t", Outgoing: policy}), "secret/ok")
+		if err == nil || asked || !Down(err) {
+			t.Fatalf("%s: got %v", address, err)
+		}
+		// Only administrators and the log get to know why.
+		if text := domain.WithoutDetails(err.Error()); text != notReached || !strings.Contains(err.Error(), "allowed") && !strings.Contains(err.Error(), outgoing.EnvPrivateNetworks) {
+			t.Errorf("%s: got %v", address, err)
+		}
 	}
 }

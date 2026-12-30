@@ -11,6 +11,7 @@ import (
 
 	"github.com/bab3l/cert-herder/internal/domain"
 	"github.com/bab3l/cert-herder/internal/instrument"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/storage"
 	"github.com/bab3l/cert-herder/internal/vaultclient"
@@ -279,8 +280,8 @@ type login = vaultlogin.Login
 // loginOf returns the destination's login and its KV mount.
 func loginOf(d *domain.Destination) (login, string, error) { return vaultlogin.OfDestination(d) }
 
-func openVault(l login, allowHTTP bool, gate loginGate) (connection, error) {
-	vc, err := l.Client(allowHTTP, gate)
+func openVault(l login, allowHTTP bool, policy outgoing.Policy, gate loginGate) (connection, error) {
+	vc, err := l.Client(allowHTTP, policy, gate)
 	if err != nil {
 		return nil, err
 	}

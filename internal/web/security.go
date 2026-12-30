@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+
+	"github.com/bab3l/cert-herder/internal/audit"
 )
 
 const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
@@ -40,7 +42,7 @@ func (h *Handlers) sameOriginOnly() func(http.Handler) http.Handler {
 		}
 	}
 	p.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		slog.WarnContext(r.Context(), "refused a request from another site", "path", r.URL.Path)
+		slog.WarnContext(r.Context(), "refused a request from another site", "path", audit.Text(r.URL.Path))
 		http.Error(w, "This request came from another website, so nothing was done. "+
 			"If you sent it from here, CERT_HERDER_PUBLIC_URL does not match the address in your browser.", http.StatusForbidden)
 	}))
@@ -59,7 +61,7 @@ func (h *Handlers) knownHostOnly() func(http.Handler) http.Handler {
 			host := strings.ToLower(hostName(r.Host))
 			ip, err := netip.ParseAddr(host)
 			if host != "localhost" && (err != nil || !ip.Unmap().IsLoopback()) && (public == "" || host != public) {
-				slog.WarnContext(r.Context(), "refused a request for a name that is not the public URL's", "path", r.URL.Path)
+				slog.WarnContext(r.Context(), "refused a request for a name that is not the public URL's", "path", audit.Text(r.URL.Path))
 				http.Error(w, "Login is turned off, so these pages answer only on this computer and at the address in CERT_HERDER_PUBLIC_URL.",
 					http.StatusForbidden)
 				return

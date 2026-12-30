@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,11 +61,20 @@ func (s *Store) Append(ctx context.Context, tenant domain.TenantID, ev *domain.A
 	}))
 }
 
+// ListRecent implements [port.AuditRepository]. Strangers can cause refusals, so these make up at most a quarter and
+// cannot push out the rest.
 func (s *Store) ListRecent(ctx context.Context, tenant domain.TenantID, limit int) ([]domain.AuditEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	rows, err := s.q.ListRecentAuditEvents(ctx, sqlcgen.ListRecentAuditEventsParams{TenantID: string(tenant), RowLimit: int64(limit)})
+	if err != nil {
+		return nil, err
+	}
+	refusals, err := s.q.ListRecentRefusals(ctx, sqlcgen.ListRecentRefusalsParams{TenantID: string(tenant), RowLimit: int64(max(limit/4, 1))})
+	rows = append(rows, refusals...)
+	slices.SortStableFunc(rows, func(a, b sqlcgen.AuditEvent) int { return strings.Compare(b.CreatedAt, a.CreatedAt) })
+	rows = rows[:min(len(rows), limit)]
 	return convert(rows, err, func(r sqlcgen.AuditEvent) (domain.AuditEvent, error) {
 		var p reader
 		ev := domain.AuditEvent{
@@ -105,7 +116,7 @@ func (h http01Tokens) Delete(ctx context.Context, token string) error {
 
 // HTTP01Answer looks up a token in every tenant, because the CA asks without saying for whom.
 func (s *Store) HTTP01Answer(ctx context.Context, token string) (string, bool) {
-	if len(token) > maxHTTP01Token {
+	if len(token) > maxHTTP01Token || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return "", false
 	}
 	v, err := s.q.GetHTTP01Token(ctx, token)

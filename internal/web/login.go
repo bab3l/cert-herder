@@ -1,14 +1,17 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/bab3l/cert-herder/internal/auth"
+	"github.com/bab3l/cert-herder/internal/bcryptgate"
 	"github.com/bab3l/cert-herder/internal/domain"
-	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // LoginGET renders the sign-in form (only when auth is enabled).
@@ -45,15 +48,31 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 	user := strings.TrimSpace(r.PostForm.Get("username"))
 	pass := r.PostForm.Get("password")
 	next := safeNext(r.PostForm.Get("next"))
+	refused := func() {
+		telemetry.Refused(r.Context(), "web_login")
+		h.Audit.Refused(r.Context(), domain.AuditLoginFailure, h.Limiter.Client(r), user, r.URL.Path)
+	}
+	began := time.Now()
 	if h.Limiter != nil && !h.Limiter.Attempt(r, user) {
+		refused()
 		h.loginForm(w, r, http.StatusTooManyRequests, loginView{next, user, "Too many failed attempts. Try again in 15 minutes."})
 		return
 	}
-	auditRepo := port.AuditRepository(nil)
-	if h.Audit != nil {
-		auditRepo = h.Audit.Repo
+	var stamp string
+	err := bcryptgate.ErrBusy
+	if end, ok := h.Limiter.Begin(r, user); ok {
+		defer end()
+		stamp, err = auth.ValidateCredentials(r.Context(), h.AuthCfg, user, pass, h.AuthOpts...)
 	}
-	err := auth.ValidateCredentials(r.Context(), h.AuthCfg, user, pass, auditRepo, h.AuthOpts...)
+	if errors.Is(err, bcryptgate.ErrBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if h.Limiter != nil {
+			h.Limiter.Cancel(r, user) // the password was not checked
+		}
+		refused()
+		w.Header().Set("Retry-After", "2")
+		h.loginForm(w, r, http.StatusServiceUnavailable, loginView{next, user, "Too many people are signing in at the moment, so your password was not checked. Try again in a few seconds."})
+		return
+	}
 	if err != nil {
 		if errors.Is(err, auth.ErrAuthUnavailable) || errors.Is(err, auth.ErrLDAPDown) || errors.Is(err, auth.ErrLDAPMisconfigured) {
 			if h.Limiter != nil {
@@ -64,6 +83,8 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 			h.loginForm(w, r, http.StatusServiceUnavailable, loginView{next, user, "Signing in does not work at the moment. The reason is in the service's log. Try again later."})
 			return
 		}
+		refused()
+		h.Limiter.Delay(began)
 		h.loginForm(w, r, http.StatusUnauthorized, loginView{next, user, "Invalid username or password."})
 		return
 	}
@@ -76,6 +97,7 @@ func (h *Handlers) LoginPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Session.Put(r.Context(), auth.SessionUserKey, user)
+	h.Session.Put(r.Context(), auth.SessionStampKey, stamp)
 	_ = h.Audit.Log(r.Context(), domain.DefaultTenant, domain.AuditEvent{
 		Actor:        user,
 		Action:       domain.AuditLoginSuccess,

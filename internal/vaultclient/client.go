@@ -24,6 +24,8 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
@@ -34,6 +36,8 @@ const (
 	maxMessages   = 3
 	maxMessageLen = 500
 	maxErrorLen   = 1000
+
+	notReached = "the Vault server cannot be reached, or its TLS certificate is not trusted"
 )
 
 // Config says where Vault is and how to log in. Set exactly one of AppRole and Token.
@@ -45,6 +49,8 @@ type Config struct {
 	CACertPEM []byte
 	// AllowHTTP permits an http:// address, which exposes the token and all secrets on the network.
 	AllowHTTP bool
+	// Outgoing limits the server's address.
+	Outgoing outgoing.Policy
 
 	AppRole *AppRole
 	// Token is a fixed token. It is renewed only while the client is in use.
@@ -147,7 +153,7 @@ func New(cfg Config) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsConfig
 	c.http = &http.Client{
-		Transport: transport,
+		Transport: outgoing.Check(cfg.Outgoing.Configured).Transport(transport),
 		Timeout:   requestTimeout,
 		// Following a redirect could hand the token to another host or turn a write into a read.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -260,7 +266,7 @@ func (c *Client) request(ctx context.Context, token, method, path string, body, 
 	}))
 	resp, err := c.http.Do(req)
 	if err != nil {
-		err = brief(fmt.Errorf("vault request: %w", err))
+		err = domain.WithDetails(notReached, brief(fmt.Errorf("vault request: %w", err)))
 		if !connected.Load() {
 			err = notSentError{err}
 		}
@@ -269,7 +275,7 @@ func (c *Client) request(ctx context.Context, token, method, path string, body, 
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 	if err != nil {
-		return nil, brief(fmt.Errorf("vault response to %s %s: %w", method, path, err))
+		return nil, domain.WithDetails(notReached, brief(fmt.Errorf("vault response to %s %s: %w", method, path, err)))
 	}
 
 	var envelope struct {

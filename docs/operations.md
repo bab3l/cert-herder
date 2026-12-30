@@ -140,6 +140,47 @@ If someone could have had both, treat every secret in the database as known:
 
 An upgrade cannot be undone. To go back, restore the backup and start the old version.
 
+**From 0.3 or earlier.** API keys are now stored as SHA-256 hashes, which are much faster to check than bcrypt. That
+is safe because the secrets are long and random. A key made by an earlier version keeps working, and its hash is replaced
+when it is first used. Earlier versions refuse a key with a new hash as invalid, so with them you need the backup from
+before the upgrade, and must create again the keys made since. Secrets shorter than 43 characters, which only
+`CERT_HERDER_API_BOOTSTRAP_JSON` can set, keep bcrypt: replace such keys.
+
+## Outgoing connections
+
+cert-herder connects to addresses that its users enter, from a place in your network where they may not be. So it
+checks each address when it connects, after names are resolved and again after a redirect:
+
+| Who enters it | Public addresses | Private addresses, such as `10.0.0.0/8` or `127.0.0.1` |
+|---|---|---|
+| Administrators: issuers, destinations | allowed | allowed; `CERT_HERDER_PRIVATE_NETWORKS` limits them |
+| Operators too: `custom_acme_url` of a certificate | allowed | only in `CERT_HERDER_CUSTOM_ACME_NETWORKS`, or if an ACME issuer of the tenant has exactly the same `directory_url` |
+
+Link-local, multicast and unspecified addresses, and those where clouds serve credentials to their machines, are
+never allowed. The settings take networks and single addresses, separated by commas, and
+`CERT_HERDER_PRIVATE_NETWORKS=none` allows no private ones. Set it if tenants from outside your organisation have
+their own administrators.
+
+**If certificates name a private CA themselves**, they cannot be renewed until an administrator does one of these:
+
+- Add an issuer with the CA's directory URL. The certificates need no change.
+- Set `CERT_HERDER_CUSTOM_ACME_NETWORKS` to the CA's address or network. Every operator can then make cert-herder
+  connect to any address in it.
+
+If a server cannot be reached or does not answer as it should, API keys that are not an administrator's get the same
+error for all causes. Administrators find the cause below it, after `Details:`, and it is in the server's log
+(`job attempt failed`).
+
+With an HTTP proxy (`HTTPS_PROXY`), the proxy makes the connection. cert-herder then checks addresses, and names as
+far as it can resolve them itself, but the proxy can get another answer or know more names. **Have the proxy refuse
+private and link-local addresses.** The proxy's own address is not checked. What `NO_PROXY` exempts is checked as
+without a proxy. `localhost`, and names below it, count as 127.0.0.1 without a lookup. If this computer's DNS does not
+answer, each request waits 5 seconds for it, and then the name goes to the proxy unchecked. So where only the proxy can
+resolve names, let the local DNS refuse them at once instead of dropping the question.
+
+Addresses in cert-herder's own settings are not checked: the database, Redis, LDAP, the telemetry collector and AWS.
+Certificates that are imported or uploaded cause no connections.
+
 ## Several replicas
 
 They need PostgreSQL; with SQLite run exactly one. Give all of them the same settings and master key, and set
@@ -149,6 +190,39 @@ There is no leader. Every replica runs jobs and looks for work, and each job run
 replica dies, another repeats its jobs after two minutes. When one is told to stop, it finishes running
 jobs for up to 40 seconds, so allow a minute (`docker stop -t 60`). The clocks must agree to within a few
 seconds.
+
+## Refused API keys and logins
+
+Anybody who reaches the service can cause these, so not each of them is in the audit log. For wrong API keys and for
+failed logins to the web interface separately, each replica stores:
+
+- at once, the first refusals of an hour, one for each address and user name and at most 8, with the `address`.
+- an hour after the first one, or when the service stops, one entry for all of them, if there were more. It says how many there
+  were (`refused in total`) and since when, from how many `addresses`, and which addresses and user names had the most.
+  These counts are exact for up to 1000 addresses or names. With more, they are lower bounds, marked `at least`.
+
+An IPv6 address counts as its /64 network. Behind a reverse proxy, name it in `CERT_HERDER_TRUSTED_PROXIES`, or all
+refusals have the proxy's address. A process that is killed loses the counts of up to an hour. The metric
+`cert_herder_auth_refusals_total` counts every refusal. Wrong keys do not block an address, because working keys can
+come from the same one.
+
+The audit page shows at most 50 of these entries among the newest 200. Nothing deletes entries of the audit log. A version before this one stored
+one entry for each wrong key; with SQL, `DELETE FROM audit_events WHERE action = 'credential.auth_failure' AND
+created_at < '2027-01-01'` removes old ones if there are too many.
+
+Checking a password, or an API key that still has a bcrypt hash, takes much CPU time. Only a part of the CPUs does it, and
+few requests wait for it, each for at most half a second. The others are answered 503 with `Retry-After` and were not checked (`busy` in the API).
+Under a flood of wrong ones:
+
+- Keys with a SHA-256 hash, and people who are signed in, are not affected.
+- A key with a bcrypt hash that worked since the last start keeps working. One that did not may be answered 503.
+- People can sign in from an address where they did since the last start; up to 1000 such addresses are remembered.
+  From another address, a flood of more than about 8 logins a second **for the same user name** can keep that user out
+  while it lasts, and one for many existing names all users. Limit the requests to `/web/login` in the reverse proxy if that matters.
+
+A refused login takes at least a second, whether the name exists or not.
+
+The headers of a request, with its path, can have 64 KiB. Larger ones get status 431.
 
 ## Health checks
 

@@ -87,7 +87,7 @@ func newComposed(t *testing.T, zones map[string]string, env map[string]string) *
 	sqltest.Migrate(t, db, sqlstore.Migrate)
 	f.st = sqlstore.New(db, "sqlite")
 	var start func(context.Context) func()
-	f.h, start = Compose(cfg, f.st)
+	f.h, start, _ = Compose(cfg, f.st)
 	f.h = newDocumented(t, f.h)
 	ctx, cancel := context.WithCancel(context.Background())
 	wait := start(ctx)

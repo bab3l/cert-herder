@@ -281,6 +281,7 @@ vault kv metadata put -mount=secret -max-versions=2 certs/web-team/www.example.c
 | `no readable sequence`, `with the same sequence` | See [existing entries](#how-cert-herder-treats-existing-entries) |
 | `Vault is sealed` | Unseal Vault. cert-herder keeps trying |
 | `unexpected redirect` | A standby server answered. Use the address of the load balancer or active server |
+| `cannot be reached, or its TLS certificate is not trusted` | The cause is below, for administrators: see [outgoing connections](operations.md#outgoing-connections) |
 | `certificate signed by unknown authority` | Give cert-herder the CA certificate that signed Vault's certificate |
 
 If Vault has locked the role out, the lock can be removed with the accessor of the auth method and

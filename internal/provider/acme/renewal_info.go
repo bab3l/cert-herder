@@ -45,17 +45,17 @@ func (e *RenewalInfoError) Unwrap() error { return e.Err }
 // RenewalWindow asks the CA when to renew a certificate it issued (RFC 9773). It needs no ACME
 // account. It returns nil if the CA offers no advice. Failures are a [*RenewalInfoError], except
 // that a certificate which cannot be looked up is a plain error, not worth trying again.
-func (i *Issuer) RenewalWindow(ctx context.Context, directoryURL string, leafPEM, _ []byte) (*port.RenewalWindow, error) {
+func (i *Issuer) RenewalWindow(ctx context.Context, d port.Directory, leafPEM, _ []byte) (*port.RenewalWindow, error) {
 	id, err := certID(leafPEM)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	client := newHTTPClient(ctx)
+	client := newHTTPClient(ctx, i.check(d.Custom), 0)
 
 	var dir acme.Directory
-	header, err := i.getJSON(ctx, client, directoryURL, &dir)
+	header, err := i.getJSON(ctx, client, d.URL, &dir)
 	if err == nil && dir.RenewalInfo == "" {
 		return nil, nil
 	}
@@ -90,10 +90,14 @@ func (i *Issuer) getJSON(ctx context.Context, client *http.Client, url string, o
 	req.Header.Set("User-Agent", i.UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
+		var answer *answerError
+		if errors.As(err, &answer) {
+			return answer.header, err
+		}
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}

@@ -2,10 +2,13 @@ package auth
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
+
+var errNoUsers = errors.New("no users")
 
 // LoadBcryptUsers reads username:bcrypt_hash lines from a file (same format as CERT_HERDER_BASIC_USERS_FILE).
 func LoadBcryptUsers(path string) (map[string]string, error) {
@@ -34,7 +37,7 @@ func LoadBcryptUsers(path string) (map[string]string, error) {
 		return nil, err
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no users loaded from %s", path)
+		return nil, fmt.Errorf("%w in %s", errNoUsers, path)
 	}
 	return out, nil
 }

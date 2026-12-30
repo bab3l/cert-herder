@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -25,10 +26,13 @@ type fakeAdvice struct {
 	start  time.Time
 	window *port.RenewalWindow
 	errs   map[string]error // by directory
+	custom map[string]bool  // by leaf
 }
 
-func (f *fakeAdvice) RenewalWindow(ctx context.Context, dir string, leaf, _ []byte) (*port.RenewalWindow, error) {
+func (f *fakeAdvice) RenewalWindow(ctx context.Context, d port.Directory, leaf, _ []byte) (*port.RenewalWindow, error) {
+	dir := d.URL
 	f.mu.Lock()
+	f.custom[string(leaf)] = d.Custom
 	f.asked[dir+" "+string(leaf)] = append(f.asked[dir+" "+string(leaf)], time.Since(f.start))
 	f.mu.Unlock()
 	if strings.Contains(dir, "dead") {
@@ -51,7 +55,7 @@ type advisorFixture struct {
 func newAdvisorFixture(t *testing.T) *advisorFixture {
 	now := time.Now()
 	st := testStore(t)
-	ca := &fakeAdvice{asked: map[string][]time.Duration{}, start: now, errs: map[string]error{}, window: &port.RenewalWindow{
+	ca := &fakeAdvice{asked: map[string][]time.Duration{}, start: now, errs: map[string]error{}, custom: map[string]bool{}, window: &port.RenewalWindow{
 		Start: now.Add(50 * 24 * time.Hour), End: now.Add(52 * 24 * time.Hour), CheckAgainAt: now.Add(6 * time.Hour).Truncate(time.Millisecond),
 	}}
 	return &advisorFixture{t, st, ca, &Advisor{Repo: st, Store: st, CA: ca, Interval: 5 * time.Minute, Clock: clock.Real{}}}
@@ -152,6 +156,30 @@ func TestAdvisor_storesAdvice(t *testing.T) {
 	}
 }
 
+// Only a directory that no administrator has chosen is limited to public addresses.
+func TestAdvisor_customDirectory(t *testing.T) {
+	f := newAdvisorFixture(t)
+	const tenant = domain.DefaultTenant
+	issuer := &domain.Issuer{Name: "ca", Type: domain.IssuerACME, Config: []byte(`{"directory_url":"https://issuer.test"}`)}
+	f.must(f.st.Tenant(tenant).CreateIssuer(t.Context(), issuer))
+	other := &domain.Tenant{Name: "other"}
+	f.must(f.st.CreateTenant(t.Context(), other))
+
+	f.add(tenant, "custom", "https://own.test", nil)
+	f.add(tenant, "same-as-issuer", "https://issuer.test", nil)
+	f.add(other.ID, "issuer-of-another-tenant", "https://issuer.test", nil)
+	f.add(tenant, "issuer-had-it-once", "https://former.test", func(_ *domain.Certificate, v *domain.CertificateVersion) { v.IssuerID = &issuer.ID })
+	f.add(tenant, "built-in", "", func(_ *domain.Certificate, v *domain.CertificateVersion) { v.ACMEProvider = domain.ACMELetsEncrypt })
+	f.add(tenant, "imported", "", func(_ *domain.Certificate, v *domain.CertificateVersion) { v.ACMEProvider = "" })
+	f.adv.round(t.Context())
+	want := map[string]bool{
+		"custom": true, "same-as-issuer": false, "issuer-of-another-tenant": true, "issuer-had-it-once": false, "built-in": false, "imported": true,
+	}
+	if !maps.Equal(f.ca.custom, want) {
+		t.Errorf("got %v", f.ca.custom)
+	}
+}
+
 func TestAdvisor_deadCA(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newAdvisorFixture(t)
@@ -237,7 +265,7 @@ func TestAdvisor_asksInOrderAndSkipsSunset(t *testing.T) {
 
 type adviceFunc func(leaf string)
 
-func (f adviceFunc) RenewalWindow(_ context.Context, _ string, leaf, _ []byte) (*port.RenewalWindow, error) {
+func (f adviceFunc) RenewalWindow(_ context.Context, _ port.Directory, leaf, _ []byte) (*port.RenewalWindow, error) {
 	f(string(leaf))
 	return nil, nil
 }

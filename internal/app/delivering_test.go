@@ -74,7 +74,7 @@ func TestCompose_deliversAtOnce(t *testing.T) {
 	srv := httptest.NewServer(vault)
 	defer srv.Close()
 
-	h, start := compose(cfg, st, 24*time.Hour)
+	h, start, _ := compose(cfg, st, 24*time.Hour)
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := start(ctx)
 	defer func() { cancel(); wait() }()

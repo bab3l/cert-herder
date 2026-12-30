@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/x509"
 	"fmt"
 	"net/netip"
 	"os"
@@ -8,13 +9,17 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/bab3l/cert-herder/internal/outgoing"
 )
 
 type Config struct {
 	ListenAddr, PublicURL, DatabaseURL, DBDriver string
 	APIBootstrapJSON                             string
-	// SessionRedisAddr is a host:port TCP address for Redis (gomodule/redigo). Empty uses in-memory session store.
+	// SessionRedisAddr is the host:port of Redis, or its URL, which can hold a password. Empty keeps sessions in memory.
 	SessionRedisAddr string
+	// SessionRedisCAs are what the certificate of Redis is checked with; nil uses the system roots.
+	SessionRedisCAs *x509.CertPool
 	// TrustedProxies are the networks of reverse proxies whose X-Forwarded-For header is believed.
 	TrustedProxies []netip.Prefix
 	// MasterKey encrypts private keys at rest (base64, 32 bytes). Empty only in development mode.
@@ -28,6 +33,8 @@ type Config struct {
 
 	// MetricsListenAddr, if set, is where /metrics is served, and then only there.
 	MetricsListenAddr string
+	// Outgoing limits the addresses that users can make the server connect to.
+	Outgoing outgoing.Policy
 }
 
 type AuthConfig struct {
@@ -37,6 +44,8 @@ type AuthConfig struct {
 	LDAPTLS string
 	// LDAPCAFile is an optional PEM bundle for the LDAP server; empty uses the system roots.
 	LDAPCAFile string
+	// LDAPAdminGroup is the DN of the group whose members may log in. Empty admits all that LDAPUserFilter finds.
+	LDAPAdminGroup string
 }
 
 func Load() (Config, error) {
@@ -46,7 +55,6 @@ func Load() (Config, error) {
 		DatabaseURL:      getenv("CERT_HERDER_DATABASE_URL", "file:cert-herder.db?cache=shared&mode=rwc"),
 		DBDriver:         getenv("CERT_HERDER_DB_DRIVER", "sqlite"),
 		APIBootstrapJSON: getenv("CERT_HERDER_API_BOOTSTRAP_JSON", ""),
-		SessionRedisAddr: strings.TrimSpace(getenv("CERT_HERDER_SESSION_REDIS_ADDR", "")),
 		Auth: AuthConfig{
 			Mode:             getenv("CERT_HERDER_AUTH_MODE", ""),
 			BasicUsersFile:   getenv("CERT_HERDER_BASIC_USERS_FILE", ""),
@@ -57,6 +65,7 @@ func Load() (Config, error) {
 			LDAPBindPassword: getenv("CERT_HERDER_LDAP_BIND_PASSWORD", ""),
 			LDAPBaseDN:       getenv("CERT_HERDER_LDAP_BASE_DN", ""),
 			LDAPUserFilter:   getenv("CERT_HERDER_LDAP_USER_FILTER", "(uid=%s)"),
+			LDAPAdminGroup:   strings.TrimSpace(os.Getenv("CERT_HERDER_LDAP_ADMIN_GROUP")),
 		},
 	}
 	if c.DBDriver != "sqlite" && c.DBDriver != "postgres" {
@@ -68,6 +77,11 @@ func Load() (Config, error) {
 	}
 	if c.TrustedProxies, err = parseNetworks("CERT_HERDER_TRUSTED_PROXIES"); err != nil {
 		return Config{}, err
+	}
+	for _, p := range c.TrustedProxies {
+		if p.Bits() == 0 {
+			return Config{}, fmt.Errorf("CERT_HERDER_TRUSTED_PROXIES must not contain %s: every client could then claim any address", p)
+		}
 	}
 	if err := c.Auth.finish(c.DevMode); err != nil {
 		return Config{}, err
@@ -87,12 +101,18 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("CERT_HERDER_MASTER_KEY or CERT_HERDER_MASTER_KEY_FILE is required to encrypt private keys; " +
 			"create a key with: cert-herder generate-master-key (for local development only, set CERT_HERDER_DEV_MODE=true instead)")
 	}
+	if err := c.loadSessionStore(); err != nil {
+		return Config{}, err
+	}
 	ac, err := loadACMEConfig()
 	if err != nil {
 		return Config{}, err
 	}
 	c.ACME = ac
 	c.MetricsListenAddr = getenv("CERT_HERDER_METRICS_LISTEN", "")
+	if c.Outgoing, err = loadOutgoing(); err != nil {
+		return Config{}, err
+	}
 	return c, nil
 }
 
@@ -167,9 +187,6 @@ func parseNetworks(k string) ([]netip.Prefix, error) {
 		}
 		if err != nil || p.Addr().Is4In6() {
 			return nil, fmt.Errorf("%s must list networks such as 10.0.0.0/8 or addresses, separated by commas; %q is neither", k, s)
-		}
-		if p.Bits() == 0 {
-			return nil, fmt.Errorf("%s must not contain %s: every client could then claim any address", k, s)
 		}
 		out = append(out, p)
 	}

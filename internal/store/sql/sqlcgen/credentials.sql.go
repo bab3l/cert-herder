@@ -138,6 +138,28 @@ func (q *Queries) ListCredentials(ctx context.Context, tenantID string) ([]Crede
 	return items, nil
 }
 
+const replaceSecretHash = `-- name: ReplaceSecretHash :exec
+UPDATE credentials SET secret_hash = ?1
+WHERE tenant_id = ?2 AND id = ?3 AND secret_hash = ?4 AND revoked_at IS NULL
+`
+
+type ReplaceSecretHashParams struct {
+	NewHash  string
+	TenantID string
+	ID       string
+	OldHash  string
+}
+
+func (q *Queries) ReplaceSecretHash(ctx context.Context, arg ReplaceSecretHashParams) error {
+	_, err := q.db.ExecContext(ctx, replaceSecretHash,
+		arg.NewHash,
+		arg.TenantID,
+		arg.ID,
+		arg.OldHash,
+	)
+	return err
+}
+
 const revokeCredential = `-- name: RevokeCredential :execrows
 UPDATE credentials SET revoked_at = ?1
 WHERE tenant_id = ?2 AND id = ?3 AND revoked_at IS NULL

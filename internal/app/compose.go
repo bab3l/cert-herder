@@ -38,20 +38,24 @@ type AppData interface {
 
 // Compose wires manual + ACME services, HTTP handler, and background work.
 // The returned start function runs that work until its context is cancelled; the function it
-// returns then waits for jobs already started.
-func Compose(cfg config.Config, st *sqlstore.Store) (http.Handler, func(context.Context) (wait func())) {
+// returns then waits for jobs already started. Call flush once no request can come any more.
+func Compose(cfg config.Config, st *sqlstore.Store) (h http.Handler, start func(context.Context) (wait func()), flush func()) {
 	return compose(cfg, st, delivery.DefaultInterval)
 }
 
 // compose is [Compose] with the time between two searches for missing deliveries.
-func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Duration) (http.Handler, func(context.Context) (wait func())) {
+func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Duration) (h http.Handler, start func(context.Context) (wait func()), flush func()) {
 	alog := &audit.Logger{Repo: st}
 	policy := renewal.NewPolicy(cfg.ACME)
 	clk := clock.Real{}
 	deliveries := delivery.New(st, alog, clk, cfg.DevMode)
 	deliveries.Interval = deliveryInterval
+	deliveries.Outgoing = cfg.Outgoing
 	issuers := newIssuers(cfg.ACME, st)
-	issuers.signers[domain.IssuerVaultPKI] = vaultpki.New(clk.Now, deliveries.DestinationChanged, cfg.DevMode).Signer
+	issuers.outgoing = cfg.Outgoing
+	vaultCAs := vaultpki.New(clk.Now, deliveries.DestinationChanged, cfg.DevMode)
+	vaultCAs.Outgoing = cfg.Outgoing
+	issuers.signers[domain.IssuerVaultPKI] = vaultCAs.Signer
 	cas := newCA(cfg, st)
 	issuers.signers[domain.IssuerBuiltin] = cas.Signer
 	acmeSvc := &acmesvc.Service{
@@ -64,10 +68,12 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 	worker := jobs.NewWorker(st, handlers)
 	worker.Held = deliveries.Held
 	acmeSvc.Wake, deliveries.Wake = worker.Wake, worker.Wake
-	advisor := &renewal.Advisor{Repo: st, Store: st, CA: &acme.Issuer{UserAgent: cfg.ACME.UserAgent}, Interval: cfg.ACME.RenewalPollInterval, Clock: clk}
+	advisor := &renewal.Advisor{
+		Repo: st, Store: st, CA: &acme.Issuer{UserAgent: cfg.ACME.UserAgent, Outgoing: cfg.Outgoing}, Interval: cfg.ACME.RenewalPollInterval, Clock: clk,
+	}
 	acmeSvc.Advise = advisor.Wake
-	h := NewHandler(cfg, st, alog, acmeSvc, deliveries, policy)
-	start := func(ctx context.Context) func() {
+	h = NewHandler(cfg, st, alog, acmeSvc, deliveries, policy)
+	start = func(ctx context.Context) func() {
 		var wg sync.WaitGroup
 		wg.Go(func() { worker.Run(ctx) })
 		wg.Go(func() { deliveries.Run(ctx) })
@@ -87,5 +93,5 @@ func compose(cfg config.Config, st *sqlstore.Store, deliveryInterval time.Durati
 		stopMetrics := metrics.Observe(st, policy)
 		return func() { wg.Wait(); stopMetrics() }
 	}
-	return h, start
+	return h, start, alog.Flush
 }

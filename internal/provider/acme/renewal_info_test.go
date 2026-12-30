@@ -45,7 +45,7 @@ func TestIssuer_RenewalWindow(t *testing.T) {
 			ca := acmetest.New(t)
 			ca.RenewalInfo = tc.answer
 			leaf := ca.Sign([]string{"example.com"}, ca.Key.Public())
-			got, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", leaf, nil)
+			got, err := (&Issuer{}).RenewalWindow(t.Context(), port.Directory{URL: ca.URL + "/dir"}, leaf, nil)
 			if tc.checkIn == 0 {
 				if err == nil || got != nil {
 					t.Fatalf("got %+v %v", got, err)
@@ -77,17 +77,17 @@ func TestIssuer_RenewalWindow_notOffered(t *testing.T) {
 	ca := acmetest.New(t)
 	ca.NoRenewalInfo = true
 	leaf := ca.Sign([]string{"example.com"}, ca.Key.Public())
-	got, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", leaf, nil)
+	got, err := (&Issuer{}).RenewalWindow(t.Context(), port.Directory{URL: ca.URL + "/dir"}, leaf, nil)
 	if got != nil || err != nil {
 		t.Fatalf("got %+v %v", got, err)
 	}
-	if _, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", []byte("junk"), nil); err == nil {
+	if _, err := (&Issuer{}).RenewalWindow(t.Context(), port.Directory{URL: ca.URL + "/dir"}, []byte("junk"), nil); err == nil {
 		t.Error("junk certificate accepted")
 	}
 	ca.Hang = "/dir"
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := (&Issuer{}).RenewalWindow(ctx, ca.URL+"/dir", leaf, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := (&Issuer{}).RenewalWindow(ctx, port.Directory{URL: ca.URL + "/dir"}, leaf, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got %v", err)
 	}
 }
@@ -101,7 +101,7 @@ func TestIssuer_RenewalWindow_refusesRedirectToHTTP(t *testing.T) {
 	defer plain.Close()
 	ca := acmetest.New(t)
 	ca.RenewalInfo = func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, plain.URL, http.StatusFound) }
-	got, err := (&Issuer{}).RenewalWindow(t.Context(), ca.URL+"/dir", ca.Sign([]string{"example.com"}, ca.Key.Public()), nil)
+	got, err := (&Issuer{}).RenewalWindow(t.Context(), port.Directory{URL: ca.URL + "/dir"}, ca.Sign([]string{"example.com"}, ca.Key.Public()), nil)
 	if err == nil || asked || !strings.Contains(err.Error(), "HTTPS is required") {
 		t.Fatalf("got %+v %v, plain server asked: %v", got, err, asked)
 	}

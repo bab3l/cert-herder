@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -12,7 +13,7 @@ import (
 
 // serveMetrics serves /metrics at an address of its own until stop is called, and says which.
 func serveMetrics(addr string) (stop func(), at string, err error) {
-	l, err := net.Listen("tcp", addr)
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, "", err
 	}

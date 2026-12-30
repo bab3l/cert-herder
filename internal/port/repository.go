@@ -237,7 +237,8 @@ type RequestRepository interface {
 
 // CredentialValidator finds out who is calling.
 type CredentialValidator interface {
-	// ValidateCredential returns [ErrInvalidCredential] unless the key may be used now.
+	// ValidateCredential returns [ErrInvalidCredential] unless the key may be used now, or [bcryptgate.ErrBusy] if it
+	// could not be checked.
 	ValidateCredential(ctx context.Context, rawKey string) (*domain.Principal, error)
 }
 
@@ -253,6 +254,7 @@ type TenantRepository interface {
 type AuditRepository interface {
 	// Append does nothing if the tenant has an event with the ID already.
 	Append(ctx context.Context, tenant domain.TenantID, ev *domain.AuditEvent) error
+	// ListRecent returns the newest events first. Refused logins and API keys take up at most a quarter of them.
 	ListRecent(ctx context.Context, tenant domain.TenantID, limit int) ([]domain.AuditEvent, error)
 }
 

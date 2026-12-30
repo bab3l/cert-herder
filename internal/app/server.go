@@ -59,7 +59,7 @@ func newRouter(cfg config.Config, data AppData, alog *audit.Logger, acme *acmesv
 
 	var apiRoutes http.Handler
 	r.Route("/api/v1", func(ar chi.Router) {
-		ar.Use(apiauth.Middleware(data, alog))
+		ar.Use(apiauth.Middleware(data, alog, cfg.TrustedProxies...))
 		apiH := &api.Handlers{Stores: data, Tenants: data, Audit: alog, ACME: acme, Delivery: deliveries, DevMode: cfg.DevMode, CA: cas}
 		pfx := pfxproc.New(maxPFXProcesses, maxPFXProcessesTenant, pfxTimeLimit)
 		apiH.Import = &importer.Service{

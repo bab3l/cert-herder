@@ -2,6 +2,7 @@ package acme
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -22,6 +23,7 @@ import (
 	"github.com/bab3l/cert-herder/internal/config"
 	"github.com/bab3l/cert-herder/internal/domain"
 	"github.com/bab3l/cert-herder/internal/jobs"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/telemetry"
 )
@@ -43,8 +45,12 @@ type Issuer struct {
 	Email     string
 	EABByDir  map[string]config.EABCredentials
 	UserAgent string
-	// Directory, if set, is used instead of the one that the certificate names.
+	// Directory, if set, is used instead of the one that the certificate names, and was chosen by an administrator.
 	Directory string
+	// Outgoing limits the addresses of CAs.
+	Outgoing outgoing.Policy
+
+	finish time.Duration // instead of finishTimeout, for tests
 	// KeyType is that of new private keys, as in [domain.Profile]. Empty means ec256.
 	KeyType string
 	// Key is a PEM private key to use instead of a new one.
@@ -89,9 +95,10 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces s
 	if i == nil || i.Accounts == nil {
 		return nil, fmt.Errorf("%w: missing account store", ErrNotConfigured)
 	}
-	directoryURL := i.Directory
+	directoryURL, custom := i.Directory, false
 	if directoryURL == "" {
 		var err error
+		custom = req.ACMEProvider == domain.ACMECustom
 		if directoryURL, err = DirectoryURL(req.ACMEProvider, req.CustomACMEURL); err != nil {
 			return nil, jobs.Permanent(err)
 		}
@@ -121,7 +128,7 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces s
 	}
 
 	certRes, err := i.order(ctx, certificate.ObtainRequest{Domains: req.Domains, PrivateKey: key, Bundle: true, ReplacesCertID: replaces},
-		keyType, accountID{req.TenantID, directoryURL, i.eabKeyID(directoryURL)}, challenge.Type(ch), answer)
+		keyType, accountID{req.TenantID, directoryURL, i.eabKeyID(directoryURL)}, challenge.Type(ch), answer, custom)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("issuance stopped: %w (%w)", context.Cause(ctx), err)
@@ -131,7 +138,7 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces s
 
 	leafPEM, chainPEM, err := splitLeafChainPEM(certRes.Certificate)
 	if err != nil {
-		return nil, err
+		return nil, explain(err, custom)
 	}
 	return &port.IssuedCertificate{
 		CertificatePEM: leafPEM,
@@ -139,6 +146,14 @@ func (i *Issuer) obtain(ctx context.Context, req *domain.Certificate, replaces s
 		PrivateKeyPEM:  certRes.PrivateKey,
 		DirectoryURL:   directoryURL,
 	}, nil
+}
+
+// check says which addresses a CA may have. custom is for one that a certificate names itself.
+func (i *Issuer) check(custom bool) outgoing.Check {
+	if custom {
+		return i.Outgoing.CustomCA
+	}
+	return i.Outgoing.Configured
 }
 
 // certificateKey returns the private key to use again, or nil and the type of the new key to make.
@@ -166,14 +181,16 @@ func (i *Issuer) certificateKey() (crypto.PrivateKey, certcrypto.KeyType, error)
 }
 
 func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType certcrypto.KeyType, account accountID,
-	kind challenge.Type, answer responder,
-) (*certificate.Resource, error) {
+	kind challenge.Type, answer responder, custom bool,
+) (res *certificate.Resource, err error) {
+	finish := cmp.Or(i.finish, finishTimeout)
 	httpCtx, stopHTTP := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer stopHTTP(nil)
 	detach := context.AfterFunc(ctx, func() { stopHTTP(context.Cause(ctx)) })
 	defer detach()
 
-	client := newHTTPClient(httpCtx)
+	client := newHTTPClient(httpCtx, i.check(custom), len(r.Domains))
+	defer func() { err = explain(err, custom) }()
 	connect := func(unknown string) (*api.Core, string, error) {
 		cctx, end := telemetry.Start(ctx, "acme.account")
 		core, uri, err := i.connect(cctx, client, account, unknown)
@@ -182,17 +199,17 @@ func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType
 	}
 	// obtain reports whether it got as far as answering challenges.
 	obtain := func(core *api.Core) (*certificate.Resource, bool, error) {
-		s := &solver{ctx: ctx, core: core, kind: kind, responder: answer, validated: func() error {
+		s := &solver{ctx: ctx, core: core, names: r.Domains, kind: kind, responder: answer, validated: func() error {
 			if !detach() {
 				return context.Cause(ctx)
 			}
-			t := time.AfterFunc(finishTimeout, func() { stopHTTP(errors.New("the CA took too long to issue the certificate")) })
+			t := time.AfterFunc(finish, func() { stopHTTP(errors.New("the CA took too long to issue the certificate")) })
 			context.AfterFunc(httpCtx, func() { t.Stop() })
 			return nil
 		}}
 		certifier := certificate.NewCertifier(core, s, certificate.CertifierOptions{
 			KeyType: keyType,
-			Timeout: finishTimeout * 3 / 4,
+			Timeout: finish * 3 / 4,
 		})
 		order := func() (*certificate.Resource, error) {
 			// The solver ends this span, and starts one for what comes after it.
@@ -219,7 +236,8 @@ func (i *Issuer) order(ctx context.Context, r certificate.ObtainRequest, keyType
 	if err != nil {
 		return nil, err
 	}
-	res, started, err := obtain(core)
+	var started bool
+	res, started, err = obtain(core)
 	var problem *legoacme.ProblemDetails
 	if !started && errors.As(err, &problem) && problem.Type == accountDoesNotExist {
 		slog.WarnContext(ctx, "the CA no longer knows the account; registering again", "tenant_id", account.tenant, "directory", account.directory)

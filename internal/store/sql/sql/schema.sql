@@ -264,6 +264,10 @@ CREATE TABLE audit_events (
 );
 
 CREATE INDEX idx_audit_events_created ON audit_events (tenant_id, created_at DESC);
+CREATE INDEX idx_audit_events_refused ON audit_events (tenant_id, created_at DESC)
+WHERE action IN ('credential.auth_failure', 'auth.login_failure');
+CREATE INDEX idx_audit_events_others ON audit_events (tenant_id, created_at DESC)
+WHERE action NOT IN ('credential.auth_failure', 'auth.login_failure');
 
 CREATE TABLE data_keys (
     tenant_id TEXT NOT NULL REFERENCES tenants (id),

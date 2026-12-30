@@ -75,6 +75,9 @@ func run(deps RunDeps) (err error) {
 			return fmt.Errorf("users file: %w", err)
 		}
 	}
+	if cfg.Auth.Mode == "ldap" && cfg.Auth.LDAPAdminGroup == "" {
+		slog.Warn("everybody whom CERT_HERDER_LDAP_USER_FILTER finds is an administrator; CERT_HERDER_LDAP_ADMIN_GROUP limits that to a group")
+	}
 	ctx := context.Background()
 	stopTelemetry, err := deps.SetupTelemetry(ctx, cfg)
 	if err != nil {
@@ -113,7 +116,9 @@ func run(deps RunDeps) (err error) {
 		h = deps.NewHandler(cfg, db)
 	} else {
 		var startBG func(context.Context) func()
-		h, startBG = app.Compose(cfg, st)
+		var flush func()
+		h, startBG, flush = app.Compose(cfg, st)
+		defer flush() // after the last request, and before the database is closed
 		bgCtx, bgCancel := context.WithCancel(context.Background())
 		wait := startBG(bgCtx)
 		drain = sync.OnceFunc(func() {
@@ -169,13 +174,18 @@ func enableEncryption(ctx context.Context, st *sqlstore.Store, cfg config.Config
 	return nil
 }
 
-func defaultRunHTTPServer(cfg config.Config, h http.Handler, drain func()) error {
-	srv := &http.Server{
+func newServer(cfg config.Config, h http.Handler) *http.Server {
+	return &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 		IdleTimeout:       2 * time.Minute, // longer than proxies usually keep a connection
 	}
+}
+
+func defaultRunHTTPServer(cfg config.Config, h http.Handler, drain func()) error {
+	srv := newServer(cfg, h)
 
 	errCh := make(chan error, 1)
 	go func() {

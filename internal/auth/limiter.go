@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -24,6 +25,10 @@ type LoginLimiter struct {
 	now func() time.Time
 	// trusted are the reverse proxies in front of this service.
 	trusted []netip.Prefix
+
+	pending  map[string]int  // see Begin
+	familiar map[string]bool // names and addresses of successful logins
+	delays   bool            // see Delay
 }
 
 type loginCount struct {
@@ -33,7 +38,10 @@ type loginCount struct {
 
 // NewLoginLimiter returns an empty limiter. trusted are the networks of reverse proxies; see [ClientAddr].
 func NewLoginLimiter(trusted ...netip.Prefix) *LoginLimiter {
-	return &LoginLimiter{m: map[string]*loginCount{}, now: time.Now, trusted: trusted}
+	return &LoginLimiter{
+		m: map[string]*loginCount{}, now: time.Now, trusted: trusted,
+		pending: map[string]int{}, familiar: map[string]bool{}, delays: !testing.Testing(),
+	}
 }
 
 // Attempt records a login attempt and reports whether it may proceed. Attempts are counted
@@ -56,12 +64,24 @@ func (l *LoginLimiter) Attempt(r *http.Request, username string) bool {
 	return true
 }
 
+// Client returns the address by which the sender of a request is counted.
+func (l *LoginLimiter) Client(r *http.Request) string {
+	if l == nil {
+		return ClientNetwork(r, nil)
+	}
+	return ClientNetwork(r, l.trusted)
+}
+
 // Succeeded forgets the attempts of a user who has logged in.
 func (l *LoginLimiter) Succeeded(r *http.Request, username string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	addr, user := l.keys(r, username)
 	delete(l.m, user)
+	if len(l.familiar) >= maxFamiliar {
+		clear(l.familiar)
+	}
+	l.familiar[user] = true
 	if a := l.get(addr); a.n > 0 {
 		a.n--
 	}
@@ -103,15 +123,12 @@ func (l *LoginLimiter) get(key string) *loginCount {
 }
 
 func (l *LoginLimiter) keys(r *http.Request, username string) (addr, user string) {
-	host := r.RemoteAddr
-	if ip := ClientAddr(r, l.trusted); ip.IsValid() {
-		host = ip.String()
-		// One IPv6 customer usually controls a whole /64.
-		if p, err := ip.Prefix(64); err == nil && ip.Is6() {
-			host = p.String()
-		}
-	}
-	// Hashing keeps keys small whatever the client sends.
+	host := ClientNetwork(r, l.trusted)
+	return "addr:" + host, "user:" + host + ":" + hashed(username)
+}
+
+// hashed keeps keys small whatever the client sends.
+func hashed(username string) string {
 	sum := sha256.Sum256([]byte(username))
-	return "addr:" + host, "user:" + host + ":" + string(sum[:])
+	return string(sum[:])
 }

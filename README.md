@@ -44,6 +44,8 @@ themselves: the service does not start without them.
 When stopping, the service waits up to 40 seconds for certificates being issued. Give the container
 a stop timeout of a minute (`docker stop -t 60`, or `stop_grace_period: 1m` in Compose).
 
+To check that an image is the one that was released, see [Verifying a release](docs/verifying-releases.md).
+
 ## Issuing
 
 `POST /api/v1/certificates/{id}/issue` and `/renew` queue a job and return at once. Follow it at
@@ -86,12 +88,13 @@ Each API key has a role:
 | `consumer` | read the certificates of one consumer, with their private keys |
 
 Create keys in the web interface, or a consumer's key with `POST /api/v1/credentials`. Everyone who
-can log in to the web interface is an administrator. Every private key download is audited.
+can log in to the web interface is an administrator: [who that is](docs/web.md#who-can-sign-in). Every private key download is audited.
 
 ## Issuers, profiles and DNS zones
 
 A certificate either names an ACME CA itself or has an `issuer_id`. A configured issuer has its own
-directory, contact and external account, and does not use the `CERT_HERDER_ACME_*` settings for them.
+directory, contact and external account, and does not use the `CERT_HERDER_ACME_*` settings for them. A CA in a
+private network needs an issuer, or [a setting](docs/operations.md#outgoing-connections).
 
 A profile sets the type of new private keys, whether a renewal keeps the key, and when to renew. The
 lifetime is up to the CA. Unless a certificate or profile says how long before expiry to renew, the
@@ -120,19 +123,23 @@ Consumers restrict who gets which names.
 | `CERT_HERDER_LDAP_CA_FILE` | system roots | CA bundle for the LDAP server |
 | `CERT_HERDER_LDAP_BIND_DN`, `_BIND_PASSWORD`, `_BASE_DN` | | Search account and search base |
 | `CERT_HERDER_LDAP_USER_FILTER` | `(uid=%s)` | Finds the user by name |
+| `CERT_HERDER_LDAP_ADMIN_GROUP` | everybody the filter finds | DN of the group whose members may log in, as [administrators](docs/web.md#who-can-sign-in) |
 | `CERT_HERDER_DEV_MODE` | `false` | Permits no master key, no login and unencrypted LDAP |
 | `CERT_HERDER_LISTEN` | `:8080` | Listen address |
 | `CERT_HERDER_PUBLIC_URL` | `http://127.0.0.1:8080` | External address. Also in the certificates of the [built-in CA](docs/internal-ca.md#revocation), for CRLs |
 | `CERT_HERDER_TRUSTED_PROXIES` | none | Reverse proxies that name the client in `X-Forwarded-For`: addresses or networks, separated by commas |
 | `CERT_HERDER_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
 | `CERT_HERDER_DATABASE_URL` | local SQLite file | Database connection |
-| `CERT_HERDER_SESSION_REDIS_ADDR` | in memory | Redis `host:port` for web sessions |
+| `CERT_HERDER_SESSION_REDIS_ADDR` or `_FILE` | in memory | Redis for web sessions: `rediss://user:password@host:port/0` with TLS, `redis://…` or `host:port` without. See [sessions](docs/web.md#sessions) |
+| `CERT_HERDER_SESSION_REDIS_CA_FILE` | system roots | CA bundle for Redis with TLS |
 | `CERT_HERDER_API_BOOTSTRAP_JSON` | | API keys to create once; see `.env.example` |
 | `CERT_HERDER_ACME_CONTACT_EMAIL` | | Contact given to the CA |
 | `CERT_HERDER_ACME_EAB_JSON` | | External account binding per CA, for the default tenant only; see `.env.example` |
 | `CERT_HERDER_ACME_USER_AGENT` | `cert-herder/` and the version | Sent to the CA |
 | `CERT_HERDER_RENEWAL_POLL_INTERVAL` | `5m` | How often to look for due renewals |
 | `CERT_HERDER_RENEWAL_STALE_AFTER` | `30m` | When abandoned work may be retried; at least `10m` |
+| `CERT_HERDER_CUSTOM_ACME_NETWORKS` | none | Private networks in which a certificate may name a CA itself (`custom_acme_url`): see [outgoing connections](docs/operations.md#outgoing-connections) |
+| `CERT_HERDER_PRIVATE_NETWORKS` | all | Private networks that issuers and destinations may be in, or `none` |
 | `CERT_HERDER_METRICS_LISTEN` | with the rest | Separate address for `/metrics`, which needs no login |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and others | off | Export of traces, metrics and logs; see [docs/telemetry.md](docs/telemetry.md) |
 

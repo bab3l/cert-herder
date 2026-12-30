@@ -100,7 +100,7 @@ Two repositories of their own, built and released like `go-netbox` and `terrafor
 
 - **Git**: Hooks require a repository (`git init` if you are starting from a plain folder).
 - **Python venv + hooks**: `make setup-dev` (or `scripts/setup-dev.ps1` / `scripts/setup-dev.sh`). Activate `.venv`, then optional: `.venv/Scripts/pre-commit run --all-files` (Windows) or `.venv/bin/pre-commit run --all-files` (Unix).
-- **Go CLIs on `PATH`**: `golangci-lint`, `gosec`, `goimports` — see `.pre-commit-config.yaml` for install hints.
+- **Go CLIs on `PATH`**: `golangci-lint`, `goimports` — see `.pre-commit-config.yaml` for install hints.
 
 ## How this document is maintained
 

@@ -369,3 +369,38 @@ func TestLogin_longName(t *testing.T) {
 		t.Errorf("%d, %d events", w.Code, len(events))
 	}
 }
+
+// Logins with one name from everywhere leave room for other names, and for where the user has signed in before.
+func TestLogin_busy(t *testing.T) {
+	s := newSite(t)
+	login := func(addr, name, password string) *httptest.ResponseRecorder {
+		r := formRequest("/web/login", url.Values{"username": {name}, "password": {password}})
+		r.RemoteAddr = addr + ":1"
+		w := httptest.NewRecorder()
+		s.router.ServeHTTP(w, r)
+		return w
+	}
+	want := func(when string, w *httptest.ResponseRecorder, status int) {
+		t.Helper()
+		if w.Code != status {
+			t.Errorf("%s: %d, want %d", when, w.Code, status)
+		}
+	}
+	want("before", login("192.0.2.1", "alice", "right"), http.StatusSeeOther)
+	flood := httptest.NewRequest(http.MethodPost, "/web/login", nil)
+	flood.RemoteAddr = "203.0.113.7:1"
+	for _, name := range []string{"alice", "nobody"} {
+		for end, ok := s.h.Limiter.Begin(flood, name); ok; end, ok = s.h.Limiter.Begin(flood, name) {
+			defer end()
+		}
+	}
+	for _, name := range []string{"alice", "nobody"} { // whether it exists or not
+		w := login("203.0.113.1", name, "right")
+		want(name+" from a new address", w, http.StatusServiceUnavailable)
+		if w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "was not checked") {
+			t.Errorf("answer %s", w.Body)
+		}
+	}
+	want("alice from where she was before", login("192.0.2.1", "alice", "right"), http.StatusSeeOther)
+	want("another name", login("203.0.113.1", "bob", "right"), http.StatusUnauthorized)
+}

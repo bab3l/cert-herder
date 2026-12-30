@@ -65,7 +65,7 @@ func postgresReplicas(t *testing.T) (*sqlstore.Store, []http.Handler) {
 		if first == nil {
 			first = st
 		}
-		h, start := Compose(cfg, st)
+		h, start, _ := Compose(cfg, st)
 		ctx, cancel := context.WithCancel(context.Background())
 		wait := start(ctx)
 		t.Cleanup(func() { cancel(); wait() })

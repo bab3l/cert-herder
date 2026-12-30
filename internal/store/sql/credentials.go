@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -77,11 +78,12 @@ func (t *tenantStore) DeleteCredential(ctx context.Context, id uuid.UUID) error 
 
 func (s *Store) ValidateCredential(ctx context.Context, raw string) (*domain.Principal, error) {
 	keyID, secret, ok := apikey.Parse(raw)
-	if !ok {
+	if !ok || !utf8.ValidString(keyID) {
 		return nil, port.ErrInvalidCredential
 	}
 	row, err := s.q.GetCredentialByKeyID(ctx, keyID)
 	if errors.Is(err, sql.ErrNoRows) {
+		_, _ = apikey.SecretMatches(ctx, keyID, "", secret) // as much work as for a key that exists
 		return nil, port.ErrInvalidCredential
 	}
 	if err != nil {
@@ -91,12 +93,33 @@ func (s *Store) ValidateCredential(ctx context.Context, raw string) (*domain.Pri
 	if err != nil {
 		return nil, err
 	}
-	if c.RevokedAt != nil || !time.Now().Before(c.ExpiresAt) || !apikey.SecretMatches(row.SecretHash, secret) {
+	if c.RevokedAt != nil || !time.Now().Before(c.ExpiresAt) {
 		return nil, port.ErrInvalidCredential
+	}
+	if ok, err := apikey.SecretMatches(ctx, keyID, row.SecretHash, secret); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, port.ErrInvalidCredential
+	}
+	if apikey.Outdated(row.SecretHash, secret) {
+		s.rehash(ctx, row, secret)
 	}
 	return &domain.Principal{
 		TenantID: domain.TenantID(row.TenantID), CredentialID: c.ID, Role: c.Role, ConsumerID: c.ConsumerID, Actor: "apikey:" + c.Name,
 	}, nil
+}
+
+// rehash replaces the hash of a key that was just used. If that fails, the old one keeps working.
+func (s *Store) rehash(ctx context.Context, row sqlcgen.Credential, secret string) {
+	hash, err := apikey.HashSecret(secret)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		err = s.q.ReplaceSecretHash(ctx, sqlcgen.ReplaceSecretHashParams{NewHash: hash, TenantID: row.TenantID, ID: row.ID, OldHash: row.SecretHash})
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "could not store a faster hash of an API key; its next use tries again", "credential_id", row.ID, "error", err)
+	}
 }
 
 // BootstrapAPIKeys inserts administrator keys for the default tenant from a JSON array. Each key is

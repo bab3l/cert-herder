@@ -85,7 +85,7 @@ func (h *Handlers) Mount(r chi.Router) {
 			r.Get("/web/login", h.LoginGET)
 			r.Post("/web/login", h.LoginPOST)
 			r.Group(func(r chi.Router) {
-				r.Use(auth.WebSessionMiddleware(h.AuthCfg, h.Session))
+				r.Use(auth.WebSessionMiddleware(h.AuthCfg, h.Session, h.AuthOpts...))
 				for _, rt := range h.routes() {
 					r.Method(rt.method, rt.path, h.serve(rt))
 				}

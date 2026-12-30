@@ -5,17 +5,24 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/bab3l/cert-herder/internal/api/apierr"
 	"github.com/bab3l/cert-herder/internal/audit"
 	"github.com/bab3l/cert-herder/internal/auth"
+	"github.com/bab3l/cert-herder/internal/bcryptgate"
 	"github.com/bab3l/cert-herder/internal/domain"
 	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // Middleware requires a valid API key via Authorization: Bearer or X-API-Key.
-func Middleware(creds port.CredentialValidator, alog *audit.Logger) func(http.Handler) http.Handler {
+// trusted are the networks of reverse proxies; see [auth.ClientAddr].
+//
+// Refusals are only counted, and do not lead to other answers: clients behind one proxy can have one address, and
+// a wrong key of one of them must not stop the others.
+func Middleware(creds port.CredentialValidator, alog *audit.Logger, trusted ...netip.Prefix) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw := extractAPIKey(r)
@@ -25,14 +32,17 @@ func Middleware(creds port.CredentialValidator, alog *audit.Logger) func(http.Ha
 			}
 			p, err := creds.ValidateCredential(r.Context(), raw)
 			if errors.Is(err, port.ErrInvalidCredential) {
-				// The caller is unknown, so this goes to the tenant that runs the service.
-				_ = alog.Log(r.Context(), domain.DefaultTenant, domain.AuditEvent{
-					Actor:        "unknown",
-					Action:       domain.AuditCredentialAuthFail,
-					ResourceType: "http",
-					ResourceID:   r.URL.Path,
-				})
+				telemetry.Refused(r.Context(), "api_key")
+				alog.Refused(r.Context(), domain.AuditCredentialAuthFail, auth.ClientNetwork(r, trusted), "", r.URL.Path)
 				apierr.Write(w, apierr.ErrUnauthenticated)
+				return
+			}
+			if r.Context().Err() != nil {
+				return // nobody waits for the answer
+			}
+			if errors.Is(err, bcryptgate.ErrBusy) {
+				w.Header().Set("Retry-After", "2")
+				apierr.Write(w, apierr.New(http.StatusServiceUnavailable, "busy", "too many API keys are being checked; try again in a moment"))
 				return
 			}
 			if err != nil {

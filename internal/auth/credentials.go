@@ -2,17 +2,14 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
-	"github.com/go-ldap/ldap/v3"
-	"golang.org/x/crypto/bcrypt"
-
+	"github.com/bab3l/cert-herder/internal/bcryptgate"
 	"github.com/bab3l/cert-herder/internal/config"
-	"github.com/bab3l/cert-herder/internal/domain"
-	"github.com/bab3l/cert-herder/internal/port"
 )
 
 func collectOpts(opts []MiddlewareOption) middlewareOpts {
@@ -23,98 +20,82 @@ func collectOpts(opts []MiddlewareOption) middlewareOpts {
 	return mo
 }
 
-// ValidateCredentials checks username and password for basic or LDAP modes (used after session login form).
-func ValidateCredentials(ctx context.Context, cfg config.AuthConfig, username, password string, audit port.AuditRepository, opts ...MiddlewareOption) error {
+// ValidateCredentials checks username and password for basic or LDAP modes (used after session login form). stamp is to
+// be kept with the session, which ends when the user has another one: after a new password in the users file, or if
+// the directory has another entry for the name.
+//
+// Refusing a name that does not exist takes less time: hide that with [LoginLimiter.Delay]. The error is
+// [bcryptgate.ErrBusy] if there are too many logins.
+func ValidateCredentials(ctx context.Context, cfg config.AuthConfig, username, password string, opts ...MiddlewareOption) (stamp string, err error) {
 	username = strings.TrimSpace(username)
 	if username == "" || password == "" {
-		return ErrInvalidCredentials
+		return "", ErrInvalidCredentials
 	}
 	mo := collectOpts(opts)
 	switch cfg.Mode {
 	case "basic":
-		return validateBasicCredentials(ctx, cfg, username, password, audit, mo.basicUserLoader)
+		return validateBasicCredentials(ctx, cfg, username, password, mo.basicUserLoader)
 	case "ldap":
-		return validateLDAPCredentials(ctx, cfg, username, password, audit, mo.ldapDialer)
+		return validateLDAPCredentials(ctx, cfg, username, password, mo.ldapDialer)
 	default:
-		return fmt.Errorf("unsupported auth mode for login")
+		return "", fmt.Errorf("unsupported auth mode for login")
 	}
 }
 
-// unknownUserHash is the hash of a random password that nobody has.
-var unknownUserHash = sync.OnceValue(func() string {
-	h, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), bcrypt.DefaultCost)
+func validateBasicCredentials(ctx context.Context, cfg config.AuthConfig, username, password string, loadUsers func(string) (map[string]string, error)) (stamp string, err error) {
+	users, err := loadBasicUsers(cfg, loadUsers)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("%w: %w", ErrAuthUnavailable, err)
 	}
-	return string(h)
-})
-
-func validateBasicCredentials(ctx context.Context, cfg config.AuthConfig, username, password string, audit port.AuditRepository, loadUsers func(string) (map[string]string, error)) error {
-	if loadUsers == nil {
-		loadUsers = LoadBcryptUsers
-	}
-	users, err := loadUsers(cfg.BasicUsersFile)
-	if err != nil || len(users) == 0 {
-		return ErrAuthUnavailable
+	if len(users) == 0 {
+		return "", ErrAuthUnavailable
 	}
 	hash, found := users[username]
 	if !found {
-		hash = unknownUserHash() // same work as for a real user, so timing does not reveal names
-	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || !found {
-		_ = auditAppendLogin(ctx, audit, username, domain.AuditLoginFailure)
-		return ErrInvalidCredentials
-	}
-	return nil
-}
-
-func validateLDAPCredentials(ctx context.Context, cfg config.AuthConfig, username, password string, audit port.AuditRepository, dialer LDAPDialer) error {
-	if dialer == nil {
-		var err error
-		if dialer, err = newLDAPDialer(cfg); err != nil {
-			return fmt.Errorf("%w: %w", ErrLDAPMisconfigured, err)
+		if err := bcryptgate.Logins.Pass(ctx); err != nil { // as for a name that exists
+			return "", err
 		}
+		return "", ErrInvalidCredentials
 	}
-	dialer = tracedLDAP{ctx, dialer}
-	conn, err := dialer.DialURL(ldapURL(cfg))
+	ok, err := bcryptgate.Logins.Matches(ctx, "", hash, password)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrLDAPDown, err)
+		return "", err
 	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.Bind(cfg.LDAPBindDN, cfg.LDAPBindPassword); err != nil {
-		return fmt.Errorf("%w: %w", ErrLDAPMisconfigured, err)
+	if !ok {
+		return "", ErrInvalidCredentials
 	}
-	filter := fmt.Sprintf(cfg.LDAPUserFilter, ldap.EscapeFilter(username))
-	sr, err := conn.Search(ldap.NewSearchRequest(
-		cfg.LDAPBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
-		filter, []string{"dn"}, nil))
-	if err != nil || len(sr.Entries) != 1 {
-		_ = auditAppendLogin(ctx, audit, username, domain.AuditLoginFailure)
-		return ErrInvalidCredentials
-	}
-	userDN := sr.Entries[0].DN
-	if err := conn.Bind(userDN, password); err != nil {
-		_ = auditAppendLogin(ctx, audit, username, domain.AuditLoginFailure)
-		return ErrInvalidCredentials
-	}
-	return nil
+	return basicStamp(hash), nil
 }
 
-const maxAuditedName = 200 // bytes
+// userStamp returns the present stamp of a user, or "" if they may no longer sign in.
+func userStamp(ctx context.Context, cfg config.AuthConfig, username string, mo middlewareOpts) (string, error) {
+	if cfg.Mode == "ldap" {
+		return ldapStamp(ctx, cfg, username, mo.ldapDialer)
+	}
+	users, err := loadBasicUsers(cfg, mo.basicUserLoader)
+	if errors.Is(err, errNoUsers) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return basicStamp(users[username]), nil
+}
 
-func auditAppendLogin(ctx context.Context, repo port.AuditRepository, actor string, action domain.AuditAction) error {
-	if repo == nil {
-		return nil
+func loadBasicUsers(cfg config.AuthConfig, load func(string) (map[string]string, error)) (map[string]string, error) {
+	if load == nil {
+		load = LoadBcryptUsers
 	}
-	if len(actor) > maxAuditedName { // anyone can send one
-		actor = strings.ToValidUTF8(actor[:maxAuditedName], "") + "..."
+	return load(cfg.BasicUsersFile)
+}
+
+// basicStamp stands for a password's hash in sessions, which can be stored outside this process.
+func basicStamp(hash string) string {
+	if hash == "" {
+		return ""
 	}
-	return repo.Append(ctx, domain.DefaultTenant, &domain.AuditEvent{
-		Actor:        actor,
-		Action:       action,
-		ResourceType: "http",
-		ResourceID:   "/web/login",
-	})
+	sum := sha256.Sum256([]byte(hash))
+	return hex.EncodeToString(sum[:])
 }
 
 // ErrAuthUnavailable means the operator auth backend (e.g. users file) is missing or invalid.

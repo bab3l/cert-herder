@@ -110,7 +110,7 @@ func newService(t *testing.T) *service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, start := app.Compose(cfg, s.system)
+	h, start, _ := app.Compose(cfg, s.system)
 	ctx, cancel := context.WithCancel(context.Background())
 	wait := start(ctx)
 	srv := httptest.NewServer(h)

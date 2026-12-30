@@ -650,7 +650,7 @@ func (h *Handlers) revokeVersion(c *call) error {
 	if err != nil {
 		return err
 	}
-	dto := toJobDTO(*j)
+	dto := c.jobDTO(*j)
 	out.Job = &dto
 	c.w.Header().Set("Location", "/api/v1/jobs/"+j.ID.String())
 	return c.json(http.StatusAccepted, out)

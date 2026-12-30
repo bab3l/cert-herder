@@ -16,7 +16,7 @@ import (
 // instruments are the metrics of what this process does. Those about stored data are in package metrics.
 type instruments struct {
 	jobs, issuing, deliveries, requests, served metric.Float64Histogram
-	loginRefusals, imports                      metric.Int64Counter
+	loginRefusals, refusals, imports            metric.Int64Counter
 }
 
 var current atomic.Pointer[instruments]
@@ -58,6 +58,7 @@ func use(p metric.MeterProvider) error {
 		served: seconds("http.server.request.duration", "Requests to this service, by method, route and status.",
 			.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30),
 		loginRefusals: count("cert_herder.destination.login.refusals", "Logins that a destination refused, by type."),
+		refusals:      count("cert_herder.auth.refusals", "Requests refused because of their API key, and refused logins to the web interface, by kind."),
 		imports:       count("cert_herder.imports", "Certificates in imports and uploads, by what was done with them."),
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -65,6 +66,9 @@ func use(p metric.MeterProvider) error {
 	}
 	// Counters start at 0, so that alerts on their increase see the first event.
 	i.loginRefusals.Add(context.Background(), 0, metric.WithAttributes(attribute.String("target", "vault")))
+	for _, kind := range []string{"api_key", "web_login"} {
+		i.refusals.Add(context.Background(), 0, metric.WithAttributes(attribute.String("kind", kind)))
+	}
 	current.Store(i)
 	return nil
 }
@@ -101,6 +105,11 @@ func Served(ctx context.Context, began time.Time, method, route string, status i
 // LoginRefused counts a login that a destination of the given type refused.
 func LoginRefused(ctx context.Context, target string) {
 	current.Load().loginRefusals.Add(ctx, 1, metric.WithAttributes(attribute.String("target", target)))
+}
+
+// Refused counts a request that was refused because of its API key (api_key), or a login (web_login).
+func Refused(ctx context.Context, kind string) {
+	current.Load().refusals.Add(ctx, 1, metric.WithAttributes(attribute.String("kind", kind)))
 }
 
 // Imported counts a certificate in an import or upload.

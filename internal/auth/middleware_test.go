@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/bab3l/cert-herder/internal/config"
-	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 func TestValidateCredentials_LDAPDialFailure(t *testing.T) {
@@ -26,7 +24,7 @@ func TestValidateCredentials_LDAPDialFailure(t *testing.T) {
 		LDAPBaseDN:       "dc=test",
 		LDAPUserFilter:   "(uid=%s)",
 	}
-	err := ValidateCredentials(t.Context(), cfg, "u", "p", nil, WithLDAPDialer(errLDAPDialer{}))
+	_, err := ValidateCredentials(t.Context(), cfg, "u", "p", WithLDAPDialer(errLDAPDialer{}))
 	if err == nil || !errors.Is(err, ErrLDAPDown) {
 		t.Fatalf("got %v", err)
 	}
@@ -48,7 +46,7 @@ func TestValidateCredentials_LDAP_EmptyUser(t *testing.T) {
 		LDAPBaseDN:       "dc=test",
 		LDAPUserFilter:   "(uid=%s)",
 	}
-	err := ValidateCredentials(t.Context(), cfg, "", "p", nil)
+	_, err := ValidateCredentials(t.Context(), cfg, "", "p")
 	if err == nil || !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("got %v", err)
 	}
@@ -115,7 +113,7 @@ func TestValidateCredentials_Basic_OK(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: p}
-	if err := ValidateCredentials(t.Context(), cfg, "u", "goodpass", nil); err != nil {
+	if _, err := ValidateCredentials(t.Context(), cfg, "u", "goodpass"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -125,20 +123,15 @@ func TestValidateCredentials_Basic_BadPassword(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "u2.txt")
 	_ = os.WriteFile(p, []byte("u:"+string(hash)+"\n"), 0o600)
 
-	var auditCalls int
-	audit := &stubAudit{fn: func() { auditCalls++ }}
-	err := ValidateCredentials(t.Context(), config.AuthConfig{Mode: "basic", BasicUsersFile: p}, "u", "wrong", audit)
-	if err == nil || !errors.Is(err, ErrInvalidCredentials) {
+	_, err := ValidateCredentials(t.Context(), config.AuthConfig{Mode: "basic", BasicUsersFile: p}, "u", "wrong")
+	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("got %v", err)
-	}
-	if auditCalls < 1 {
-		t.Fatal("expected audit on failure")
 	}
 }
 
 func TestValidateCredentials_Basic_MissingUsersFile(t *testing.T) {
 	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: "/nonexistent/cert-herder-users.txt"}
-	err := ValidateCredentials(t.Context(), cfg, "u", "p", nil)
+	_, err := ValidateCredentials(t.Context(), cfg, "u", "p")
 	if err == nil || !errors.Is(err, ErrAuthUnavailable) {
 		t.Fatalf("got %v", err)
 	}
@@ -146,7 +139,7 @@ func TestValidateCredentials_Basic_MissingUsersFile(t *testing.T) {
 
 func TestValidateCredentials_Basic_UserLoaderError(t *testing.T) {
 	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: "ignored"}
-	err := ValidateCredentials(t.Context(), cfg, "u", "p", nil, WithBasicUserLoader(func(string) (map[string]string, error) {
+	_, err := ValidateCredentials(t.Context(), cfg, "u", "p", WithBasicUserLoader(func(string) (map[string]string, error) {
 		return nil, errors.New("boom")
 	}))
 	if err == nil || !errors.Is(err, ErrAuthUnavailable) {
@@ -160,7 +153,7 @@ func TestValidateCredentials_Basic_WithBasicUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.AuthConfig{Mode: "basic", BasicUsersFile: ""}
-	if err := ValidateCredentials(t.Context(), cfg, "alice", "pw", nil, WithBasicUsers(map[string]string{"alice": string(hash)})); err != nil {
+	if _, err := ValidateCredentials(t.Context(), cfg, "alice", "pw", WithBasicUsers(map[string]string{"alice": string(hash)})); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -186,11 +179,12 @@ func TestWebSessionMiddleware_WithSessionUser(t *testing.T) {
 	cfg := config.Config{PublicURL: "http://127.0.0.1:8080", Auth: config.AuthConfig{Mode: "basic", BasicUsersFile: "/x"}}
 	sm := NewSessionManager(cfg)
 	var actor string
-	inner := WebSessionMiddleware(cfg.Auth, sm)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := WebSessionMiddleware(cfg.Auth, sm, WithBasicUsers(map[string]string{"bob": "hash"}))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor = Actor(r.Context())
 	}))
 	h := sm.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sm.Put(r.Context(), SessionUserKey, "bob")
+		sm.Put(r.Context(), SessionStampKey, basicStamp("hash"))
 		inner.ServeHTTP(w, r)
 	}))
 	rec := httptest.NewRecorder()
@@ -201,19 +195,4 @@ func TestWebSessionMiddleware_WithSessionUser(t *testing.T) {
 	if actor != "bob" {
 		t.Fatalf("actor %q", actor)
 	}
-}
-
-type stubAudit struct {
-	fn func()
-}
-
-func (s *stubAudit) Append(_ context.Context, _ domain.TenantID, _ *domain.AuditEvent) error {
-	if s.fn != nil {
-		s.fn()
-	}
-	return nil
-}
-
-func (s *stubAudit) ListRecent(context.Context, domain.TenantID, int) ([]domain.AuditEvent, error) {
-	return nil, nil
 }

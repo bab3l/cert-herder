@@ -172,7 +172,7 @@ func inspectPFX(der []byte) (pfxCost, error) {
 
 // iterations reads the count from the parameters of an encryption or MAC algorithm.
 func iterations(alg pkix.AlgorithmIdentifier) (int64, error) {
-	n := 0
+	var n int
 	if alg.Algorithm.Equal(oidPBES2) || alg.Algorithm.Equal(oidPBMAC1) {
 		var scheme schemeParams
 		if err := unmarshal(alg.Parameters.FullBytes, &scheme); err != nil {

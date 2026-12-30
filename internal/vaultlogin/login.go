@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/outgoing"
 	"github.com/bab3l/cert-herder/internal/port"
 	"github.com/bab3l/cert-herder/internal/vaultclient"
 )
@@ -82,8 +83,8 @@ func serverAddress(s string) string {
 }
 
 // Client returns a client that logs in with l. The gate is used for AppRole logins only, which Vault counts.
-func (l Login) Client(allowHTTP bool, gate Func) (*vaultclient.Client, error) {
-	cfg := vaultclient.Config{Address: l.Address, Namespace: l.Namespace, CACertPEM: []byte(l.CA), AllowHTTP: allowHTTP}
+func (l Login) Client(allowHTTP bool, policy outgoing.Policy, gate Func) (*vaultclient.Client, error) {
+	cfg := vaultclient.Config{Address: l.Address, Namespace: l.Namespace, CACertPEM: []byte(l.CA), AllowHTTP: allowHTTP, Outgoing: policy}
 	if l.Method == "approle" {
 		cfg.AppRole = &vaultclient.AppRole{Mount: l.Mount, RoleID: l.RoleID, SecretID: l.Secret}
 		cfg.LoginGate = gate
