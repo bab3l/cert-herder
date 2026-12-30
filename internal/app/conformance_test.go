@@ -23,9 +23,9 @@ import (
 	"github.com/getkin/kin-openapi/routers/legacy"
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/certtest"
-	"github.com/cert-herder/cert-herder/internal/crypto"
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/certtest"
+	"github.com/bab3l/cert-herder/internal/crypto"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // loadDocument reads api/openapi.yaml, and forbids fields that it does not describe.

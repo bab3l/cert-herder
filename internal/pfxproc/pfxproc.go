@@ -20,9 +20,9 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/certimport"
-	"github.com/cert-herder/cert-herder/internal/fairslots"
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/certimport"
+	"github.com/bab3l/cert-herder/internal/fairslots"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // Command is the argument that makes a program call [Main]. People have no use for it.

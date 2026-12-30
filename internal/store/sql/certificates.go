@@ -13,10 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/crypto"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/port"
-	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen"
+	"github.com/bab3l/cert-herder/internal/crypto"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/store/sql/sqlcgen"
 )
 
 func certificateFromRow(r sqlcgen.Certificate) (domain.Certificate, error) {

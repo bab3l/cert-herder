@@ -16,7 +16,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 func loadDocument(t *testing.T) *openapi3.T {

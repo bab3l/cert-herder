@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // ErrStored means that the tenant already has this certificate, as a version of some other one.

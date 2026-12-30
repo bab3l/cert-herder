@@ -1,4 +1,4 @@
-module github.com/cert-herder/cert-herder
+module github.com/bab3l/cert-herder
 
 go 1.26.0
 

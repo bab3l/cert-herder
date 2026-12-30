@@ -4,9 +4,9 @@ import (
 	"context"
 	"slices"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
-	"github.com/cert-herder/cert-herder/internal/auth"
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/auth"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // Permission is something a role may do. The zero value is granted to nobody, so a route that names

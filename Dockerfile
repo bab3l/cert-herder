@@ -13,14 +13,14 @@ RUN go mod download
 COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w -X github.com/cert-herder/cert-herder/internal/version.Version=${VERSION}" \
+    go build -trimpath -ldflags="-s -w -X github.com/bab3l/cert-herder/internal/version.Version=${VERSION}" \
     -o /out/ ./cmd/cert-herder ./cmd/cert-herder-cli
 
 # The licences of what is in the programs. A dependency with another kind of licence stops the build.
 ARG GO_LICENSES=github.com/google/go-licenses/v2@v2.0.1
-RUN go run ${GO_LICENSES} check ./cmd/... --ignore github.com/cert-herder/cert-herder \
+RUN go run ${GO_LICENSES} check ./cmd/... --ignore github.com/bab3l/cert-herder \
         --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,ISC,Apache-2.0 && \
-    go run ${GO_LICENSES} save ./cmd/... --ignore github.com/cert-herder/cert-herder --save_path=/licenses && \
+    go run ${GO_LICENSES} save ./cmd/... --ignore github.com/bab3l/cert-herder --save_path=/licenses && \
     cp LICENSE /licenses/ && cp internal/web/static/htmx-LICENSE.txt /licenses/ && \
     mkdir /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/
 

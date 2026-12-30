@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cert-herder/cert-herder/internal/keystore"
+	"github.com/bab3l/cert-herder/internal/keystore"
 )
 
 // masterKey returns the configured master key with the given ID.

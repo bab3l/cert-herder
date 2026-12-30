@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
-	"github.com/cert-herder/cert-herder/internal/apiauth"
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/apiauth"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // object is an issuer, profile, zone, destination or consumer as the API sends it, which is without secrets.

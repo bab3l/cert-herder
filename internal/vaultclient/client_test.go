@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 const testSecretID = "the-secret-id"

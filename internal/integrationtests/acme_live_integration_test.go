@@ -16,9 +16,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/route53"
 	"github.com/aws/aws-sdk-go-v2/service/route53/types"
 
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/dns"
-	"github.com/cert-herder/cert-herder/internal/provider/acme"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/dns"
+	"github.com/bab3l/cert-herder/internal/provider/acme"
 )
 
 // Settings of the live test. It needs nothing else: no compose stack and no database. The AWS

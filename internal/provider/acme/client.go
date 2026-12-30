@@ -9,7 +9,7 @@ import (
 	"github.com/go-acme/lego/v4/lego"
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // boundTransport ends requests when ctx does, as lego gives requests no context of their own. It

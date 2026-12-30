@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
 )
 
 func TestIntegration_LDAP_AdminBind(t *testing.T) {

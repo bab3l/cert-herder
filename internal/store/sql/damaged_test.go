@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 func TestStore_damagedRow(t *testing.T) { checkDamagedRow(t, openTestDB(t)) }

@@ -9,7 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 // AWSSecretsSink stores JSON with PEM fields and optional PFX base64.

@@ -21,7 +21,7 @@ import (
 
 	"software.sslmate.com/src/go-pkcs12"
 
-	"github.com/cert-herder/cert-herder/internal/certimport"
+	"github.com/bab3l/cert-herder/internal/certimport"
 )
 
 // Arguments that make this program something else than a test.

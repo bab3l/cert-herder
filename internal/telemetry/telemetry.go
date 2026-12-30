@@ -36,7 +36,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
-	"github.com/cert-herder/cert-herder/internal/version"
+	"github.com/bab3l/cert-herder/internal/version"
 )
 
 const (

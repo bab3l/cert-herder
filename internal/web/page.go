@@ -5,7 +5,7 @@ import (
 
 	"github.com/a-h/templ"
 
-	"github.com/cert-herder/cert-herder/internal/apiauth"
+	"github.com/bab3l/cert-herder/internal/apiauth"
 )
 
 // page is what the frame around every page needs.

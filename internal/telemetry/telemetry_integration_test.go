@@ -5,7 +5,7 @@ package telemetry
 import (
 	"testing"
 
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
 )
 
 func TestIntegration_OTLPExport(t *testing.T) {

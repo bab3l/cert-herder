@@ -17,7 +17,7 @@ import (
 
 	"software.sslmate.com/src/go-pkcs12"
 
-	"github.com/cert-herder/cert-herder/internal/certtest"
+	"github.com/bab3l/cert-herder/internal/certtest"
 )
 
 func TestPEMToPFXBase64(t *testing.T) {

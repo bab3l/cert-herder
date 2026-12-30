@@ -8,9 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/port"
-	"github.com/cert-herder/cert-herder/internal/provider/acme/acmetest"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/provider/acme/acmetest"
 )
 
 // hookAccounts can change what the account store does.

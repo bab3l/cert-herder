@@ -11,8 +11,8 @@ import (
 	"github.com/alexedwards/scs/v2/memstore"
 	"github.com/gomodule/redigo/redis"
 
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // SessionUserKey is the [scs.SessionManager] string key for the signed-in principal name.

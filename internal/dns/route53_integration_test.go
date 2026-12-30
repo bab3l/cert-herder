@@ -11,7 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/route53"
 	"github.com/aws/aws-sdk-go-v2/service/route53/types"
 
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
 )
 
 func TestIntegration_Route53_PresentTXT(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
 )
 
 const conflictText = "Someone else, or cert-herder itself, changed this after you opened the page. Nothing was saved, and what you entered is still below. " +

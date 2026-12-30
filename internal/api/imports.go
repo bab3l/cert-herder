@@ -9,12 +9,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
-	"github.com/cert-herder/cert-herder/internal/apiauth"
-	"github.com/cert-herder/cert-herder/internal/certimport"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/fairslots"
-	"github.com/cert-herder/cert-herder/internal/service/importer"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/apiauth"
+	"github.com/bab3l/cert-herder/internal/certimport"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/fairslots"
+	"github.com/bab3l/cert-herder/internal/service/importer"
 )
 
 const (

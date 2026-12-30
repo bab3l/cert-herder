@@ -11,8 +11,8 @@ import (
 
 	"github.com/gomodule/redigo/redis"
 
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
 )
 
 // TestIntegration_SessionRedis_RoundTrip checks scs + redisstore against the compose Redis service.

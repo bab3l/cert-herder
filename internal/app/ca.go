@@ -9,10 +9,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/cert-herder/cert-herder/internal/ca"
-	"github.com/cert-herder/cert-herder/internal/clock"
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/ca"
+	"github.com/bab3l/cert-herder/internal/clock"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 func newCA(cfg config.Config, data interface {

@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/store/sql/sqlcgen"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/store/sql/sqlcgen"
 )
 
 func (t *tenantStore) RecordKeyRead(ctx context.Context, certificateID, versionID uuid.UUID, at time.Time) error {

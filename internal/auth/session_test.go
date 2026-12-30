@@ -10,7 +10,7 @@ import (
 	"github.com/alexedwards/scs/v2"
 	"github.com/alexedwards/scs/v2/memstore"
 
-	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/config"
 )
 
 func TestSession_ends(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/config"
 )
 
 // The CA validates HTTP-01 through this server, so it must keep answering while jobs finish.

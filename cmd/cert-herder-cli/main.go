@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/cert-herder/cert-herder/internal/pfxproc"
-	"github.com/cert-herder/cert-herder/internal/version"
+	"github.com/bab3l/cert-herder/internal/pfxproc"
+	"github.com/bab3l/cert-herder/internal/version"
 )
 
 // Exit codes.

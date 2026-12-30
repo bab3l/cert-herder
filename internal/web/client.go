@@ -10,7 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/cert-herder/cert-herder/internal/api/apierr"
+	"github.com/bab3l/cert-herder/internal/api/apierr"
 )
 
 // The types below are what the pages use of the API's answers, which api/openapi.yaml describes.

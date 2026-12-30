@@ -10,13 +10,13 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/cert-herder/cert-herder/internal/audit"
-	"github.com/cert-herder/cert-herder/internal/auth"
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/renewal"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
-	"github.com/cert-herder/cert-herder/internal/store/sqltest"
+	"github.com/bab3l/cert-herder/internal/audit"
+	"github.com/bab3l/cert-herder/internal/auth"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/renewal"
+	sqlstore "github.com/bab3l/cert-herder/internal/store/sql"
+	"github.com/bab3l/cert-herder/internal/store/sqltest"
 )
 
 func testAppDeps(t *testing.T) (config.Config, *sqlstore.Store, func()) {

@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/provider/acme/acmetest"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/provider/acme/acmetest"
 )
 
 // vaultServer is a KV version 2 mount called kv.

@@ -19,8 +19,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
-	"github.com/cert-herder/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
+	"github.com/bab3l/cert-herder/internal/port"
 )
 
 func newLocalstackSecretsManagerClient(ctx context.Context, t *testing.T) *secretsmanager.Client {

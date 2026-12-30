@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // ParseCSR reads one PEM CSR, and checks its signature and the strength of its key.

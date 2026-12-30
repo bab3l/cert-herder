@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/integrationtests"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/bab3l/cert-herder/internal/integrationtests"
+	sqlstore "github.com/bab3l/cert-herder/internal/store/sql"
 )
 
 // PostgreSQL cannot be reached for a while, and all connections to it are lost, as when it restarts.

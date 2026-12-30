@@ -14,10 +14,10 @@ import (
 
 	legoacme "github.com/go-acme/lego/v4/acme"
 
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/httpchallenge"
-	"github.com/cert-herder/cert-herder/internal/port"
-	"github.com/cert-herder/cert-herder/internal/provider/acme/acmetest"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/httpchallenge"
+	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/provider/acme/acmetest"
 )
 
 // recorder is a DNS solver that keeps records in memory.

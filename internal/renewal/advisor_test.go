@@ -11,11 +11,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/clock"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/port"
-	"github.com/cert-herder/cert-herder/internal/provider/acme"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
+	"github.com/bab3l/cert-herder/internal/clock"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/provider/acme"
+	sqlstore "github.com/bab3l/cert-herder/internal/store/sql"
 )
 
 // fakeAdvice answers as told by the directory URL. One that contains "dead" never answers.

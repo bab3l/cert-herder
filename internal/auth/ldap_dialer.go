@@ -11,7 +11,7 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
-	"github.com/cert-herder/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/config"
 )
 
 const ldapTimeout = 10 * time.Second

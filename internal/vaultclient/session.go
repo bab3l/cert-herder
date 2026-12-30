@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/port"
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // suspicionInterval is how long to wait, after a login that did not cure a 403, before another

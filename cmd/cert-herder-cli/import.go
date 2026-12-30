@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cert-herder/cert-herder/internal/certimport"
-	"github.com/cert-herder/cert-herder/internal/pfxproc"
+	"github.com/bab3l/cert-herder/internal/certimport"
+	"github.com/bab3l/cert-herder/internal/pfxproc"
 )
 
 // Actions and reasons of the server that matter here, and two of this program's own.

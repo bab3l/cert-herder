@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/clock"
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/port"
-	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
+	"github.com/bab3l/cert-herder/internal/clock"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/port"
+	"github.com/bab3l/cert-herder/internal/service/acmesvc"
 )
 
 // jobRetention is how long finished jobs stay visible. The audit log is kept separately.

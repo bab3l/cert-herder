@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"software.sslmate.com/src/go-pkcs12"
 
-	"github.com/cert-herder/cert-herder/internal/certtest"
-	"github.com/cert-herder/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/certtest"
+	"github.com/bab3l/cert-herder/internal/domain"
 )
 
 // vaultIssuer creates a Vault PKI issuer through the form and returns its ID.

@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/certimport"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	"github.com/cert-herder/cert-herder/internal/service/acmesvc"
-	"github.com/cert-herder/cert-herder/internal/service/manual"
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/certimport"
+	"github.com/bab3l/cert-herder/internal/domain"
+	"github.com/bab3l/cert-herder/internal/service/acmesvc"
+	"github.com/bab3l/cert-herder/internal/service/manual"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // Upload is a new version of a certificate, in PEM or as files of any kind that [certimport] reads.

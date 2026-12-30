@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/cert-herder/cert-herder/internal/certtest"
+	"github.com/bab3l/cert-herder/internal/certtest"
 )
 
 // terminal returns both ends of a new pseudo-terminal.

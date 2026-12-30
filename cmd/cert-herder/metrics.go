@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/telemetry"
+	"github.com/bab3l/cert-herder/internal/telemetry"
 )
 
 // serveMetrics serves /metrics at an address of its own until stop is called, and says which.

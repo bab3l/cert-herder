@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/cert-herder/cert-herder/internal/certimport"
+	"github.com/bab3l/cert-herder/internal/certimport"
 )
 
 // printable shows text from files or the server without letting it control the terminal.

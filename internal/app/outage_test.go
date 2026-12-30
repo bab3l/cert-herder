@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cert-herder/cert-herder/internal/config"
-	"github.com/cert-herder/cert-herder/internal/domain"
-	sqlstore "github.com/cert-herder/cert-herder/internal/store/sql"
-	"github.com/cert-herder/cert-herder/internal/store/sqltest"
+	"github.com/bab3l/cert-herder/internal/config"
+	"github.com/bab3l/cert-herder/internal/domain"
+	sqlstore "github.com/bab3l/cert-herder/internal/store/sql"
+	"github.com/bab3l/cert-herder/internal/store/sqltest"
 )
 
 // Another program can lock the database for longer than we are ready to wait.
